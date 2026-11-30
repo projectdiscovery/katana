@@ -37,3 +37,29 @@ Sitemap: https://example.com/sitemap.xml`
 		"http://localhost/test/misc/known-files/robots.txt.found",
 	}, "could not get correct elements")
 }
+
+// The whitespace after the colon is optional in robots.txt: "Disallow:/path"
+// is a valid directive and must not be skipped.
+func TestRobotsTxtParseReaderOptionalSpace(t *testing.T) {
+	crawler := &robotsTxtCrawler{}
+
+	content := `User-agent: *
+Disallow:/test/no-space.found
+Allow:	/test/tab-indented.found
+Disallow: /with-space.found`
+
+	parsed, err := urlutil.Parse("http://localhost/robots.txt")
+	require.Nil(t, err)
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	require.Nil(t, err)
+
+	requests := []string{}
+	for _, navReq := range navigationRequests {
+		requests = append(requests, navReq.URL)
+	}
+	require.ElementsMatch(t, requests, []string{
+		"http://localhost/test/no-space.found",
+		"http://localhost/test/tab-indented.found",
+		"http://localhost/with-space.found",
+	}, "could not get correct elements")
+}
