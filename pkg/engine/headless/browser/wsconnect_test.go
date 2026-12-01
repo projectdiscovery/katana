@@ -1,0 +1,109 @@
+package browser
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha1" //nolint:gosec // required by the websocket handshake
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const wsToken = "Bearer secret-token"
+
+// newCDPServer serves /json/version and a websocket upgrade endpoint, and
+// refuses both unless the Authorization header is present, like hosted CDP
+// providers do.
+func newCDPServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	var srv *httptest.Server
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != wsToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// report an internal host on purpose: the host the user gave must win
+		fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
+	})
+	mux.HandleFunc("/devtools/browser/abc", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != wsToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+			base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = bufio.NewReader(conn).ReadByte() // hold until the client goes away
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestParseChromeWSHeaders(t *testing.T) {
+	h, err := ParseChromeWSHeaders([]string{"Authorization: Bearer a:b", "  X-Test:1  ", ""})
+	require.NoError(t, err)
+	require.Equal(t, "Bearer a:b", h.Get("Authorization"))
+	require.Equal(t, "1", h.Get("X-Test"))
+
+	h, err = ParseChromeWSHeaders(nil)
+	require.NoError(t, err)
+	require.Empty(t, h)
+
+	for _, bad := range []string{"no-colon-secret-value", ": value"} {
+		_, err = ParseChromeWSHeaders([]string{bad})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret-value")
+	}
+}
+
+func TestRedactHeaderLine(t *testing.T) {
+	require.Equal(t, "Authorization: <redacted>", RedactHeaderLine("Authorization: Bearer abc"))
+}
+
+func TestResolveWSURLSendsHeadersAndKeepsHost(t *testing.T) {
+	srv := newCDPServer(t)
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	header, err := ParseChromeWSHeaders([]string{"Authorization: " + wsToken})
+	require.NoError(t, err)
+
+	for _, in := range []string{srv.URL, "ws://" + hostPort, "ws://" + hostPort + "/devtools/browser/abc", hostPort} {
+		got, err := resolveWSURL(context.Background(), in, header)
+		require.NoError(t, err, in)
+		require.Equal(t, "ws://"+hostPort+"/devtools/browser/abc", got, in)
+	}
+
+	_, err = resolveWSURL(context.Background(), srv.URL, nil)
+	require.ErrorContains(t, err, "401")
+}
+
+func TestConnectWithHeaders(t *testing.T) {
+	srv := newCDPServer(t)
+	header, err := ParseChromeWSHeaders([]string{"Authorization: " + wsToken})
+	require.NoError(t, err)
+
+	b, err := connectWithHeaders(context.Background(), srv.URL, header)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+
+	// without the header the provider rejects the connection
+	_, err = connectWithHeaders(context.Background(), srv.URL, nil)
+	require.Error(t, err)
+}

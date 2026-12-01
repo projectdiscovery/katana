@@ -63,6 +63,7 @@ type LauncherOptions struct {
 	CookieConsentBypass bool
 	PageLoadStrategy    string
 	ChromeWSUrl         string            // WebSocket URL to connect to existing Chrome
+	ChromeWSHeaders     http.Header       // headers sent when connecting to ChromeWSUrl (e.g. Authorization)
 	DOMWaitTime         int               // Time in seconds to wait for DOM (used with domcontentloaded strategy)
 	UserDataDir         string            // User-provided chrome data directory to preserve sessions
 	ChromeUser          *user.User        // optional chrome user to use
@@ -225,8 +226,16 @@ func (l *Launcher) launchBrowserWithDataDir(userDataDir string) (*rod.Browser, *
 		}
 	}
 
-	browser := rod.New().
-		ControlURL(launcherURL)
+	var browser *rod.Browser
+	if l.opts.ChromeWSUrl != "" && len(l.opts.ChromeWSHeaders) > 0 {
+		var err error
+		browser, err = connectWithHeaders(context.Background(), l.opts.ChromeWSUrl, l.opts.ChromeWSHeaders)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		browser = rod.New().ControlURL(launcherURL)
+	}
 	if l.opts.Trace {
 		// rod traces to stdout by default, which would mix into the crawl results
 		browser = browser.Trace(true).Logger(log.New(os.Stderr, "[rod] ", log.LstdFlags))

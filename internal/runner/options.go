@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -84,6 +85,15 @@ func validateOptions(options *types.Options) error {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
 	} else if options.ChromeWSUrl != "" {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
+	}
+
+	if len(options.ChromeWSHeaders) > 0 {
+		if options.ChromeWSUrl == "" {
+			return errkit.New("-chrome-ws-header requires -chrome-ws-url")
+		}
+		if _, err := browser.ParseChromeWSHeaders(options.ChromeWSHeaders); err != nil {
+			return errkit.Wrap(err, "invalid -chrome-ws-header")
+		}
 	}
 
 	if options.AuthCredentials != "" {
