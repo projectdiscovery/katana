@@ -49,29 +49,26 @@ func ParseLinkTag(value string) []string {
 			break
 		}
 		end += start
-		if target := strings.TrimSpace(value[start:end]); target != "" {
-			urls = append(urls, target)
+		// a '<' before the closing '>' means the earlier bracket was never
+		// closed, so the target starts at the last one
+		if lt := strings.LastIndexByte(value[start:end], '<'); lt != -1 {
+			start += lt + 1
 		}
+		// an empty target is a valid URI reference (the current document)
+		urls = append(urls, strings.TrimSpace(value[start:end]))
 
 		// skip the parameters up to the comma that ends this link-value,
 		// ignoring commas inside quoted strings
 		i = end + 1
-		inQuote := false
 	scan:
 		for ; i < len(value); i++ {
-			c := value[i]
-			if inQuote {
-				switch c {
-				case '\\':
-					i++
-				case '"':
-					inQuote = false
-				}
-				continue
-			}
-			switch c {
+			switch value[i] {
 			case '"':
-				inQuote = true
+				// a quote that is never closed is not a quoted string, so it
+				// must not hide the separator or the links that follow
+				if q := closingQuote(value, i+1); q != -1 {
+					i = q
+				}
 			case ',':
 				i++
 				break scan
@@ -79,6 +76,20 @@ func ParseLinkTag(value string) []string {
 		}
 	}
 	return urls
+}
+
+// closingQuote returns the index of the quote that closes a quoted string whose
+// content starts at from, or -1 when there is none.
+func closingQuote(value string, from int) int {
+	for j := from; j < len(value); j++ {
+		switch value[j] {
+		case '\\':
+			j++
+		case '"':
+			return j
+		}
+	}
+	return -1
 }
 
 // ParseRefreshTag parses refresh tag values returning found urls
