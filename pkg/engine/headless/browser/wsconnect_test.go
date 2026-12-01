@@ -29,7 +29,7 @@ func newCDPServer(t *testing.T) *httptest.Server {
 			return
 		}
 		// report an internal host on purpose: the host the user gave must win
-		fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
+		_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
 	})
 	mux.HandleFunc("/devtools/browser/abc", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != wsToken {
