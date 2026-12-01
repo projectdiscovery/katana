@@ -37,9 +37,41 @@ func ParseChromeWSHeaders(lines []string) (http.Header, error) {
 		if !ok || name == "" {
 			return nil, fmt.Errorf("invalid chrome websocket header %q, expected \"Name: Value\"", RedactHeaderLine(line))
 		}
-		header.Add(name, strings.TrimSpace(value))
+		value = strings.TrimSpace(value)
+		if !validHeaderName(name) || !validHeaderValue(value) {
+			return nil, fmt.Errorf("invalid chrome websocket header %q, expected \"Name: Value\"", RedactHeaderLine(line))
+		}
+		header.Add(name, value)
 	}
 	return header, nil
+}
+
+// validHeaderName reports whether name is an HTTP token, so it cannot carry
+// whitespace, separators or control characters into a request.
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validHeaderValue rejects control characters (other than tab) in a value.
+func validHeaderValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; (c < 0x20 && c != '\t') || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // RedactHeaderLine hides the value of a "Name: Value" header so credentials
@@ -86,6 +118,11 @@ func resolveWSURL(ctx context.Context, raw string, header http.Header) (string, 
 	}
 	for name, values := range header {
 		for _, v := range values {
+			// net/http sends req.Host, not a Host entry in req.Header
+			if strings.EqualFold(name, "Host") {
+				req.Host = v
+				continue
+			}
 			req.Header.Add(name, v)
 		}
 	}
@@ -122,12 +159,34 @@ func resolveWSURL(ctx context.Context, raw string, header http.Header) (string, 
 	return ws.String(), nil
 }
 
+// directWSURL returns raw unchanged when it is a ws:// or wss:// endpoint with
+// a path of its own (for example a provider URL with a session path or token
+// in the query), so it is connected to as given. It returns "" for anything
+// that still needs /json/version discovery.
+func directWSURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") {
+		return "", nil
+	}
+	if parsed.Path == "" || parsed.Path == "/" {
+		return "", nil
+	}
+	return raw, nil
+}
+
 // connectWithHeaders attaches rod to an existing browser, sending header on
 // both the discovery request and the websocket handshake.
 func connectWithHeaders(ctx context.Context, raw string, header http.Header) (*rod.Browser, error) {
-	wsURL, err := resolveWSURL(ctx, raw, header)
+	wsURL, err := directWSURL(raw)
 	if err != nil {
 		return nil, err
+	}
+	if wsURL == "" {
+		wsURL, err = resolveWSURL(ctx, raw, header)
+		if err != nil {
+			return nil, err
+		}
 	}
 	client, err := cdp.StartWithURL(ctx, wsURL, header)
 	if err != nil {

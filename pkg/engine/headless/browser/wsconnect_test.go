@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // required by the websocket handshake
 	"encoding/base64"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,7 +29,7 @@ func newCDPServer(t *testing.T) *httptest.Server {
 			return
 		}
 		// report an internal host on purpose: the host the user gave must win
-		_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
+		_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
 	})
 	mux.HandleFunc("/devtools/browser/abc", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != wsToken {
@@ -67,7 +67,7 @@ func TestParseChromeWSHeaders(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, h)
 
-	for _, bad := range []string{"no-colon-secret-value", ": value"} {
+	for _, bad := range []string{"no-colon-secret-value", ": value", "Bad Name: secret-value", "X-Test: secret\r\nInjected: 1", "X-Test: secret\x00value"} {
 		_, err = ParseChromeWSHeaders([]string{bad})
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret-value")
@@ -106,4 +106,42 @@ func TestConnectWithHeaders(t *testing.T) {
 	// without the header the provider rejects the connection
 	_, err = connectWithHeaders(context.Background(), srv.URL, nil)
 	require.Error(t, err)
+}
+
+func TestResolveWSURLRoutesHostHeader(t *testing.T) {
+	var gotHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
+	}))
+	t.Cleanup(srv.Close)
+	header, err := ParseChromeWSHeaders([]string{"Host: browser.example.test"})
+	require.NoError(t, err)
+
+	_, err = resolveWSURL(context.Background(), srv.URL, header)
+	require.NoError(t, err)
+	require.Equal(t, "browser.example.test", gotHost)
+}
+
+func TestDirectWSURLKeepsPathAndQuery(t *testing.T) {
+	got, err := directWSURL("wss://provider.example/session/abc?token=t0k")
+	require.NoError(t, err)
+	require.Equal(t, "wss://provider.example/session/abc?token=t0k", got)
+
+	for _, in := range []string{"ws://127.0.0.1:9222", "ws://127.0.0.1:9222/", "http://127.0.0.1:9222/x", "9222"} {
+		got, err = directWSURL(in)
+		require.NoError(t, err, in)
+		require.Empty(t, got, in)
+	}
+}
+
+func TestConnectWithHeadersUsesExplicitWSURLDirectly(t *testing.T) {
+	srv := newCDPServer(t)
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	header, err := ParseChromeWSHeaders([]string{"Authorization: " + wsToken})
+	require.NoError(t, err)
+
+	b, err := connectWithHeaders(context.Background(), "ws://"+hostPort+"/devtools/browser/abc", header)
+	require.NoError(t, err)
+	require.NotNil(t, b)
 }
