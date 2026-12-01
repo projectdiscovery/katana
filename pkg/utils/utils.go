@@ -57,6 +57,7 @@ func ParseLinkTag(value string) []string {
 		// ignoring commas inside quoted strings
 		i = end + 1
 		inQuote := false
+	scan:
 		for ; i < len(value); i++ {
 			c := value[i]
 			if inQuote {
@@ -67,11 +68,12 @@ func ParseLinkTag(value string) []string {
 				}
 				continue
 			}
-			if c == '"' {
+			switch c {
+			case '"':
 				inQuote = true
-			} else if c == ',' {
+			case ',':
 				i++
-				break
+				break scan
 			}
 		}
 	}
