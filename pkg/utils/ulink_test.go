@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -24,4 +26,11 @@ func TestParseLinkTagRecovery(t *testing.T) {
 			require.Equal(t, tt.want, ParseLinkTag(tt.value))
 		})
 	}
+}
+
+func TestParseLinkTagUnclosedQuotesStayLinear(t *testing.T) {
+	value := "</a>; title=" + strings.Repeat(`"\`, 100000)
+	start := time.Now()
+	require.Equal(t, []string{"/a"}, ParseLinkTag(value))
+	require.Less(t, time.Since(start), 2*time.Second)
 }

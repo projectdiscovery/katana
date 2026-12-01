@@ -37,6 +37,7 @@ func ParseSRCSetTag(value string) []string {
 // scanned rather than split on those characters.
 func ParseLinkTag(value string) []string {
 	urls := make([]string, 0)
+	unclosed := false
 
 	for i := 0; i < len(value); {
 		start := strings.IndexByte(value[i:], '<')
@@ -60,14 +61,21 @@ func ParseLinkTag(value string) []string {
 		// skip the parameters up to the comma that ends this link-value,
 		// ignoring commas inside quoted strings
 		i = end + 1
+		// once a quote has no closing quote, no later quote can have one
+		// either, so the rest of the value is scanned for commas only
 	scan:
 		for ; i < len(value); i++ {
 			switch value[i] {
 			case '"':
 				// a quote that is never closed is not a quoted string, so it
 				// must not hide the separator or the links that follow
+				if unclosed {
+					break
+				}
 				if q := closingQuote(value, i+1); q != -1 {
 					i = q
+				} else {
+					unclosed = true
 				}
 			case ',':
 				i++
