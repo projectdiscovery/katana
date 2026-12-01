@@ -116,17 +116,33 @@ func resolveWSURL(ctx context.Context, raw string, header http.Header) (string, 
 	if err != nil {
 		return "", err
 	}
+	hostSet := false
 	for name, values := range header {
 		for _, v := range values {
-			// net/http sends req.Host, not a Host entry in req.Header
+			// net/http sends req.Host, not a Host entry in req.Header. Only the
+			// first value is used, as for the websocket handshake.
 			if strings.EqualFold(name, "Host") {
-				req.Host = v
+				if !hostSet {
+					req.Host = v
+					hostSet = true
+				}
 				continue
 			}
 			req.Header.Add(name, v)
 		}
 	}
-	res, err := http.DefaultClient.Do(req)
+	// Custom headers may carry credentials, so never follow a redirect to
+	// another origin.
+	client := &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if r.URL.Scheme != via[0].URL.Scheme || r.URL.Host != via[0].URL.Host {
+			return fmt.Errorf("refusing to follow a redirect to another origin")
+		}
+		return nil
+	}}
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

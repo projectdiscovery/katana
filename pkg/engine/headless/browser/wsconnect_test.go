@@ -6,9 +6,12 @@ import (
 	"crypto/sha1" //nolint:gosec // required by the websocket handshake
 	"encoding/base64"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +26,8 @@ func newCDPServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	var srv *httptest.Server
+	var mu sync.Mutex
+	var conns []net.Conn
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != wsToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -46,6 +51,9 @@ func newCDPServer(t *testing.T) *httptest.Server {
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		mu.Lock()
+		conns = append(conns, conn)
+		mu.Unlock()
 		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec
 		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
 			base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
@@ -54,6 +62,14 @@ func newCDPServer(t *testing.T) *httptest.Server {
 	})
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	// srv.Close does not close hijacked connections
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
 	return srv
 }
 
@@ -144,4 +160,23 @@ func TestConnectWithHeadersUsesExplicitWSURLDirectly(t *testing.T) {
 	b, err := connectWithHeaders(context.Background(), "ws://"+hostPort+"/devtools/browser/abc", header)
 	require.NoError(t, err)
 	require.NotNil(t, b)
+}
+
+func TestResolveWSURLRefusesCrossOriginRedirect(t *testing.T) {
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Store(r.Header.Get("X-Api-Key") != "")
+		_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://x.invalid/devtools/browser/abc"}`)
+	}))
+	t.Cleanup(other.Close)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/json/version", http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+
+	header, err := ParseChromeWSHeaders([]string{"X-Api-Key: secret-key"})
+	require.NoError(t, err)
+	_, err = resolveWSURL(context.Background(), origin.URL, header)
+	require.Error(t, err)
+	require.False(t, leaked.Load())
 }
