@@ -61,9 +61,10 @@ func ParseLinkTag(value string) []string {
 		for ; i < len(value); i++ {
 			c := value[i]
 			if inQuote {
-				if c == '\\' {
+				switch c {
+				case '\\':
 					i++
-				} else if c == '"' {
+				case '"':
 					inQuote = false
 				}
 				continue
