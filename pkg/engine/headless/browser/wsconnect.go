@@ -140,6 +140,8 @@ func resolveWSURL(ctx context.Context, raw string, header http.Header) (string, 
 		if r.URL.Scheme != via[0].URL.Scheme || r.URL.Host != via[0].URL.Host {
 			return fmt.Errorf("refusing to follow a redirect to another origin")
 		}
+		// net/http keeps a custom Host only across relative redirects
+		r.Host = via[0].Host
 		return nil
 	}}
 	res, err := client.Do(req)

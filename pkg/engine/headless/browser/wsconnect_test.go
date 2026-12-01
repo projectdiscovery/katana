@@ -180,3 +180,24 @@ func TestResolveWSURLRefusesCrossOriginRedirect(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, leaked.Load())
 }
+
+func TestResolveWSURLKeepsHostOnSameOriginRedirect(t *testing.T) {
+	var gotHost atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("hop") != "" {
+			// an absolute redirect to the same origin
+			local := r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()
+			http.Redirect(w, r, "http://"+local+"/json/version", http.StatusFound)
+			return
+		}
+		gotHost.Store(r.Host)
+		_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://x.invalid/devtools/browser/abc"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	header, err := ParseChromeWSHeaders([]string{"Host: browser.example.test"})
+	require.NoError(t, err)
+	_, err = resolveWSURL(context.Background(), srv.URL+"?hop=1", header)
+	require.NoError(t, err)
+	require.Equal(t, "browser.example.test", gotHost.Load())
+}
