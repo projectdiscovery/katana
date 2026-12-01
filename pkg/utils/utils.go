@@ -29,21 +29,49 @@ func ParseSRCSetTag(value string) []string {
 	return values
 }
 
-// ParseLinkTag parses link tag values returning found urls
+// ParseLinkTag parses a Link header value (RFC 8288) returning the link targets.
 //
-// Inspired from: https://github.com/tomnomnom/linkheader
+// Each link-value is a <target> followed by optional ;-separated parameters,
+// and link-values are separated by commas. Commas and semicolons are legal
+// inside the <target> and inside quoted parameter values, so the value is
+// scanned rather than split on those characters.
 func ParseLinkTag(value string) []string {
 	urls := make([]string, 0)
 
-	for _, chunk := range strings.Split(value, ",") {
-		for _, piece := range strings.Split(chunk, ";") {
-			piece = strings.Trim(piece, " ")
-			if piece == "" {
+	for i := 0; i < len(value); {
+		start := strings.IndexByte(value[i:], '<')
+		if start == -1 {
+			break
+		}
+		start += i + 1
+		end := strings.IndexByte(value[start:], '>')
+		if end == -1 {
+			break
+		}
+		end += start
+		if target := strings.TrimSpace(value[start:end]); target != "" {
+			urls = append(urls, target)
+		}
+
+		// skip the parameters up to the comma that ends this link-value,
+		// ignoring commas inside quoted strings
+		i = end + 1
+		inQuote := false
+		for ; i < len(value); i++ {
+			c := value[i]
+			if inQuote {
+				if c == '\\' {
+					i++
+				} else if c == '"' {
+					inQuote = false
+				}
 				continue
 			}
-			if piece[0] == '<' && piece[len(piece)-1] == '>' {
-				urls = append(urls, strings.Trim(piece, "<>"))
-				continue
+			if c == '"' {
+				inQuote = true
+			} else if c == ',' {
+				i++
+				break
 			}
 		}
 	}

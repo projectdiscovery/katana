@@ -132,13 +132,11 @@ func headerContentLocationParser(resp *navigation.Response) (navigationRequests 
 
 // headerLinkParser parsers Link header from response
 func headerLinkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	header := resp.Resp.Header.Get("Link")
-	if header == "" {
-		return
-	}
-	values := utils.ParseLinkTag(header)
-	for _, value := range values {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+	// a response may carry several Link header fields, each with several links
+	for _, header := range resp.Resp.Header.Values("Link") {
+		for _, value := range utils.ParseLinkTag(header) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+		}
 	}
 	return
 }
