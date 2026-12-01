@@ -46,7 +46,8 @@ func TestRobotsTxtParseReaderOptionalSpace(t *testing.T) {
 	content := `User-agent: *
 Disallow:/test/no-space.found
 Allow:	/test/tab-indented.found
-Disallow: /with-space.found`
+Disallow: /with-space.found
+` + "Disallow:\nDisallow: \nAllow:\t"
 
 	parsed, err := urlutil.Parse("http://localhost/robots.txt")
 	require.Nil(t, err)
