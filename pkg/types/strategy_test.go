@@ -16,11 +16,12 @@ func TestApplyCrawlStrategy(t *testing.T) {
 	require.True(t, opts.FilterSimilar)
 	require.Equal(t, 0, opts.RewalkSample)
 
-	opts = &Options{CrawlStrategy: "thorough", HeadlessHybrid: true}
+	opts = &Options{CrawlStrategy: "thorough", HeadlessHybrid: true, FilterSimilar: true}
 	require.NoError(t, ApplyCrawlStrategy(opts))
 	require.Equal(t, 5, opts.MaxDepth)
 	require.Equal(t, "heuristic", opts.PageLoadStrategy)
 	require.Equal(t, 3, opts.RewalkSample)
+	require.False(t, opts.FilterSimilar)
 
 	opts = &Options{CrawlStrategy: "balanced", ChromeWSUrl: "ws://localhost:9222"}
 	require.NoError(t, ApplyCrawlStrategy(opts))

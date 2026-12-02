@@ -60,7 +60,7 @@ func ConfigFor(s Strategy) StrategyConfig {
 			ExplosionBudget:   3,
 			ExplosionHamming:  2,
 			RewalkSample:      3,
-			FilterSimilarURLs: true,
+			FilterSimilarURLs: false,
 		}
 	default: // balanced
 		return StrategyConfig{

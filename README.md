@@ -483,7 +483,7 @@ Named intensity preset for headless cartography. Requires `-headless`, `-hh`, or
 |--------|-------------|
 | `fast` | Shallow crawl, `domcontentloaded` with a 1 second post-load wait, no rewalk |
 | `balanced` | Default-intensity middle ground |
-| `thorough` | Deeper crawl, heuristic page-load, rewalk sample |
+| `thorough` | Deeper crawl, heuristic page-load, and rewalk sample. The preset overlay disables similar-URL filtering. |
 
 ```console
 katana -u https://tesla.com -headless -crawl-strategy thorough
