@@ -1,11 +1,15 @@
 package files
 
 import (
+	"context"
+	"fmt"
 	"net/http"
-
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
 )
@@ -63,4 +67,34 @@ Disallow: /with-space.found
 		"http://localhost/test/tab-indented.found",
 		"http://localhost/with-space.found",
 	}, "could not get correct elements")
+}
+
+// robots.txt can declare sitemap locations via "Sitemap:" directives; those
+// sitemaps must be fetched and parsed so their URLs are discovered too.
+func TestRobotsTxtSitemapDirective(t *testing.T) {
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			fmt.Fprintf(w, "User-agent: *\nDisallow: /admin\nSitemap: %s/custom-sitemap.xml\n", ts.URL)
+		case "/custom-sitemap.xml":
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>%s/hidden-page</loc></url>
+</urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "robotstxt").RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+
+	requestsURLs := []string{}
+	for _, navReq := range requests {
+		requestsURLs = append(requestsURLs, navReq.URL)
+	}
+	require.ElementsMatch(t, []string{ts.URL + "/admin", ts.URL + "/hidden-page"}, requestsURLs, "could not get correct elements")
 }
