@@ -189,10 +189,32 @@ func TestStateIDSeparatesURLs(t *testing.T) {
 	assert.NotEqual(t, emptyPageHash, stateID("", ""))
 }
 
-func TestSameDocument(t *testing.T) {
-	assert.True(t, sameDocument("https://example.com/a?x=1", "https://example.com/a?x=2#f"))
-	assert.False(t, sameDocument("https://example.com/a.html", "https://example.com/b.html"))
-	assert.False(t, sameDocument("https://example.com/a", "https://other.com/a"))
+func TestSameStateURL(t *testing.T) {
+	assert.False(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=2"))
+	assert.True(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=1#f"))
+	assert.False(t, sameStateURL("https://example.com/a.html", "https://example.com/b.html"))
+	assert.False(t, sameStateURL("https://example.com/a", "https://other.com/a"))
+}
+
+func TestElementShortcutStateID(t *testing.T) {
+	origin := &types.PageState{URL: "https://example.com/edit?id=1", UniqueID: "origin"}
+	const currentHash = "current"
+	tests := []struct {
+		name              string
+		currentURL        string
+		currentStateKnown bool
+		want              string
+	}{
+		{name: "same state URL", currentURL: origin.URL + "#f", want: origin.UniqueID},
+		{name: "different query", currentURL: "https://example.com/edit?id=2", currentStateKnown: true, want: currentHash},
+		{name: "different path", currentURL: "https://example.com/view?id=1", currentStateKnown: true, want: currentHash},
+		{name: "unknown state", currentURL: "https://example.com/edit?id=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, elementShortcutStateID(tt.currentURL, currentHash, origin, tt.currentStateKnown))
+		})
+	}
 }
 
 func TestIsElementMatchHref(t *testing.T) {

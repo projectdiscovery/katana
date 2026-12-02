@@ -435,6 +435,14 @@ func (c *Crawler) Crawl(URL string) error {
 
 var ErrNoCrawlingAction = errors.New("no more actions to crawl")
 
+func navigationKey(nav *types.Action) string {
+	hash := nav.Hash()
+	if nav.Element != nil && nav.Element.Href != "" {
+		return hash + "|" + nav.Element.Href
+	}
+	return hash
+}
+
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
 	defer func() {
 		page.SetPage(originalPage)
@@ -566,11 +574,11 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 
 	linkBase := c.linkBase(page, pageState.URL)
 	for _, nav := range navigations {
-		actionHash := nav.Hash()
-		if _, ok := c.uniqueActions[actionHash]; ok {
+		key := navigationKey(nav)
+		if _, ok := c.uniqueActions[key]; ok {
 			continue
 		}
-		c.uniqueActions[actionHash] = struct{}{}
+		c.uniqueActions[key] = struct{}{}
 
 		// Check if the element we have is a logout page
 		if nav.Element != nil && isLogoutPage(nav.Element) {
