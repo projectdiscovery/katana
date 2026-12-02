@@ -2,6 +2,7 @@ package files
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -20,7 +21,7 @@ type robotsTxtCrawler struct {
 }
 
 // Visit visits the provided URL with file crawlers
-func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) ([]*navigation.Request, error) {
+func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	URL = strings.TrimSuffix(URL, "/")
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
@@ -39,7 +40,48 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) ([]*navigation
 		}
 	}()
 
-	return r.parseReader(resp.Body, resp)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
+	}
+	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
+	if err != nil {
+		return nil, err
+	}
+
+	// robots.txt can declare sitemap locations via "Sitemap:" directives;
+	// fetch and parse them so their URLs are discovered as well.
+	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient}
+	for _, sitemapURL := range parseSitemapDirectives(body) {
+		if err := ctx.Err(); err != nil {
+			return navigationRequests, err
+		}
+		sitemapRequests, err := sitemapCrawler.crawl(ctx, sitemapURL, 0)
+		if err != nil {
+			// skip sitemaps that cannot be fetched or parsed
+			continue
+		}
+		navigationRequests = append(navigationRequests, sitemapRequests...)
+	}
+	return navigationRequests, nil
+}
+
+// parseSitemapDirectives returns the URLs declared via "Sitemap:" directives.
+func parseSitemapDirectives(body []byte) []string {
+	var urls []string
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	for scanner.Scan() {
+		splitted := strings.SplitN(scanner.Text(), ":", 2)
+		if len(splitted) < 2 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(splitted[0]), "sitemap") {
+			if value := strings.TrimSpace(splitted[1]); value != "" {
+				urls = append(urls, value)
+			}
+		}
+	}
+	return urls
 }
 
 func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
