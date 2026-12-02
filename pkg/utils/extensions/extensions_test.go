@@ -51,6 +51,21 @@ func TestValidatorExtensionMatchNone(t *testing.T) {
 		require.False(t, validator.ValidatePath("https://example.com/app.js"))
 	})
 
+	t.Run("url without a path has no extension", func(t *testing.T) {
+		validator := NewValidator([]string{"none"}, nil, false)
+		require.True(t, validator.ValidatePath("https://example.com"))
+		require.True(t, validator.ValidatePath("http://127.0.0.1:8080"))
+		require.True(t, validator.ValidatePath("https://example.com?f=report.php"))
+
+		validator = NewValidator([]string{"php"}, nil, false)
+		require.False(t, validator.ValidatePath("https://example.com?f=report.php"))
+		require.True(t, validator.ValidatePath("https://example.com/report.php"))
+
+		validator = NewValidator(nil, nil, false)
+		require.True(t, validator.ValidatePath("https://example.com?f=logo.png"))
+		require.False(t, validator.ValidatePath("https://example.com/logo.png"))
+	})
+
 	t.Run("none is case insensitive", func(t *testing.T) {
 		validator := NewValidator([]string{"None"}, nil, false)
 		require.True(t, validator.ValidatePath("https://example.com/page"))

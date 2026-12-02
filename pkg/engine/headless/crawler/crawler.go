@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,12 +15,10 @@ import (
 	"time"
 
 	"github.com/adrianbrad/queue"
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
-	"github.com/go-rod/rod/lib/utils"
 	"github.com/happyhackingspace/dit"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/decider"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/captcha"
@@ -28,6 +28,9 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/headless/graph"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/katana/pkg/output"
+	"github.com/projectdiscovery/rod"
+	"github.com/projectdiscovery/rod/lib/proto"
+	"github.com/projectdiscovery/rod/lib/utils"
 )
 
 type Crawler struct {
@@ -38,12 +41,14 @@ type Crawler struct {
 	crawlGraph    *graph.CrawlGraph
 	simhashOracle *simhash.Oracle
 	uniqueActions map[string]struct{}
+	similarLinks  map[string]struct{}
 	diagnostics   diagnostics.Writer
 	loggedIn      bool
 }
 
 type Options struct {
 	Context             context.Context
+	UseInstalledChrome  bool
 	ChromiumPath        string
 	MaxBrowsers         int
 	MaxDepth            int
@@ -59,7 +64,9 @@ type Options struct {
 	AutomaticFormFill   bool
 	PageLoadStrategy    string
 	ChromeWSUrl         string
+	ChromeWSHeaders     http.Header
 	DOMWaitTime         int
+	MaxScrollSteps      int
 	UserDataDir         string
 
 	// EnableDiagnostics enables the diagnostics mode
@@ -68,20 +75,36 @@ type Options struct {
 	EnableDiagnostics bool
 	DiagnosticsDir    string
 
-	Proxy           string
-	Logger          *slog.Logger
-	ScopeValidator  browser.ScopeValidator
-	RequestCallback func(*output.Result)
-	ChromeUser      *user.User
-	CaptchaHandler  *captcha.Handler
-	UserArguments   map[string]string
+	Proxy                 string
+	Logger                *slog.Logger
+	ScopeValidator        browser.ScopeValidator
+	RequestCallback       func(*output.Result)
+	TrafficCallback       func(*output.Result)
+	CustomHeaders         map[string]string
+	RootURL               string
+	Interactive           bool
+	InteractionDepth      int
+	InteractionSelector   string
+	InteractionExclude    string
+	InteractionMaxStates  int
+	InteractionMaxActions int
+	InteractionSettle     time.Duration
+	InteractionDuration   time.Duration
+	ChromeUser            *user.User
+	CaptchaHandler        *captcha.Handler
+	UserArguments         map[string]string
 
 	AuthUsername  string
 	AuthPassword  string
 	DitClassifier *dit.Classifier
+	// FormDecider classifies form fields the rules cannot, nil disables it
+	FormDecider decider.Decider
 	// AuthSteps, when non-empty, are replayed once against the browser context
 	// before the crawl queue starts (recorded / multi-step login).
 	AuthSteps []auth.LoginStep
+	// URLFingerprint maps a link target to its similar-URL key (-fsu), so
+	// links sharing a key are followed once. Nil follows every link.
+	URLFingerprint func(rawURL string) string
 
 	// Hooks installs optional lifecycle callbacks. See Hooks for semantics.
 	// The zero value disables all callbacks.
@@ -112,11 +135,14 @@ func New(opts Options) (*Crawler, error) {
 	}
 
 	launcher, err := browser.NewLauncher(browser.LauncherOptions{
+		UseInstalledChrome:  opts.UseInstalledChrome,
 		ChromiumPath:        opts.ChromiumPath,
 		MaxBrowsers:         opts.MaxBrowsers,
 		PageMaxTimeout:      opts.PageMaxTimeout,
 		ShowBrowser:         opts.ShowBrowser,
 		RequestCallback:     opts.RequestCallback,
+		Interactive:         opts.Interactive,
+		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
 		ScopeValidator:      opts.ScopeValidator,
 		ChromeUser:          opts.ChromeUser,
@@ -126,10 +152,13 @@ func New(opts Options) (*Crawler, error) {
 		NoIncognito:         opts.NoIncognito,
 		PageLoadStrategy:    opts.PageLoadStrategy,
 		ChromeWSUrl:         opts.ChromeWSUrl,
+		ChromeWSHeaders:     opts.ChromeWSHeaders,
 		DOMWaitTime:         opts.DOMWaitTime,
 		UserDataDir:         opts.UserDataDir,
 		Proxy:               opts.Proxy,
 		UserArguments:       opts.UserArguments,
+		CustomHeaders:       opts.CustomHeaders,
+		CookieURL:           opts.RootURL,
 	})
 	if err != nil {
 		return nil, err
@@ -157,6 +186,7 @@ func New(opts Options) (*Crawler, error) {
 		options:       opts,
 		logger:        opts.Logger,
 		uniqueActions: make(map[string]struct{}),
+		similarLinks:  make(map[string]struct{}),
 		diagnostics:   diagnosticsWriter,
 		simhashOracle: simhash.NewOracle(),
 	}
@@ -196,6 +226,9 @@ func (c *Crawler) Crawl(URL string) error {
 
 	crawlQueue := queue.NewLinked(actions)
 	c.crawlQueue = crawlQueue
+
+	// The seed counts as a followed URL, so a similar link to it is skipped.
+	c.markSimilarURL(URL)
 
 	crawlGraph := graph.NewCrawlGraph()
 	c.crawlGraph = crawlGraph
@@ -238,6 +271,27 @@ func (c *Crawler) Crawl(URL string) error {
 		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	defer cancel()
+	if c.options.Interactive {
+		uiCtx := ctx
+		if c.options.InteractionDuration > 0 {
+			var stop context.CancelFunc
+			uiCtx, stop = context.WithTimeout(ctx, c.options.InteractionDuration)
+			defer stop()
+		}
+		if err := c.crawlInteractive(uiCtx, URL); err != nil {
+			if ctx.Err() != nil {
+				if localDeadline && parentCtx.Err() == nil {
+					return nil
+				}
+				return ctx.Err()
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				c.logger.Info("UI exploration time limit reached; continuing queued crawl")
+			} else {
+				c.logger.Warn("interactive exploration stopped early; continuing queued crawl", slog.String("error", err.Error()))
+			}
+		}
+	}
 
 	consecutiveFailures := 0
 
@@ -280,13 +334,14 @@ func (c *Crawler) Crawl(URL string) error {
 				return err
 			}
 
-			page.Page = page.Context(ctx)
+			originalPage := page.CurrentPage()
+			page.SetPage(originalPage.Context(ctx))
 
 			c.logger.Debug("Processing action",
 				slog.String("action", action.String()),
 			)
 
-			if err := c.crawlFn(ctx, action, page); err != nil {
+			if err := c.crawlFn(ctx, action, page, originalPage); err != nil {
 				if err == ErrNoCrawlingAction {
 					return nil
 				}
@@ -340,8 +395,9 @@ func (c *Crawler) Crawl(URL string) error {
 
 var ErrNoCrawlingAction = errors.New("no more actions to crawl")
 
-func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
 	defer func() {
+		page.SetPage(originalPage)
 		c.launcher.PutBrowserToPool(page)
 	}()
 
@@ -356,12 +412,14 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		slog.String("action", action.String()),
 	)
 
-	if action.OriginID != "" && action.OriginID != currentPageHash {
+	// A load-URL action can navigate directly. Replaying history to reach its
+	// origin wastes the crawl budget, especially after an authentication flow.
+	if action.Type != types.ActionTypeLoadURL && action.OriginID != "" && action.OriginID != currentPageHash {
 		c.logger.Debug("Need to navigate back to origin",
 			slog.String("from", currentPageHash),
 			slog.String("to", action.OriginID),
 		)
-		newPageHash, err := c.navigateBackToStateOrigin(action, page, currentPageHash)
+		newPageHash, err := c.navigateBackToStateOrigin(ctx, action, page, currentPageHash)
 		if err != nil {
 			return err
 		}
@@ -378,7 +436,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			return err
 		}
 	}
-	if err := c.executeCrawlStateAction(action, page); err != nil {
+	if err := c.executeCrawlStateAction(ctx, action, page); err != nil {
 		return err
 	}
 
@@ -409,6 +467,15 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 				if c.tryAutoLogin(page, html) {
 					_ = page.WaitPageLoadHeurisitics()
 				}
+			}
+		}
+	}
+
+	// Scrolling fires lazy requests, so skip it on out-of-scope pages.
+	if c.options.MaxScrollSteps > 0 {
+		if info, infoErr := page.Info(); infoErr == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
+			if _, scrollErr := c.revealLazyContent(page); scrollErr != nil && ctx.Err() != nil {
+				return ctx.Err()
 			}
 		}
 	}
@@ -457,6 +524,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 
+	linkBase := c.linkBase(page, pageState.URL)
 	for _, nav := range navigations {
 		actionHash := nav.Hash()
 		if _, ok := c.uniqueActions[actionHash]; ok {
@@ -467,6 +535,12 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		// Check if the element we have is a logout page
 		if nav.Element != nil && isLogoutPage(nav.Element) {
 			c.logger.Debug("Skipping Found logout page",
+				slog.String("url", nav.Element.Attributes["href"]),
+			)
+			continue
+		}
+		if c.similarLinkFollowed(nav, linkBase) {
+			c.logger.Debug("Skipping navigation to a similar URL",
 				slog.String("url", nav.Element.Attributes["href"]),
 			)
 			continue
@@ -495,15 +569,31 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	return nil
 }
 
+// revealLazyContent scrolls page to load lazy content when MaxScrollSteps is
+// set and reports whether it scrolled at all. Failures are logged and
+// returned so callers can check for cancellation.
+func (c *Crawler) revealLazyContent(page *browser.BrowserPage) (bool, error) {
+	if c.options.MaxScrollSteps <= 0 {
+		return false, nil
+	}
+	steps, err := page.RevealLazyContent(c.options.MaxScrollSteps, 300*time.Millisecond)
+	if err != nil {
+		c.logger.Debug("Could not complete lazy-content scrolling", slog.String("error", err.Error()))
+		return steps > 0, err
+	}
+	c.logger.Debug("Lazy-content scrolling complete", slog.Int("steps", steps))
+	return steps > 0, nil
+}
+
 var ErrElementNotVisible = errors.New("element not visible")
 
-func (c *Crawler) executeCrawlStateAction(action *types.Action, page *browser.BrowserPage) error {
+func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
-		return c.dispatchCrawlAction(action, page)
+		return c.dispatchCrawlAction(ctx, action, page)
 	})
 }
 
-func (c *Crawler) dispatchCrawlAction(action *types.Action, page *browser.BrowserPage) error {
+func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
@@ -517,7 +607,7 @@ func (c *Crawler) dispatchCrawlAction(action *types.Action, page *browser.Browse
 			return err
 		}
 	case types.ActionTypeFillForm:
-		if err := c.processForm(page, action.Form); err != nil {
+		if err := c.processForm(ctx, page, action.Form); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
@@ -530,29 +620,28 @@ func (c *Crawler) dispatchCrawlAction(action *types.Action, page *browser.Browse
 			return err
 		}
 
-		elementTimeout := element.Timeout(c.options.PageMaxTimeout)
-		if err := elementTimeout.ScrollIntoView(); err != nil {
-			return err
-		}
+		// checked before scrolling, since ScrollIntoView waits for a
+		// display:none element to become visible until the page times out
 		visible, err := element.Visible()
 		if err != nil {
 			return err
 		}
 		if !visible {
-			return ErrElementNotVisible
+			return c.followHiddenLink(page, action.Element, element)
+		}
+		if err := element.Timeout(c.options.PageMaxTimeout).ScrollIntoView(); err != nil {
+			return err
 		}
 
-		// Check if element is interactable (not blocked by overlays)
 		interactable, err := element.Interactable()
 		if err != nil {
-			var ce *rod.CoveredError
-			if errors.As(err, &ce) {
-				return ErrElementNotVisible
+			if isUnclickable(err) {
+				return c.followHiddenLink(page, action.Element, element)
 			}
 			return err
 		}
 		if interactable == nil {
-			return ErrElementNotVisible
+			return c.followHiddenLink(page, action.Element, element)
 		}
 
 		if err := element.Click(proto.InputMouseButtonLeft, 1); err != nil {
@@ -568,6 +657,100 @@ func (c *Crawler) dispatchCrawlAction(action *types.Action, page *browser.Browse
 	return nil
 }
 
+// isUnclickable reports whether err means the element is on the page but a
+// click cannot reach it.
+func isUnclickable(err error) bool {
+	var covered *rod.CoveredError
+	var noPointer *rod.NoPointerEventsError
+	var noShape *rod.InvisibleShapeError
+	return errors.As(err, &covered) || errors.As(err, &noPointer) || errors.As(err, &noShape)
+}
+
+// followHiddenLink loads a link's URL directly when the link cannot be clicked,
+// such as one inside a CSS hover dropdown, so it is still visited.
+func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTMLElement, live *rod.Element) error {
+	if element == nil || element.TagName != "A" {
+		return ErrElementNotVisible
+	}
+	// the href property is what a click would load, resolved against any <base>
+	href, err := live.Property("href")
+	if err != nil {
+		return ErrElementNotVisible
+	}
+	target, ok := resolveHTTPLink(href.Str(), "")
+	if !ok || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
+		return ErrElementNotVisible
+	}
+	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err != nil {
+		return err
+	}
+	return page.WaitPageLoadHeurisitics()
+}
+
+// linkBase is the URL that relative links on page resolve against, which a
+// <base href> can move away from the page URL.
+func (c *Crawler) linkBase(page *browser.BrowserPage, pageURL string) string {
+	if c.options.URLFingerprint == nil {
+		return pageURL
+	}
+	base, err := page.Eval(`() => document.baseURI`)
+	if err != nil {
+		return pageURL
+	}
+	return baseOrPage(base.Value.Str(), pageURL)
+}
+
+// baseOrPage returns the document base URI, or pageURL when it is empty.
+func baseOrPage(baseURI, pageURL string) string {
+	if baseURI == "" {
+		return pageURL
+	}
+	return baseURI
+}
+
+// similarLinkFollowed reports whether nav is a link to a URL similar to one
+// already followed, and records it otherwise.
+func (c *Crawler) similarLinkFollowed(nav *types.Action, baseURL string) bool {
+	if c.options.URLFingerprint == nil || nav.Element == nil || nav.Element.TagName != "A" {
+		return false
+	}
+	target, ok := resolveHTTPLink(nav.Element.Attributes["href"], baseURL)
+	if !ok {
+		return false
+	}
+	return !c.markSimilarURL(target)
+}
+
+// markSimilarURL records the similar-URL key of rawURL and reports whether it
+// was new. It is a no-op that reports true when -fsu is off.
+func (c *Crawler) markSimilarURL(rawURL string) bool {
+	if c.options.URLFingerprint == nil {
+		return true
+	}
+	key := c.options.URLFingerprint(rawURL)
+	if _, followed := c.similarLinks[key]; followed {
+		return false
+	}
+	c.similarLinks[key] = struct{}{}
+	return true
+}
+
+// resolveHTTPLink resolves href against pageURL, keeping only http(s) targets.
+func resolveHTTPLink(href, pageURL string) (string, bool) {
+	if href == "" {
+		return "", false
+	}
+	target, err := url.Parse(href)
+	if err != nil || (target.Scheme != "" && target.Scheme != "http" && target.Scheme != "https") {
+		return "", false
+	}
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return "", false
+	}
+	return base.ResolveReference(target).String(), true
+}
+
 func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	page, err := c.launcher.GetPageFromPool()
 	if err != nil {
@@ -575,7 +758,11 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	}
 	defer c.launcher.PutBrowserToPool(page)
 
-	page.Page = page.Context(ctx)
+	originalPage := page.CurrentPage()
+	defer func() {
+		page.SetPage(originalPage)
+	}()
+	page.SetPage(originalPage.Context(ctx))
 
 	replaySteps, loginURL := auth.StepsAfterFirstNavigateURL(c.options.AuthSteps)
 	if loginURL == "" {

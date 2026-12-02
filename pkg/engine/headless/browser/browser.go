@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -17,11 +18,6 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
-	"github.com/go-rod/rod/lib/launcher/flags"
-	"github.com/go-rod/rod/lib/proto"
-	rodutils "github.com/go-rod/rod/lib/utils"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/cookie"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/stealth"
@@ -29,9 +25,16 @@ import (
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/utils"
+	"github.com/projectdiscovery/rod"
+	"github.com/projectdiscovery/rod/lib/launcher"
+	"github.com/projectdiscovery/rod/lib/launcher/flags"
+	"github.com/projectdiscovery/rod/lib/proto"
+	rodutils "github.com/projectdiscovery/rod/lib/utils"
 	"github.com/projectdiscovery/utils/chromeshell"
 	"github.com/rs/xid"
 )
+
+var lookPath = launcher.LookPath
 
 // Launcher is a high level controller to launch browsers
 // and do the execution on them.
@@ -39,10 +42,15 @@ type Launcher struct {
 	browserPool rod.Pool[BrowserPage]
 
 	opts LauncherOptions
+
+	mu       sync.Mutex
+	pages    map[*BrowserPage]struct{}
+	tempDirs map[string]struct{}
 }
 
 // LauncherOptions contains options for the launcher
 type LauncherOptions struct {
+	UseInstalledChrome  bool
 	ChromiumPath        string
 	MaxBrowsers         int
 	PageMaxTimeout      time.Duration
@@ -55,13 +63,20 @@ type LauncherOptions struct {
 	CookieConsentBypass bool
 	PageLoadStrategy    string
 	ChromeWSUrl         string            // WebSocket URL to connect to existing Chrome
+	ChromeWSHeaders     http.Header       // headers sent when connecting to ChromeWSUrl (e.g. Authorization)
 	DOMWaitTime         int               // Time in seconds to wait for DOM (used with domcontentloaded strategy)
 	UserDataDir         string            // User-provided chrome data directory to preserve sessions
 	ChromeUser          *user.User        // optional chrome user to use
 	UserArguments       map[string]string // user-supplied Chrome flags via -headless-options
+	CustomHeaders       map[string]string
+	CookieURL           string
 
 	ScopeValidator  ScopeValidator
 	RequestCallback func(*output.Result)
+	Interactive     bool
+	// TrafficCallback, when set, receives every intercepted exchange,
+	// including redirects and failures, before any crawl filtering.
+	TrafficCallback func(*output.Result)
 }
 
 type ScopeValidator func(string) bool
@@ -80,6 +95,8 @@ func NewLauncher(opts LauncherOptions) (*Launcher, error) {
 	l := &Launcher{
 		opts:        opts,
 		browserPool: rod.NewPool[BrowserPage](opts.MaxBrowsers),
+		pages:       make(map[*BrowserPage]struct{}),
+		tempDirs:    make(map[string]struct{}),
 	}
 
 	return l, nil
@@ -110,118 +127,194 @@ func (l *Launcher) shouldPreserveUserDataDir(tempDir string) bool {
 	return tempDir != "" && tempDir == l.opts.UserDataDir
 }
 
-func (l *Launcher) launchBrowserWithDataDir(userDataDir string) (*rod.Browser, error) {
+func (l *Launcher) createChromeLauncher(userDataDir string) (*launcher.Launcher, error) {
+	chromeLauncher := launcher.New().
+		Leakless(true).
+		Set("disable-gpu", "true").
+		Set("ignore-certificate-errors", "true").
+		Set("disable-crash-reporter", "true").
+		Set("disable-notifications", "true").
+		Set("hide-scrollbars", "true").
+		Set("window-size", fmt.Sprintf("%d,%d", 1080, 1920)).
+		Set("mute-audio", "true").
+		Delete("use-mock-keychain").
+		Delete("disable-ipc-flooding-protection").
+		Headless(true)
+
+	if l.shouldUseIncognito() {
+		chromeLauncher = chromeLauncher.Set("incognito", "true")
+	}
+
+	for _, flag := range headlessFlags {
+		splitted := strings.TrimPrefix(flag, "--")
+		values := strings.Split(splitted, "=")
+		flagName := values[0]
+		if l.shouldSkipHeadlessFlag(flagName) {
+			continue
+		}
+		if len(values) == 2 {
+			chromeLauncher = chromeLauncher.Set(flags.Flag(values[0]), strings.Split(values[1], ",")...)
+		} else {
+			chromeLauncher = chromeLauncher.Set(flags.Flag(splitted), "true")
+		}
+	}
+
+	if l.opts.Proxy != "" {
+		chromeLauncher = chromeLauncher.Proxy(l.opts.Proxy)
+		// Chrome bypasses the proxy for localhost/127.0.0.0/8/[::1]/link-local
+		// unless that implicit rule is subtracted. Same token as hybrid.
+		chromeLauncher = chromeLauncher.Set("proxy-bypass-list", "<-loopback>")
+	}
+
+	if l.opts.NoSandbox {
+		chromeLauncher = chromeLauncher.NoSandbox(true)
+	}
+
+	if l.opts.ShowBrowser {
+		chromeLauncher = chromeLauncher.Headless(false)
+	}
+
+	if l.opts.UseInstalledChrome {
+		if l.opts.ChromiumPath != "" {
+			chromeLauncher = chromeLauncher.Bin(l.opts.ChromiumPath)
+		} else {
+			if chromePath, hasChrome := lookPath(); hasChrome {
+				chromeLauncher = chromeLauncher.Bin(chromePath)
+			} else {
+				return nil, errors.New("the chrome browser is not installed")
+			}
+		}
+	} else if l.opts.ChromiumPath != "" {
+		chromeLauncher = chromeLauncher.Bin(l.opts.ChromiumPath)
+	} else if !l.opts.ShowBrowser && chromeshell.Supported() {
+		// Prefer chrome-headless-shell on linux/amd64 for headless crawls;
+		// skip when headed since the shell binary cannot show a UI.
+		if shellPath, err := chromeshell.Ensure(); err == nil {
+			chromeLauncher = chromeLauncher.Bin(shellPath)
+		}
+	}
+
+	if userDataDir != "" {
+		chromeLauncher = chromeLauncher.UserDataDir(userDataDir)
+	}
+
+	for k, v := range l.opts.UserArguments {
+		chromeLauncher = chromeLauncher.Set(flags.Flag(k), v)
+	}
+
+	return chromeLauncher, nil
+}
+
+func (l *Launcher) launchBrowserWithDataDir(userDataDir string) (*rod.Browser, *launcher.Launcher, error) {
 	var launcherURL string
+	var chromeLauncher *launcher.Launcher
 
 	// If ChromeWSUrl is provided, connect to existing Chrome instead of launching new one
 	if l.opts.ChromeWSUrl != "" {
 		launcherURL = l.opts.ChromeWSUrl
 	} else {
 		// Launch a new Chrome instance
-		chromeLauncher := launcher.New().
-			Leakless(true).
-			Set("disable-gpu", "true").
-			Set("ignore-certificate-errors", "true").
-			Set("disable-crash-reporter", "true").
-			Set("disable-notifications", "true").
-			Set("hide-scrollbars", "true").
-			Set("window-size", fmt.Sprintf("%d,%d", 1080, 1920)).
-			Set("mute-audio", "true").
-			Delete("use-mock-keychain").
-			Delete("disable-ipc-flooding-protection").
-			Headless(true)
-
-		if l.shouldUseIncognito() {
-			chromeLauncher = chromeLauncher.Set("incognito", "true")
-		}
-
-		for _, flag := range headlessFlags {
-			splitted := strings.TrimPrefix(flag, "--")
-			values := strings.Split(splitted, "=")
-			flagName := values[0]
-			if l.shouldSkipHeadlessFlag(flagName) {
-				continue
-			}
-			if len(values) == 2 {
-				chromeLauncher = chromeLauncher.Set(flags.Flag(values[0]), strings.Split(values[1], ",")...)
-			} else {
-				chromeLauncher = chromeLauncher.Set(flags.Flag(splitted), "true")
-			}
-		}
-
-		if l.opts.Proxy != "" {
-			chromeLauncher = chromeLauncher.Proxy(l.opts.Proxy)
-			// Chrome bypasses the proxy for localhost/127.0.0.0/8/[::1]/link-local
-			// unless that implicit rule is subtracted. Same token as hybrid.
-			chromeLauncher = chromeLauncher.Set("proxy-bypass-list", "<-loopback>")
-		}
-
-		if l.opts.NoSandbox {
-			chromeLauncher = chromeLauncher.NoSandbox(true)
-		}
-
-		if l.opts.ShowBrowser {
-			chromeLauncher = chromeLauncher.Headless(false)
-		}
-
-		if l.opts.ChromiumPath != "" {
-			chromeLauncher = chromeLauncher.Bin(l.opts.ChromiumPath)
-		} else if !l.opts.ShowBrowser && chromeshell.Supported() {
-			// Prefer chrome-headless-shell on linux/amd64 for headless crawls;
-			// skip when headed since the shell binary cannot show a UI.
-			if shellPath, err := chromeshell.Ensure(); err == nil {
-				chromeLauncher = chromeLauncher.Bin(shellPath)
-			}
-		}
-
-		if userDataDir != "" {
-			chromeLauncher = chromeLauncher.UserDataDir(userDataDir)
-		}
-
-		for k, v := range l.opts.UserArguments {
-			chromeLauncher = chromeLauncher.Set(flags.Flag(k), v)
-		}
-
 		var err error
+		chromeLauncher, err = l.createChromeLauncher(userDataDir)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		launcherURL, err = chromeLauncher.Launch()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	browser := rod.New().
-		ControlURL(launcherURL)
+	var browser *rod.Browser
+	if l.opts.ChromeWSUrl != "" && len(l.opts.ChromeWSHeaders) > 0 {
+		var err error
+		browser, err = connectWithHeaders(context.Background(), l.opts.ChromeWSUrl, l.opts.ChromeWSHeaders)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		browser = rod.New().ControlURL(launcherURL)
+	}
 	if l.opts.Trace {
-		browser = browser.Trace(true)
+		// rod traces to stdout by default, which would mix into the crawl results
+		browser = browser.Trace(true).Logger(log.New(os.Stderr, "[rod] ", log.LstdFlags))
 	}
 
 	if l.opts.SlowMotion {
 		browser = browser.SlowMotion(1 * time.Second)
 	}
 	if browserErr := browser.Connect(); browserErr != nil {
-		return nil, browserErr
+		if chromeLauncher != nil {
+			chromeLauncher.Kill()
+		}
+		return nil, nil, browserErr
 	}
 
-	return browser, nil
+	return browser, chromeLauncher, nil
 }
 
 // Close closes the launcher
 func (l *Launcher) Close() {
+	l.mu.Lock()
+	allPages := make([]*BrowserPage, 0, len(l.pages))
+	for p := range l.pages {
+		allPages = append(allPages, p)
+	}
+	l.mu.Unlock()
+
+	for _, b := range allPages {
+		b.cancel()
+		b.CloseBrowserPage()
+	}
+
 	l.browserPool.Cleanup(func(b *BrowserPage) {
 		b.cancel()
 		b.CloseBrowserPage()
 	})
 	close(l.browserPool)
+
+	l.mu.Lock()
+	dirs := make([]string, 0, len(l.tempDirs))
+	for d := range l.tempDirs {
+		dirs = append(dirs, d)
+	}
+	l.mu.Unlock()
+
+	for _, d := range dirs {
+		if !l.shouldPreserveUserDataDir(d) {
+			removeDirWithRetry(d, 3*time.Second)
+		}
+	}
 }
 
 // BrowserPage is a combination of a browser and a page
 type BrowserPage struct {
 	*rod.Page
-	Browser     *rod.Browser
-	cancel      context.CancelFunc
-	userDataDir string
+	pageMu         sync.RWMutex
+	Browser        *rod.Browser
+	cancel         context.CancelFunc
+	userDataDir    string
+	chromeLauncher *launcher.Launcher
 
-	launcher *Launcher
+	launcher     *Launcher
+	extraHeaders map[string]string // non-cookie -H values; injected per in-scope request
+}
+
+// SetPage stores the page the crawler is using. The dialog goroutine reads it
+// through CurrentPage, so the swap with page.Context is not a data race and
+// the callbacks still observe the crawl context.
+func (b *BrowserPage) SetPage(p *rod.Page) {
+	b.pageMu.Lock()
+	b.Page = p
+	b.pageMu.Unlock()
+}
+
+// CurrentPage returns the page stored by the crawler.
+func (b *BrowserPage) CurrentPage() *rod.Page {
+	b.pageMu.RLock()
+	defer b.pageMu.RUnlock()
+	return b.Page
 }
 
 // WaitOptions controls how WaitPageLoadHeurisitics determines navigation completion.
@@ -409,12 +502,20 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 			}
 			shouldCleanupTempDir = true
 		}
+		if shouldCleanupTempDir {
+			l.mu.Lock()
+			l.tempDirs[tempDir] = struct{}{}
+			l.mu.Unlock()
+		}
 	}
 
-	browser, err := l.launchBrowserWithDataDir(tempDir)
+	browser, chromeLauncher, err := l.launchBrowserWithDataDir(tempDir)
 	if err != nil {
 		if shouldCleanupTempDir {
-			_ = os.RemoveAll(tempDir)
+			removeDirWithRetry(tempDir, 3*time.Second)
+			l.mu.Lock()
+			delete(l.tempDirs, tempDir)
+			l.mu.Unlock()
 		}
 		return nil, err
 	}
@@ -430,9 +531,15 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 			_ = page.Close()
 			if l.opts.ChromeWSUrl == "" {
 				_ = browser.Close()
+				if chromeLauncher != nil {
+					chromeLauncher.Kill()
+				}
 			}
 			if shouldCleanupTempDir {
-				_ = os.RemoveAll(tempDir)
+				removeDirWithRetry(tempDir, 3*time.Second)
+				l.mu.Lock()
+				delete(l.tempDirs, tempDir)
+				l.mu.Unlock()
 			}
 		}
 	}()
@@ -447,12 +554,18 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 	page = page.Context(cancelCtx)
 
 	browserPage := &BrowserPage{
-		Page:        page,
-		Browser:     browser,
-		launcher:    l,
-		cancel:      cancel,
-		userDataDir: tempDir,
+		Page:           page,
+		Browser:        browser,
+		launcher:       l,
+		cancel:         cancel,
+		userDataDir:    tempDir,
+		chromeLauncher: chromeLauncher,
 	}
+	extra, err := applyBrowserHeaders(page, l.opts.CustomHeaders, l.opts.CookieURL)
+	if err != nil {
+		return nil, errors.Wrap(err, "could not apply browser headers and cookies")
+	}
+	browserPage.extraHeaders = extra
 	if err := browserPage.handlePageDialogBoxes(); err != nil {
 		return nil, err
 	}
@@ -462,13 +575,16 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "could not initialize stealth")
 	}
-	err = js.InitJavascriptEnv(page)
+	err = js.InitJavascriptEnvWithHooks(page, l.opts.Interactive)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not initialize javascript env")
 	}
 
 	// Success - cancel any deferred cleanup
 	successfulPageCreation = true
+	l.mu.Lock()
+	l.pages[browserPage] = struct{}{}
+	l.mu.Unlock()
 	return browserPage, nil
 }
 
@@ -476,11 +592,37 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 func (l *Launcher) GetPageFromPool() (*BrowserPage, error) {
 	browserPage, err := l.browserPool.Get(l.createBrowserPageFunc)
 	if err != nil {
+		// Pool.Get takes the slot before create runs. A failed launch must
+		// put it back, or the next caller blocks until the pool is closed.
+		l.browserPool.Put(nil)
 		return nil, err
 	}
 	// TODO: should we check if the browser is alive because sometimes it
 	// might die?
 	return browserPage, nil
+}
+
+// AdoptPopup prepares a browser-created tab for the same response capture and
+// interactive helpers used by a pooled page. Call it as soon as the target is
+// discovered (even while still about:blank) so Fetch interception is enabled
+// before the popup's first navigation races ahead. The caller owns and closes it.
+func (l *Launcher) AdoptPopup(page *rod.Page, browser *rod.Browser) (*BrowserPage, error) {
+	popup := &BrowserPage{Page: page, Browser: browser, launcher: l}
+	extra, err := applyBrowserHeaders(page, l.opts.CustomHeaders, l.opts.CookieURL)
+	if err != nil {
+		return nil, err
+	}
+	popup.extraHeaders = extra
+	if err := popup.handlePageDialogBoxes(); err != nil {
+		return nil, err
+	}
+	if _, err := page.EvalOnNewDocument(stealth.JS); err != nil {
+		return nil, err
+	}
+	if err := js.InitJavascriptEnvWithHooks(page, l.opts.Interactive); err != nil {
+		return nil, err
+	}
+	return popup, nil
 }
 
 // backoffCountSleeper returns a sleeper that uses backoff strategy but stops after max attempts.
@@ -493,27 +635,34 @@ func backoffCountSleeper(initInterval, maxInterval time.Duration, maxAttempts in
 }
 
 func (b *BrowserPage) handlePageDialogBoxes() error {
-	err := proto.FetchEnable{
-		Patterns: []*proto.FetchRequestPattern{
-			{
-				URLPattern:   "*",
-				RequestStage: proto.FetchRequestStageResponse,
-			},
-		},
-	}.Call(b.Page)
+	sessionPage := b.CurrentPage()
+	patterns := []*proto.FetchRequestPattern{{
+		URLPattern:   "*",
+		RequestStage: proto.FetchRequestStageResponse,
+	}}
+	// Pausing at the request stage costs a CDP round trip per request, so only
+	// do it when there are custom headers to attach.
+	if len(b.extraHeaders) > 0 {
+		patterns = append(patterns, &proto.FetchRequestPattern{
+			URLPattern:   "*",
+			RequestStage: proto.FetchRequestStageRequest,
+		})
+	}
+	err := proto.FetchEnable{Patterns: patterns}.Call(sessionPage)
 	if err != nil {
 		return errors.Wrap(err, "could not enable fetch domain")
 	}
 
-	go b.EachEvent(
+	go sessionPage.EachEvent(
 		func(e *proto.PageJavascriptDialogOpening) {
 			_ = proto.PageHandleJavaScriptDialog{
 				Accept:     true,
 				PromptText: xid.New().String(),
-			}.Call(b.Page)
+			}.Call(b.CurrentPage())
 		},
 
 		func(e *proto.FetchRequestPaused) {
+			page := b.CurrentPage()
 			if b.launcher.opts.CookieConsentBypass {
 				// Check if request should be blocked by cookie consent rules
 				var originStr string
@@ -524,26 +673,36 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 					_ = proto.FetchFailRequest{
 						RequestID:   e.RequestID,
 						ErrorReason: proto.NetworkErrorReasonBlockedByClient,
-					}.Call(b.Page)
+					}.Call(page)
 					return
 				}
 			}
 
+			// Request stage: attach scoped custom headers before the request leaves.
+			if isFetchRequestStage(e) {
+				if err := b.continueWithScopedHeaders(page, e); err != nil {
+					slog.Warn("fetchContinueRequest failed", "error", err)
+				}
+				return
+			}
+
 			if e.ResponseStatusCode == nil || e.ResponseErrorReason != "" || (*e.ResponseStatusCode >= 301 && *e.ResponseStatusCode <= 308) {
-				if err := fetchContinueRequest(b.Page, e); err != nil {
+				b.observeWithoutBody(e)
+				if err := fetchContinueRequest(page, e); err != nil {
 					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
 				return
 			}
-			body, err := fetchGetResponseBody(b.Page, e)
+			body, err := fetchGetResponseBody(page, e)
 			if err != nil {
+				b.observeWithoutBody(e)
 				// Continue the request even if we can't get the body
-				if err := fetchContinueRequest(b.Page, e); err != nil {
+				if err := fetchContinueRequest(page, e); err != nil {
 					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
 				return
 			}
-			if err := fetchContinueRequest(b.Page, e); err != nil {
+			if err := fetchContinueRequest(page, e); err != nil {
 				slog.Warn("fetchContinueRequest failed", "error", err)
 			}
 
@@ -580,16 +739,62 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 				Resp:          httpresp,
 				Reader:        doc,
 			}
+			result := &output.Result{
+				Timestamp: time.Now(),
+				Request:   &req,
+				Response:  resp,
+			}
+			if b.launcher.opts.TrafficCallback != nil {
+				b.launcher.opts.TrafficCallback(result)
+			}
 			if b.launcher.opts.RequestCallback != nil {
-				b.launcher.opts.RequestCallback(&output.Result{
-					Timestamp: time.Now(),
-					Request:   &req,
-					Response:  resp,
-				})
+				b.launcher.opts.RequestCallback(result)
 			}
 		},
 	)()
 	return nil
+}
+
+// continueWithScopedHeaders resumes a request-stage pause, attaching
+// non-cookie custom headers only to in-scope requests (see
+// shouldAttachExtraHeaders).
+func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused) error {
+	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
+		return fetchContinueRequest(page, e)
+	}
+	return proto.FetchContinueRequest{
+		RequestID: e.RequestID,
+		Headers:   mergeRequestHeaders(e.Request.Headers, b.extraHeaders),
+	}.Call(page)
+}
+
+// observeWithoutBody reports an exchange whose body is not read (redirects,
+// failures) to the traffic callback.
+func (b *BrowserPage) observeWithoutBody(e *proto.FetchRequestPaused) {
+	callback := b.launcher.opts.TrafficCallback
+	if callback == nil {
+		return
+	}
+	httpreq, err := netHTTPRequestFromProto(e.Request)
+	if err != nil {
+		return
+	}
+	httpresp := netHTTPResponseFromProto(e, nil)
+	httpresp.Request = httpreq
+	callback(&output.Result{
+		Timestamp: time.Now(),
+		Request: &navigation.Request{
+			Method:  httpreq.Method,
+			URL:     httpreq.URL.String(),
+			Body:    e.Request.PostData,
+			Headers: utils.FlattenHeaders(httpreq.Header),
+		},
+		Response: &navigation.Response{
+			StatusCode: httpresp.StatusCode,
+			Headers:    utils.FlattenHeaders(httpresp.Header),
+			Resp:       httpresp,
+		},
+	})
 }
 
 func fetchContinueRequest(page *rod.Page, e *proto.FetchRequestPaused) error {
@@ -635,12 +840,16 @@ func netHTTPRequestFromProto(e *proto.NetworkRequest) (*http.Request, error) {
 }
 
 func netHTTPResponseFromProto(e *proto.FetchRequestPaused, body []byte) *http.Response {
+	statusCode := 0 // failed requests have no status
+	if e.ResponseStatusCode != nil {
+		statusCode = *e.ResponseStatusCode
+	}
 	httpresp := &http.Response{
 		Proto:         "HTTP/1.1",
 		ProtoMajor:    1,
 		ProtoMinor:    1,
 		Header:        make(http.Header),
-		StatusCode:    *e.ResponseStatusCode,
+		StatusCode:    statusCode,
 		Status:        e.ResponseStatusText,
 		Body:          io.NopCloser(bytes.NewReader(body)),
 		ContentLength: int64(len(body)),
@@ -727,17 +936,49 @@ func isBrowserConnected(browser *rod.Browser) bool {
 }
 
 func (b *BrowserPage) CloseBrowserPage() {
-	_ = b.Close() // Close the page/tab
+	if b == nil {
+		return
+	}
+	if b.Page != nil {
+		_ = b.Close() // Close the page/tab
+	}
 
 	// Only close the browser if we launched it ourselves (not connecting via ChromeWSUrl)
 	// If ChromeWSUrl was used, we should leave the browser running
-	if b.launcher.opts.ChromeWSUrl == "" {
+	if b.launcher != nil && b.launcher.opts.ChromeWSUrl == "" && b.Browser != nil {
 		_ = b.Browser.Close()
+		if b.chromeLauncher != nil {
+			b.chromeLauncher.Kill()
+		}
+	}
+
+	if b.launcher != nil {
+		b.launcher.mu.Lock()
+		delete(b.launcher.pages, b)
+		b.launcher.mu.Unlock()
 	}
 
 	// Only cleanup temp data dir if we created it (not user-provided)
-	if b.userDataDir != "" && !b.launcher.shouldPreserveUserDataDir(b.userDataDir) {
-		_ = os.RemoveAll(b.userDataDir)
+	if b.userDataDir != "" && b.launcher != nil && !b.launcher.shouldPreserveUserDataDir(b.userDataDir) {
+		removeDirWithRetry(b.userDataDir, 3*time.Second)
+		b.launcher.mu.Lock()
+		delete(b.launcher.tempDirs, b.userDataDir)
+		b.launcher.mu.Unlock()
+	}
+	b.userDataDir = ""
+}
+
+func removeDirWithRetry(dir string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := os.RemoveAll(dir)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

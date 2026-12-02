@@ -26,6 +26,22 @@ func TestHeaderParsers(t *testing.T) {
 		navigationRequests := headerLinkParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/headers/link.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("link-multiple-fields-and-comma", func(t *testing.T) {
+		header := http.Header{}
+		header.Add("Link", "</one?a=1,2>; rel=\"next\"")
+		header.Add("Link", "</two>; rel=\"prev\", </three>; rel=\"last\"")
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}}
+		navigationRequests := headerLinkParser(resp)
+		var got []string
+		for _, r := range navigationRequests {
+			got = append(got, r.URL)
+		}
+		require.Equal(t, []string{
+			"https://security-crawl-maze.app/one?a=1,2",
+			"https://security-crawl-maze.app/two",
+			"https://security-crawl-maze.app/three",
+		}, got)
+	})
 	t.Run("location", func(t *testing.T) {
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Location": []string{"http://security-crawl-maze.app/test/headers/location.found"}}}}
 		navigationRequests := headerLocationParser(resp)
@@ -148,6 +164,19 @@ func TestBodyParsers(t *testing.T) {
 			var gotURL []string
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<img srcset="/test/html/body/img/srcset1x.found 1x,
 				/test/html/body/img/srcset2x.found 2x">`))
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+			for _, navigationResponse := range bodyImgTagParser(resp) {
+				gotURL = append(gotURL, navigationResponse.URL)
+			}
+			require.ElementsMatch(t, []string{
+				"https://security-crawl-maze.app/test/html/body/img/srcset1x.found",
+				"https://security-crawl-maze.app/test/html/body/img/srcset2x.found",
+			}, gotURL, "could not get correct url")
+		})
+		t.Run("srcset-with-data-src", func(t *testing.T) {
+			var gotURL []string
+			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="
+				srcset="/test/html/body/img/srcset1x.found 1x, /test/html/body/img/srcset2x.found 2x">`))
 			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 			for _, navigationResponse := range bodyImgTagParser(resp) {
 				gotURL = append(gotURL, navigationResponse.URL)
@@ -362,13 +391,13 @@ func TestBodyParsers(t *testing.T) {
 		t.Run("get", func(t *testing.T) {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/html/body/form/action-get.found\" method=\"GET\"><input type=\"text\" name=\"test1\" value=\"test\"><input type=\"text\" name=\"test2\" value=\"test\"></form>"))
 			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			navigationRequests := bodyFormTagParser(resp)
+			navigationRequests := bodyFormTagParser(nil)(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/action-get.found?test1=test&test2=test", navigationRequests[0].URL, "could not get correct url")
 		})
 		t.Run("post", func(t *testing.T) {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/html/body/form/action-post.found\" method=\"POST\" enctype=\"multipart/form-data\"><input type=\"text\" name=\"test1\" value=\"test\"><input type=\"text\" name=\"test2\" value=\"test\"></form>"))
 			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			navigationRequests := bodyFormTagParser(resp)
+			navigationRequests := bodyFormTagParser(nil)(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/action-post.found", navigationRequests[0].URL, "could not get correct url")
 			require.Equal(t, "POST", navigationRequests[0].Method, "could not get correct method")
 		})
@@ -579,6 +608,16 @@ func TestHtmxBodyParser(t *testing.T) {
 		require.Equal(t, "https://htmx.org/account", navigationRequests[0].URL, "could not get correct url")
 		require.Equal(t, "PATCH", navigationRequests[0].Method, "could not get correct method")
 	})
+	t.Run("multiple-attributes", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<button hx-get="/contact/1" hx-post="/contact/1/save" hx-target="body">`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyHtmxAttrParser(resp)
+		require.Len(t, navigationRequests, 2, "every hx- attribute should yield its own request")
+		require.Equal(t, "https://htmx.org/contact/1", navigationRequests[0].URL, "could not get correct url")
+		require.Equal(t, "GET", navigationRequests[0].Method, "could not get correct method")
+		require.Equal(t, "https://htmx.org/contact/1/save", navigationRequests[1].URL, "could not get correct url")
+		require.Equal(t, "POST", navigationRequests[1].Method, "could not get correct method")
+	})
 }
 
 func TestDataURIFiltering(t *testing.T) {
@@ -763,4 +802,28 @@ func TestBodyScrapeEndpointsParser_ContentTypeGate(t *testing.T) {
 		}
 		require.Empty(t, bodyScrapeEndpointsParser(resp), "a +json parameter on octet-stream must not force scraping")
 	})
+}
+
+func TestBodyParsersTrimWhitespaceAroundURLs(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	cases := map[string]struct {
+		html   string
+		parser ResponseParserFunc
+		want   string
+	}{
+		"a":      {`<a href="  /a.html  ">x</a>`, bodyATagParser, "https://example.com/a.html"},
+		"link":   {"<link href=\"\n/l.css\n\">", bodyLinkHrefTagParser, "https://example.com/l.css"},
+		"script": {`<script src=" /s.js "></script>`, bodyScriptSrcTagParser, "https://example.com/s.js"},
+		"iframe": {"<iframe src=\"\t/i.html \"></iframe>", bodyIframeTagParser, "https://example.com/i.html"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(tc.html))
+			require.NoError(t, err)
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+			reqs := tc.parser(resp)
+			require.NotEmpty(t, reqs)
+			require.Equal(t, tc.want, reqs[0].URL)
+		})
+	}
 }

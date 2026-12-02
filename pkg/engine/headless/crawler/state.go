@@ -1,6 +1,7 @@
 package crawler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -27,6 +28,18 @@ func (c *Crawler) isCorrectNavigation(page *browser.BrowserPage, action *types.A
 
 	if currentPageHash == action.OriginID {
 		return currentPageHash, pageState, nil
+	}
+
+	// Origin states are hashed after lazy-content scrolling, so a page reached
+	// by history or path replay must be scrolled the same way to match.
+	if scrolled, _ := c.revealLazyContent(page); scrolled {
+		currentPageHash, pageState, err = getPageHash(page)
+		if err != nil {
+			return "", nil, err
+		}
+		if currentPageHash == action.OriginID {
+			return currentPageHash, pageState, nil
+		}
 	}
 
 	// Get the origin page state to compare SimHash
@@ -129,7 +142,7 @@ var ErrNoNavigationPossible = errors.New("no navigation possible")
 //     of the action, then we can directly use the browser history to navigate back.
 //
 // 3. If all else fails, we have the shortest path navigation.
-func (c *Crawler) navigateBackToStateOrigin(action *types.Action, page *browser.BrowserPage, currentPageHash string) (string, error) {
+func (c *Crawler) navigateBackToStateOrigin(ctx context.Context, action *types.Action, page *browser.BrowserPage, currentPageHash string) (string, error) {
 	c.logger.Debug("Found action with different origin id",
 		slog.String("action_origin_id", action.OriginID),
 		slog.String("current_page_hash", currentPageHash),
@@ -163,7 +176,7 @@ func (c *Crawler) navigateBackToStateOrigin(action *types.Action, page *browser.
 	}
 
 	// Finally try Shortest path walking from root.
-	newPageHash, err = c.tryShortestPathNavigation(action, page, currentPageHash)
+	newPageHash, err = c.tryShortestPathNavigation(ctx, action, page, currentPageHash)
 	if err != nil {
 		return "", err
 	}
@@ -292,7 +305,7 @@ func (c *Crawler) isBackNavigationPossible(page *browser.BrowserPage, originPage
 	return false, 0, nil
 }
 
-func (c *Crawler) tryShortestPathNavigation(action *types.Action, page *browser.BrowserPage, currentPageHash string) (string, error) {
+func (c *Crawler) tryShortestPathNavigation(ctx context.Context, action *types.Action, page *browser.BrowserPage, currentPageHash string) (string, error) {
 	c.logger.Debug("Trying Shortest path to navigate back to origin page", slog.String("action_origin_id", action.OriginID), slog.String("current_page_hash", currentPageHash))
 
 	actions, err := c.crawlGraph.ShortestPath(currentPageHash, action.OriginID)
@@ -313,9 +326,14 @@ func (c *Crawler) tryShortestPathNavigation(action *types.Action, page *browser.
 	c.logger.Debug("Found actions to traverse",
 		slog.Any("actions", actions),
 	)
-	for _, action := range actions {
-		if err := c.executeCrawlStateAction(action, page); err != nil {
+	for i, pathAction := range actions {
+		if err := c.executeCrawlStateAction(ctx, pathAction, page); err != nil {
 			return "", err
+		}
+		// Intermediate states were scrolled when discovered, so the next
+		// hop may target a lazily revealed element.
+		if i < len(actions)-1 {
+			_, _ = c.revealLazyContent(page)
 		}
 	}
 	newPageHash, pageState, err := c.isCorrectNavigation(page, action)

@@ -142,7 +142,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.StringVar(&cfgFile, "config", "", "path to the katana configuration file"),
 		flagSet.StringVarP(&options.FormConfig, "form-config", "fc", "", "path to custom form configuration file"),
 		flagSet.StringVarP(&options.FieldConfig, "field-config", "flc", "", "path to custom field configuration file"),
-		flagSet.StringVarP(&options.Strategy, "strategy", "s", "depth-first", "Visit strategy (depth-first, breadth-first)"),
+		flagSet.StringVarP(&options.Strategy, "strategy", "s", "depth-first", "Visit strategy (depth-first, breadth-first, priority)"),
 		flagSet.BoolVarP(&options.IgnoreQueryParams, "ignore-query-params", "iqp", false, "Ignore crawling same path with different query-param values"),
 		flagSet.BoolVarP(&options.FilterSimilar, "filter-similar", "fsu", false, "filter crawling of similar looking URLs (e.g., /users/123 and /users/456)"),
 		flagSet.IntVarP(&options.FilterSimilarThreshold, "filter-similar-threshold", "fst", 10, "number of distinct values before a path position is treated as parameter (default 10)"),
@@ -161,11 +161,21 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.BoolVarP(&options.HealthCheck, "hc", "health-check", false, "run diagnostic check up"),
 		flagSet.StringVarP(&options.ErrorLogFile, "error-log", "elog", "", "file to write sent requests error log"),
 		flagSet.BoolVar(&options.PprofServer, "pprof-server", false, "enable pprof server"),
+		flagSet.BoolVar(&options.ShowStatistics, "stats", false, "display crawl statistics"),
+		flagSet.IntVarP(&options.StatsInterval, "stats-interval", "si", 0, "number of seconds to wait between showing a statistics update (default 5)"),
 	)
 
 	// Headless group
 	flagSet.CreateGroup("headless", "Headless",
 		flagSet.BoolVarP(&options.Headless, "headless", "hl", false, "enable headless crawling (experimental)"),
+		flagSet.BoolVar(&options.Interactive, "interactive", false, "explore clickable UI states with depth-first traversal (pure headless)"),
+		flagSet.IntVar(&options.InteractionDepth, "interaction-depth", 4, "maximum number of consecutive UI clicks in interactive mode"),
+		flagSet.StringVar(&options.InteractionSelector, "interaction-selector", "button, input[type=button], input[type=submit], a, [role=button], [role=link], [role=tab], [onclick]", "CSS selector for candidate elements in interactive mode"),
+		flagSet.StringVar(&options.InteractionExclude, "interaction-exclude", "", "CSS selector for elements to skip in interactive mode"),
+		flagSet.IntVar(&options.InteractionMaxStates, "interaction-max-states", 1000, "maximum unique UI states in interactive mode (0 = unlimited)"),
+		flagSet.IntVar(&options.InteractionMaxActions, "interaction-max-actions", 10000, "maximum click attempts in interactive mode (0 = unlimited)"),
+		flagSet.DurationVar(&options.InteractionSettle, "interaction-settle", 2*time.Second, "maximum wait for a UI change after each click"),
+		flagSet.DurationVar(&options.InteractionDuration, "interaction-duration", 0, "maximum time spent on UI exploration before continuing ordinary headless crawl (0 = unlimited)"),
 		flagSet.BoolVarP(&options.HeadlessHybrid, "hybrid", "hh", false, "enable headless hybrid crawling (experimental)"),
 		flagSet.BoolVarP(&options.UseInstalledChrome, "system-chrome", "sc", false, "use local installed chrome browser instead of katana installed"),
 		flagSet.BoolVarP(&options.ShowBrowser, "show-browser", "sb", false, "show the browser on the screen with headless mode"),
@@ -175,15 +185,28 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.StringVarP(&options.SystemChromePath, "system-chrome-path", "scp", "", "use specified chrome browser for headless crawling"),
 		flagSet.BoolVarP(&options.HeadlessNoIncognito, "no-incognito", "noi", false, "start headless chrome without incognito mode"),
 		flagSet.StringVarP(&options.ChromeWSUrl, "chrome-ws-url", "cwu", "", "use chrome browser instance launched elsewhere with the debugger listening at this URL"),
+		flagSet.StringSliceVarP(&options.ChromeWSHeaders, "chrome-ws-header", "cwh", nil, "header to send when connecting to -cwu, in header:value format (file), e.g. Authorization: Bearer <token>", goflags.FileStringSliceOptions),
 		flagSet.BoolVarP(&options.XhrExtraction, "xhr-extraction", "xhr", false, "extract xhr request url,method in jsonl output"),
 		flagSet.IntVarP(&options.MaxFailureCount, "max-failure-count", "mfc", 10, "maximum number of consecutive action failures before stopping"),
 		flagSet.BoolVarP(&options.EnableDiagnostics, "enable-diagnostics", "ed", false, "enable diagnostics"),
 		flagSet.StringVarP(&options.PageLoadStrategy, "page-load-strategy", "pls", "heuristic", "page load strategy (heuristic, load, domcontentloaded, networkidle, none)"),
 		flagSet.IntVarP(&options.DOMWaitTime, "dom-wait-time", "dwt", 5, "time in seconds to wait after page load when using domcontentloaded strategy"),
+		flagSet.IntVar(&options.MaxScrollSteps, "max-scroll-steps", 0, "maximum viewport scrolls to reveal lazy-loaded content (headless only)"),
 		flagSet.StringVarEnv(&options.CaptchaSolverProvider, "captcha-solver-provider", "csp", "", "CAPTCHA_SOLVER_PROVIDER", "captcha solver provider (e.g. capsolver)"),
-		flagSet.StringVarEnv(&options.CaptchaSolverAPIKey, "captcha-solver-key", "csk", "", "CAPTCHA_SOLVER_KEY", "captcha solver provider api key"),
-		flagSet.StringVarEnv(&options.AuthCredentials, "auto-login", "al", "", "AUTH_CREDENTIALS", "automatic login with username:password (headless only)"),
+		flagSet.StringVarP(&options.CaptchaSolverAPIKey, "captcha-solver-key", "csk", "", "captcha solver provider api key (env CAPTCHA_SOLVER_KEY)"),
+		flagSet.StringVarP(&options.AuthCredentials, "auto-login", "al", "", "automatic login with username:password (headless only) (env AUTH_CREDENTIALS)"),
 		flagSet.StringVarP(&options.RecordedFlow, "recorded-flow", "rf", "", "chrome DevTools Recorder JSON (or explicit steps) to replay before crawl (headless only)"),
+	)
+
+	// AI group
+	flagSet.CreateGroup("ai", "AI",
+		flagSet.StringVarP(&options.AIProvider, "ai-provider", "aip", "openai", "ai provider for crawl decisions (openai, jev)"),
+		flagSet.StringVarEnv(&options.AIURL, "ai-url", "", "", "AI_URL", "openai compatible api url for crawl decisions (e.g. http://127.0.0.1:11434/v1), optional for jev"),
+		flagSet.StringVarEnv(&options.AIModel, "ai-model", "", "", "AI_MODEL", "model to use with -ai-url (jev default jev-latest)"),
+		flagSet.StringVar(&options.AIAPIKey, "ai-key", "", "api key for the ai provider (env AI_API_KEY, TYPESAFE_API_KEY for jev)"),
+		flagSet.StringVar(&options.AIRecord, "ai-record", "", "file to record ai answers to, reused on later runs"),
+		flagSet.StringVar(&options.AIReplay, "ai-replay", "", "file to replay recorded ai answers from, without calling the api"),
+		flagSet.IntVar(&options.AIMaxCalls, "ai-max-calls", 100, "maximum ai api calls per crawl (0 = unlimited)"),
 	)
 
 	// Scope group
@@ -261,6 +284,14 @@ func readFlags() (*goflags.FlagSet, error) {
 		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
 			return nil, errkit.Wrap(err, "could not read config file")
 		}
+	}
+
+	// secrets come from the env after parsing, as flag defaults they would show in -h and the generated config file
+	if options.CaptchaSolverAPIKey == "" {
+		options.CaptchaSolverAPIKey = os.Getenv("CAPTCHA_SOLVER_KEY")
+	}
+	if options.AuthCredentials == "" {
+		options.AuthCredentials = os.Getenv("AUTH_CREDENTIALS")
 	}
 
 	cleanupOldResumeFiles()

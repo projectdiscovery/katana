@@ -68,6 +68,67 @@ func TestValidateHeadlessFlags(t *testing.T) {
 		err := validateOptions(opts)
 		require.NoError(t, err)
 	})
+
+	t.Run("lazy scrolling requires pure headless mode", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.MaxScrollSteps = 4
+		err := validateOptions(opts)
+		require.ErrorContains(t, err, "headless")
+	})
+
+	t.Run("lazy scrolling is accepted in pure headless mode", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.MaxScrollSteps = 4
+		require.NoError(t, validateOptions(opts))
+	})
+
+	t.Run("lazy scrolling is accepted when auto-login enables headless", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AuthCredentials = "user:pass"
+		opts.MaxScrollSteps = 4
+		require.NoError(t, validateOptions(opts))
+		require.True(t, opts.Headless)
+	})
+
+	t.Run("lazy scrolling still requires pure headless with hybrid auto-login", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.HeadlessHybrid = true
+		opts.AuthCredentials = "user:pass"
+		opts.MaxScrollSteps = 4
+		require.ErrorContains(t, validateOptions(opts), "max-scroll-steps")
+	})
+
+	t.Run("negative lazy scroll limit is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.MaxScrollSteps = -1
+		require.ErrorContains(t, validateOptions(opts), "cannot be negative")
+	})
+
+	t.Run("system-chrome without headless or hybrid mode fails", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.UseInstalledChrome = true
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "headless")
+	})
+
+	t.Run("system-chrome with headless mode succeeds", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.UseInstalledChrome = true
+		err := validateOptions(opts)
+		require.NoError(t, err)
+	})
+
+	t.Run("system-chrome with hybrid mode succeeds", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.HeadlessHybrid = true
+		opts.UseInstalledChrome = true
+		err := validateOptions(opts)
+		require.NoError(t, err)
+	})
 }
 
 func TestValidateRecordedFlow(t *testing.T) {
@@ -147,5 +208,76 @@ func TestValidateRecordedFlow(t *testing.T) {
 		opts.RecordedFlow = writeFlow(t, `{"steps":[{"action":"navigate","value":"https://example.com"}]}`)
 		err := validateOptions(opts)
 		require.ErrorContains(t, err, "at least one action")
+	})
+}
+
+func TestValidateStatsFlags(t *testing.T) {
+	t.Run("stats defaults to a 5 second interval", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ShowStatistics = true
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 5, opts.StatsInterval)
+	})
+
+	t.Run("stats interval enables stats", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.StatsInterval = 2
+		require.NoError(t, validateOptions(opts))
+		require.True(t, opts.ShowStatistics)
+		require.Equal(t, 2, opts.StatsInterval)
+	})
+}
+
+func TestValidateAIProvider(t *testing.T) {
+	t.Run("jev needs no url or model", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "jev"
+		opts.AIRecord = "answers.json"
+		require.NoError(t, validateOptions(opts))
+	})
+
+	t.Run("unknown provider is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "gpt"
+		require.ErrorContains(t, validateOptions(opts), "invalid -ai-provider")
+	})
+
+	t.Run("replay excludes a live provider", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "jev"
+		opts.AIReplay = "answers.json"
+		require.Error(t, validateOptions(opts))
+	})
+
+	t.Run("record needs a live provider", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIRecord = "answers.json"
+		require.ErrorContains(t, validateOptions(opts), "-ai-record requires")
+	})
+}
+
+func TestValidateChromeWSHeaders(t *testing.T) {
+	t.Run("headers without -cwu fail", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-chrome-ws-url")
+	})
+
+	t.Run("malformed header fails without echoing the value", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "ws://127.0.0.1:9222"
+		opts.ChromeWSHeaders = []string{"Bearer-secret-value"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret-value")
+	})
+
+	t.Run("headers with -cwu succeed", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "wss://browser.example.com"
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		require.NoError(t, validateOptions(opts))
 	})
 }

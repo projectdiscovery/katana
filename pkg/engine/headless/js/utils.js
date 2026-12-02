@@ -39,6 +39,25 @@
       }
     };
 
+    window.getInteractiveElements = function (selector, exclude) {
+      const nodes = document.querySelectorAll(selector);
+      return Array.from(nodes)
+        .filter((el) => !exclude || !el.closest(exclude))
+        .map((el) => _elementDataFromElement(el));
+    };
+
+    window.getClickListenerElements = function () {
+      const elements = (window.__eventListeners || [])
+        .filter((listener) => listener.type === 'click' && listener.element)
+        .map((listener) => listener.element);
+      for (const el of document.querySelectorAll('*')) {
+        if (el !== document.body && el !== document.documentElement && typeof el.onclick === 'function') {
+          elements.push(_elementDataFromElement(el));
+        }
+      }
+      return elements;
+    };
+
     window.getElementFromXPath = function (xpath) {
       try {
         const element = document
@@ -86,21 +105,28 @@
       return listeners;
     }
   
+    // A form field named id, action or method shadows that form property,
+    // so read them from the prototype, as the browser does on submit.
+    function formProperty(form, name) {
+      if (!(form instanceof HTMLFormElement)) return form[name];
+      return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
+    }
+
     // getAllForms returns all the forms on the page
     // along with their elements
     window.getAllForms = function () {
       const forms = document.querySelectorAll("form");
       const pseudoForms = document.querySelectorAll("div.form");
-      
+
       const allForms = [...forms, ...pseudoForms];
       return Array.from(allForms).map((form) => ({
         tagName: form.tagName,
-        id: form.id,
+        id: form.getAttribute('id') || '',
         classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
         attributes: window.getElementAttributes(form),
         outerHTML: form.outerHTML,
-        action: form.action ? String(form.action) : '',
-        method: form.method,
+        action: formProperty(form, 'action') ? String(formProperty(form, 'action')) : '',
+        method: formProperty(form, 'method'),
         xpath: window.getXPath(form),
         cssSelector: window.getCssPath(form),
         elements: form.elements ? 

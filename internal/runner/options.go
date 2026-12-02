@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -20,6 +21,15 @@ import (
 
 // validateOptions validates the provided options for crawler
 func validateOptions(options *types.Options) error {
+	if options.Interactive {
+		if options.HeadlessHybrid {
+			return errkit.New("interactive mode requires pure headless mode; -hh is not supported")
+		}
+		options.Headless = true
+		if options.InteractionDepth < 1 || options.InteractionMaxStates < 0 || options.InteractionMaxActions < 0 || options.InteractionSettle < 0 || options.InteractionDuration < 0 {
+			return errkit.New("invalid interactive limits: depth must be positive and other limits non-negative")
+		}
+	}
 	if options.MaxDepth <= 0 && options.CrawlDuration.Seconds() <= 0 {
 		return errkit.New("either max-depth or crawl-duration must be specified")
 	}
@@ -49,6 +59,21 @@ func validateOptions(options *types.Options) error {
 	if options.Headless && options.HeadlessHybrid {
 		return errkit.New("flags -hl (headless) and -hh (hybrid) are mutually exclusive")
 	}
+	if err := options.ValidateAIProvider(); err != nil {
+		return err
+	}
+	if options.AIProvider != "jev" && options.AIURL != "" && options.AIModel == "" {
+		return errkit.New("-ai-url requires -ai-model")
+	}
+	if options.AIReplay != "" && (options.AILive() || options.AIRecord != "") {
+		return errkit.New("-ai-replay cannot be combined with a live provider or -ai-record")
+	}
+	if options.AIRecord != "" && !options.AILive() {
+		return errkit.New("-ai-record requires -ai-url or -ai-provider jev")
+	}
+	if options.MaxScrollSteps < 0 {
+		return errkit.New("max-scroll-steps cannot be negative")
+	}
 
 	// Warn if -headless or -hh is used with -cwu (Chrome WebSocket URL)
 	// The ChromeWSUrl takes precedence and pure headless engine will be used
@@ -60,6 +85,15 @@ func validateOptions(options *types.Options) error {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
 	} else if options.ChromeWSUrl != "" {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
+	}
+
+	if len(options.ChromeWSHeaders) > 0 {
+		if options.ChromeWSUrl == "" {
+			return errkit.New("-chrome-ws-header requires -chrome-ws-url")
+		}
+		if _, err := browser.ParseChromeWSHeaders(options.ChromeWSHeaders); err != nil {
+			return errkit.Wrap(err, "invalid -chrome-ws-header")
+		}
 	}
 
 	if options.AuthCredentials != "" {
@@ -110,14 +144,24 @@ func validateOptions(options *types.Options) error {
 		}
 	}
 
-	if (options.HeadlessOptionalArguments != nil || options.HeadlessNoSandbox || options.SystemChromePath != "") &&
+	// Checked after -al and -rf, which enable pure headless mode themselves.
+	if options.MaxScrollSteps > 0 && !options.Headless && options.ChromeWSUrl == "" {
+		return errkit.New("headless (-hl) mode is required if -max-scroll-steps is set")
+	}
+	if (options.HeadlessOptionalArguments != nil || options.HeadlessNoSandbox || options.SystemChromePath != "" || options.UseInstalledChrome) &&
 		!options.Headless && !options.HeadlessHybrid {
-		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos or -scp are set")
+		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos, -sc or -scp are set")
 	}
 	if options.SystemChromePath != "" {
 		if !fileutil.FileExists(options.SystemChromePath) {
 			return errkit.New("specified system chrome binary does not exist")
 		}
+	}
+	if options.StatsInterval != 0 {
+		options.ShowStatistics = true
+	}
+	if options.ShowStatistics && options.StatsInterval <= 0 {
+		options.StatsInterval = 5
 	}
 	if options.StoreResponseDir != "" && !options.StoreResponse {
 		gologger.Debug().Msgf("store response directory specified, enabling \"sr\" flag automatically\n")
