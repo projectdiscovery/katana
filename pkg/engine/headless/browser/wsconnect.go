@@ -177,17 +177,14 @@ func resolveWSURL(ctx context.Context, raw string, header http.Header) (string, 
 	return ws.String(), nil
 }
 
-// directWSURL returns raw unchanged when it is a ws:// or wss:// endpoint with
-// a path of its own (for example a provider URL with a session path or token
-// in the query), so it is connected to as given. It returns "" for anything
-// that still needs /json/version discovery.
+// directWSURL returns raw unchanged when it is a ws:// or wss:// endpoint, so
+// it is connected to as given (a gateway may upgrade at the root and have no
+// /json/version). It returns "" for http(s) URLs and bare addresses, which
+// still need /json/version discovery.
 func directWSURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") {
-		return "", nil
-	}
-	if parsed.Path == "" || parsed.Path == "/" {
 		return "", nil
 	}
 	return raw, nil

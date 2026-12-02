@@ -36,8 +36,10 @@ func newCDPServer(t *testing.T) *httptest.Server {
 		// report an internal host on purpose: the host the user gave must win
 		_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://internal.invalid:1/devtools/browser/abc"}`)
 	})
-	mux.HandleFunc("/devtools/browser/abc", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != wsToken {
+	upgrade := func(w http.ResponseWriter, r *http.Request) {
+		// the websocket endpoint also takes a token in the query, as some
+		// gateways do; /json/version does not
+		if r.Header.Get("Authorization") != wsToken && r.URL.Query().Get("token") != "t0k" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -59,6 +61,15 @@ func newCDPServer(t *testing.T) *httptest.Server {
 			base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
 		_ = rw.Flush()
 		_, _ = bufio.NewReader(conn).ReadByte() // hold until the client goes away
+	}
+	mux.HandleFunc("/devtools/browser/abc", upgrade)
+	// a gateway that upgrades at the root
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		upgrade(w, r)
 	})
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -140,14 +151,36 @@ func TestResolveWSURLRoutesHostHeader(t *testing.T) {
 }
 
 func TestDirectWSURLKeepsPathAndQuery(t *testing.T) {
-	got, err := directWSURL("wss://provider.example/session/abc?token=t0k")
-	require.NoError(t, err)
-	require.Equal(t, "wss://provider.example/session/abc?token=t0k", got)
+	for _, in := range []string{
+		"wss://provider.example/session/abc?token=t0k",
+		"wss://provider.example?token=t0k",
+		"wss://provider.example/?token=t0k",
+		"ws://127.0.0.1:9222",
+		"ws://127.0.0.1:9222/",
+	} {
+		got, err := directWSURL(in)
+		require.NoError(t, err, in)
+		require.Equal(t, in, got)
+	}
 
-	for _, in := range []string{"ws://127.0.0.1:9222", "ws://127.0.0.1:9222/", "http://127.0.0.1:9222/x", "9222"} {
-		got, err = directWSURL(in)
+	for _, in := range []string{"http://127.0.0.1:9222", "https://provider.example/", "http://127.0.0.1:9222/x", "127.0.0.1:9222", "9222"} {
+		got, err := directWSURL(in)
 		require.NoError(t, err, in)
 		require.Empty(t, got, in)
+	}
+}
+
+func TestConnectWithHeadersDialsRootWSURLDirectly(t *testing.T) {
+	srv := newCDPServer(t)
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	header, err := ParseChromeWSHeaders([]string{"X-Test: 1"})
+	require.NoError(t, err)
+
+	// the token only works on the websocket endpoint, so discovery would fail
+	for _, in := range []string{"ws://" + hostPort + "?token=t0k", "ws://" + hostPort + "/?token=t0k"} {
+		b, err := connectWithHeaders(context.Background(), in, header)
+		require.NoError(t, err, in)
+		require.NotNil(t, b, in)
 	}
 }
 
