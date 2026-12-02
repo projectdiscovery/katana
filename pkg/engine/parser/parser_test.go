@@ -777,3 +777,43 @@ func TestBodyScrapeEndpointsParser_ContentTypeGate(t *testing.T) {
 		require.Empty(t, bodyScrapeEndpointsParser(resp), "a +json parameter on octet-stream must not force scraping")
 	})
 }
+
+func TestFormMethodHandling(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	t.Run("dialog method is not submitted", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/dialog.found\" method=\"dialog\"><input type=\"text\" name=\"test1\" value=\"test\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Empty(t, navigationRequests, "dialog forms must not produce requests")
+	})
+	t.Run("invalid method defaults to GET", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/invalid-method.found\" method=\"put\"><input type=\"text\" name=\"test1\" value=\"test\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "invalid form methods must default to GET")
+		require.Equal(t, "https://security-crawl-maze.app/test/invalid-method.found?test1=test", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("get with multipart enctype still encodes fields in the query", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/get-multipart.found\" method=\"GET\" enctype=\"multipart/form-data\"><input type=\"text\" name=\"test1\" value=\"test\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/get-multipart.found?test1=test", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("formaction honors formmethod and form fields", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"test1\" value=\"test\"><button formaction=\"/test/formaction-post.found\" formmethod=\"post\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formmethod must be honored")
+		require.Equal(t, "test1=test", navigationRequests[0].Body, "form fields must be submitted")
+	})
+	t.Run("formaction inherits the form method", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><button formaction=\"/test/formaction-inherit.found\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formaction must inherit the form method")
+	})
+}
