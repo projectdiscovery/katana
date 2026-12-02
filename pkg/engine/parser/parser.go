@@ -479,9 +479,80 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("formaction")
-		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "button", "formaction", resp))
+		if !ok || src == "" {
+			return
 		}
+		actionURL := resp.AbsoluteURL(src)
+		if actionURL == "" {
+			return
+		}
+
+		// resolve the button's form owner: the form attribute, else the
+		// nearest ancestor form
+		var form *goquery.Selection
+		if id, ok := item.Attr("form"); ok && id != "" {
+			form = resp.Reader.Find("#" + id).First()
+		} else {
+			form = item.Closest("form")
+		}
+
+		// formmethod overrides the form's method; invalid methods default
+		// to GET and dialog submits nothing
+		method, _ := item.Attr("formmethod")
+		if method == "" && form != nil && form.Length() > 0 {
+			method, _ = form.Attr("method")
+		}
+		method = strings.ToUpper(method)
+		if method == "DIALOG" {
+			return
+		}
+		if method != http.MethodGet && method != http.MethodPost {
+			method = http.MethodGet
+		}
+
+		req := &navigation.Request{
+			Method:       method,
+			URL:          actionURL,
+			RootHostname: resp.RootHostname,
+			Depth:        resp.Depth,
+			Source:       resp.Resp.Request.URL.String(),
+			Tag:          "button",
+			Attribute:    "formaction",
+		}
+
+		// submit the form's fields with the button, like a real submission
+		if form != nil && form.Length() > 0 {
+			formFields := []interface{}{}
+			form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
+				if len(item.Nodes) == 0 {
+					return
+				}
+				formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+			})
+			dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), nil, formFields)
+			queryValuesWriter := urlutil.NewOrderedParams()
+			queryValuesWriter.IncludeEquals = true
+			dataMap.Iterate(func(key, value string) bool {
+				if key == "" {
+					return true
+				}
+				queryValuesWriter.Set(key, value)
+				return true
+			})
+			switch method {
+			case http.MethodGet:
+				parsed, err := urlutil.Parse(actionURL)
+				if err == nil {
+					parsed.Params.Merge(queryValuesWriter.Encode())
+					req.URL = parsed.String()
+				}
+			case http.MethodPost:
+				req.Body = queryValuesWriter.Encode()
+				req.Headers = make(map[string]string)
+				req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+			}
+		}
+		navigationRequests = append(navigationRequests, req)
 	})
 	return
 }
@@ -544,6 +615,14 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			method = "GET"
 		}
 		method = strings.ToUpper(method)
+		// dialog forms close the dialog without submitting; any invalid
+		// method defaults to GET
+		if method == "DIALOG" {
+			return
+		}
+		if method != http.MethodGet && method != http.MethodPost {
+			method = http.MethodGet
+		}
 
 		actionURL := resp.AbsoluteURL(href)
 		if actionURL == "" {
@@ -556,7 +635,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := strings.HasPrefix(encType, "multipart/")
+		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
 
 		queryValuesWriter := urlutil.NewOrderedParams()
 		queryValuesWriter.IncludeEquals = true
