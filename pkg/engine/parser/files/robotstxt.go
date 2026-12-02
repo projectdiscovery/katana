@@ -57,10 +57,11 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 				continue
 			}
 			navResp := &navigation.Response{
-				Depth:      2,
-				Resp:       resp,
-				StatusCode: resp.StatusCode,
-				Headers:    utils.FlattenHeaders(resp.Header),
+				Depth:        2,
+				Resp:         resp,
+				StatusCode:   resp.StatusCode,
+				Headers:      utils.FlattenHeaders(resp.Header),
+				RootHostname: resp.Request.URL.Hostname(),
 			}
 			navRequest := navigation.NewNavigationRequestURLFromResponse(value, resp.Request.URL.String(), "file", "robotstxt", navResp)
 			navigationRequests = append(navigationRequests, navRequest)
