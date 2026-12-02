@@ -803,3 +803,27 @@ func TestBodyScrapeEndpointsParser_ContentTypeGate(t *testing.T) {
 		require.Empty(t, bodyScrapeEndpointsParser(resp), "a +json parameter on octet-stream must not force scraping")
 	})
 }
+
+func TestBodyParsersTrimWhitespaceAroundURLs(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	cases := map[string]struct {
+		html   string
+		parser ResponseParserFunc
+		want   string
+	}{
+		"a":      {`<a href="  /a.html  ">x</a>`, bodyATagParser, "https://example.com/a.html"},
+		"link":   {"<link href=\"\n/l.css\n\">", bodyLinkHrefTagParser, "https://example.com/l.css"},
+		"script": {`<script src=" /s.js "></script>`, bodyScriptSrcTagParser, "https://example.com/s.js"},
+		"iframe": {"<iframe src=\"\t/i.html \"></iframe>", bodyIframeTagParser, "https://example.com/i.html"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(tc.html))
+			require.NoError(t, err)
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+			reqs := tc.parser(resp)
+			require.NotEmpty(t, reqs)
+			require.Equal(t, tc.want, reqs[0].URL)
+		})
+	}
+}
