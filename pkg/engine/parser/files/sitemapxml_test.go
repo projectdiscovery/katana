@@ -35,12 +35,12 @@ func TestSitemapXmlCrawlerNestedSitemaps(t *testing.T) {
 	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/sitemap.xml":
-			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <sitemap><loc>%s/sitemap-1.xml</loc></sitemap>
 </sitemapindex>`, ts.URL)
 		case "/sitemap-1.xml":
-			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>%s/page1</loc></url>
 <url><loc>%s/page2</loc></url>
