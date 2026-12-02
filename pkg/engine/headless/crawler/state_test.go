@@ -196,10 +196,12 @@ func TestSameDocument(t *testing.T) {
 }
 
 func TestIsElementMatchHref(t *testing.T) {
-	link := func(href string) *types.HTMLElement {
-		return &types.HTMLElement{TagName: "a", TextContent: "go", Attributes: map[string]string{"href": href}}
+	link := func(rawHref, resolvedHref string) *types.HTMLElement {
+		return &types.HTMLElement{TagName: "a", TextContent: "go", Attributes: map[string]string{"href": rawHref}, Href: resolvedHref}
 	}
-	assert.True(t, isElementMatch(link("/c.html"), link("/c.html")))
-	assert.False(t, isElementMatch(link("/"), link("/c.html")), "same tag and text but another target is another element")
+	assert.True(t, isElementMatch(link("/c.html", "https://example.com/c.html"), link("/c.html", "https://example.com/c.html")))
+	assert.False(t, isElementMatch(link("/", "https://example.com/"), link("/c.html", "https://example.com/c.html")), "same tag and text but another target is another element")
+	const resolvedHref = "https://example.com/travel_2/index.html"
+	assert.True(t, isElementMatch(link("travel_2/index.html", resolvedHref), link("../travel_2/index.html", resolvedHref)))
 	assert.True(t, isElementMatch(&types.HTMLElement{TagName: "button", TextContent: "ok"}, &types.HTMLElement{TagName: "button", TextContent: "ok"}))
 }

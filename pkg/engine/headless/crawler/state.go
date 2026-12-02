@@ -263,10 +263,9 @@ func isElementMatch(current, target *types.HTMLElement) bool {
 	if current == nil || target == nil {
 		return false
 	}
-	// Links to different targets are different elements, even when tag and
-	// text match. Pages built from one template repeat such links, and a
-	// match would click the link of the wrong page.
-	if current.Attributes["href"] != target.Attributes["href"] {
+	// Compare resolved link targets so relative links at different page depths
+	// can match when they lead to the same URL. Reject links to different targets.
+	if current.Href != target.Href {
 		return false
 	}
 	// Definitive match: identical non-empty IDs
