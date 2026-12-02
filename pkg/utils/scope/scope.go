@@ -118,6 +118,9 @@ func (m *Manager) validateURL(URL string) (bool, error) {
 // is within scope, false if out of scope, and an error if DNS resolution or
 // validation fails.
 func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
+	// a trailing dot marks the root of the DNS tree: example.com. is example.com
+	hostname = strings.TrimSuffix(hostname, ".")
+	rootHostname = strings.TrimSuffix(rootHostname, ".")
 	parsed := net.ParseIP(hostname)
 	if m.fieldScope == customDNSScopeField {
 		// If we have a custom regex, we need to match it against the full hostname
