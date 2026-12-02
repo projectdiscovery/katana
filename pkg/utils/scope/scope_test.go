@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"net/url"
 	"testing"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -185,4 +186,31 @@ func TestNoScopeWithOutOfScope(t *testing.T) {
 		require.NoError(t, err, "could not validate CSS file")
 		require.False(t, validated, "CSS files should be excluded")
 	})
+}
+
+func TestValidateIgnoresTrailingDot(t *testing.T) {
+	tests := []struct {
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"rdn", "https://www.example.com./", "example.com", true},
+		{"rdn", "https://www.example.com/", "example.com.", true},
+		{"rdn", "https://other.com./", "example.com.", false},
+		{"dn", "https://www.example.com/", "example.com.", true},
+		{"fqdn", "https://example.com./", "example.com", true},
+		{"fqdn", "https://example.com/", "example.com.", true},
+		{"fqdn", "https://www.example.com./", "example.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, _ := url.Parse(tt.target)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
 }
