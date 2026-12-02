@@ -592,6 +592,16 @@ func TestHtmxBodyParser(t *testing.T) {
 		require.Equal(t, "https://htmx.org/account", navigationRequests[0].URL, "could not get correct url")
 		require.Equal(t, "PATCH", navigationRequests[0].Method, "could not get correct method")
 	})
+	t.Run("multiple-attributes", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<button hx-get="/contact/1" hx-post="/contact/1/save" hx-target="body">`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyHtmxAttrParser(resp)
+		require.Len(t, navigationRequests, 2, "every hx- attribute should yield its own request")
+		require.Equal(t, "https://htmx.org/contact/1", navigationRequests[0].URL, "could not get correct url")
+		require.Equal(t, "GET", navigationRequests[0].Method, "could not get correct method")
+		require.Equal(t, "https://htmx.org/contact/1/save", navigationRequests[1].URL, "could not get correct url")
+		require.Equal(t, "POST", navigationRequests[1].Method, "could not get correct method")
+	})
 }
 
 func TestDataURIFiltering(t *testing.T) {
