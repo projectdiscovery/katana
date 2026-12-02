@@ -202,6 +202,7 @@ func TestValidateIgnoresTrailingDot(t *testing.T) {
 		{"fqdn", "https://example.com./", "example.com", true},
 		{"fqdn", "https://example.com/", "example.com.", true},
 		{"fqdn", "https://www.example.com./", "example.com", false},
+		{`^example\.com\.$`, "https://example.com./", "example.com", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
