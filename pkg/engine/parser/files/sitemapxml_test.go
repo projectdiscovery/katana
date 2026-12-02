@@ -1,18 +1,19 @@
 package files
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	urlutil "github.com/projectdiscovery/utils/url"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSitemapXmlParseReader(t *testing.T) {
-	requests := []string{}
-	crawler := &sitemapXmlCrawler{}
-
 	content := `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <sitemap>
   	<loc>
@@ -21,14 +22,42 @@ func TestSitemapXmlParseReader(t *testing.T) {
 	<lastmod>2019-06-19T12:00:00+00:00</lastmod>
 </sitemap>
 </sitemapindex>`
-	parsed, err := urlutil.Parse("http://security-crawl-maze.app/sitemap.xml")
+	sitemap, err := parseReader(strings.NewReader(content))
 	require.Nil(t, err)
-	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	require.Len(t, sitemap.Sitemap, 1)
+	require.Equal(t, "http://security-crawl-maze.app/test/misc/known-files/sitemap.xml.found", strings.TrimSpace(sitemap.Sitemap[0].Loc))
+}
+
+// A sitemap index file references nested sitemaps; those must be fetched
+// and parsed recursively so their URLs are discovered too.
+func TestSitemapXmlCrawlerNestedSitemaps(t *testing.T) {
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>%s/sitemap-1.xml</loc></sitemap>
+</sitemapindex>`, ts.URL)
+		case "/sitemap-1.xml":
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>%s/page1</loc></url>
+<url><loc>%s/page2</loc></url>
+</urlset>`, ts.URL, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
 	require.Nil(t, err)
-	for _, navReq := range navigationRequests {
-		requests = append(requests, navReq.URL)
+
+	requestsURLs := []string{}
+	for _, navReq := range requests {
+		requestsURLs = append(requestsURLs, navReq.URL)
 	}
-	require.ElementsMatch(t, requests, []string{
-		"http://security-crawl-maze.app/test/misc/known-files/sitemap.xml.found",
-	}, "could not get correct elements")
+	require.ElementsMatch(t, []string{ts.URL + "/page1", ts.URL + "/page2"}, requestsURLs, "could not get correct elements")
 }
