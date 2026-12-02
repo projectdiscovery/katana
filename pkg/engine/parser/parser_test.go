@@ -850,3 +850,28 @@ func TestFormactionSubmissionDetails(t *testing.T) {
 		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "the form method must be inherited via the literal form id")
 	})
 }
+
+func TestFormAssociatedControls(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	t.Run("submitter entry is appended without replacing fields", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"op\" value=\"x\"><button formaction=\"/test/submitter-append.found\" name=\"op\" value=\"save\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/submitter-append.found?op=x&op=save", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("formaction includes controls associated via the form attribute", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input form=\"f1\" type=\"text\" name=\"ext\" value=\"9\"><form id=\"f1\" method=\"GET\"><button formaction=\"/test/assoc.found\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/assoc.found?ext=9", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("form includes controls associated via the form attribute", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input form=\"f2\" type=\"text\" name=\"ext\" value=\"9\"><form id=\"f2\" action=\"/test/assoc-form.found\" method=\"GET\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/assoc-form.found?ext=9", navigationRequests[0].URL, "could not get correct url")
+	})
+}
