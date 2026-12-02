@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"net/url"
 	"testing"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -185,4 +186,25 @@ func TestNoScopeWithOutOfScope(t *testing.T) {
 		require.NoError(t, err, "could not validate CSS file")
 		require.False(t, validated, "CSS files should be excluded")
 	})
+}
+
+func TestValidateRootHostnameCaseInsensitive(t *testing.T) {
+	for _, fieldScope := range []string{"rdn", "dn"} {
+		t.Run(fieldScope, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, fieldScope, false)
+			require.NoError(t, err)
+
+			other, _ := url.Parse("https://other.co.uk/")
+			own, _ := url.Parse("https://sub.example.co.uk/")
+
+			// a root host typed in upper case must scope like the lowercase one
+			inScope, err := manager.Validate(other, "Example.Co.UK")
+			require.NoError(t, err)
+			require.False(t, inScope, "an unrelated .co.uk host must stay out of scope")
+
+			inScope, err = manager.Validate(own, "Example.Co.UK")
+			require.NoError(t, err)
+			require.True(t, inScope)
+		})
+	}
 }
