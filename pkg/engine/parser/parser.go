@@ -475,6 +475,32 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
+// collectFormControls returns the form field suggestions for the controls
+// associated with a form: its descendants plus any controls elsewhere in the
+// document linked via the form attribute
+func collectFormControls(doc, form *goquery.Selection) []interface{} {
+	formFields := []interface{}{}
+	seen := map[*html.Node]bool{}
+	add := func(item *goquery.Selection) {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
+			return
+		}
+		seen[item.Nodes[0]] = true
+		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+	}
+	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
+		add(item)
+	})
+	if id, ok := form.Attr("id"); ok && id != "" {
+		doc.Find("input[form], select[form], textarea[form]").Each(func(index int, item *goquery.Selection) {
+			if fid, _ := item.Attr("form"); fid == id {
+				add(item)
+			}
+		})
+	}
+	return formFields
+}
+
 // bodyButtonFormactionTagParser parses button formaction tag from response
 func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
@@ -558,22 +584,21 @@ func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequest
 				}
 			}
 
-			formFields := []interface{}{}
-			form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
-				if len(item.Nodes) == 0 {
-					return
-				}
-				formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
-			})
+			formFields := collectFormControls(resp.Reader.Selection, form)
 			dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), nil, formFields)
 			dataMap.Iterate(func(key, value string) bool {
 				writeField(key, value)
 				return true
 			})
-			// the activated submit button contributes its own name/value
+			// the activated submit button contributes its own name/value,
+			// appended to the data set without replacing existing fields
 			if name, ok := item.Attr("name"); ok && name != "" {
 				value, _ := item.Attr("value")
-				writeField(name, value)
+				if isMultipartForm {
+					_ = multipartWriter.WriteField(name, value)
+				} else {
+					queryValuesWriter.Add(name, value)
+				}
 			}
 
 			switch method {
@@ -689,14 +714,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			multipartWriter = multipart.NewWriter(&sb)
 		}
 
-		// Get the form field suggestions for all elements in the form
-		formFields := []interface{}{}
-		item.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
-			if len(item.Nodes) == 0 {
-				return
-			}
-			formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
-		})
+		// Get the form field suggestions for all controls associated with the form
+		formFields := collectFormControls(resp.Reader.Selection, item)
 
 		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
