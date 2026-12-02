@@ -26,6 +26,22 @@ func TestHeaderParsers(t *testing.T) {
 		navigationRequests := headerLinkParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/headers/link.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("link-multiple-fields-and-comma", func(t *testing.T) {
+		header := http.Header{}
+		header.Add("Link", "</one?a=1,2>; rel=\"next\"")
+		header.Add("Link", "</two>; rel=\"prev\", </three>; rel=\"last\"")
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}}
+		navigationRequests := headerLinkParser(resp)
+		var got []string
+		for _, r := range navigationRequests {
+			got = append(got, r.URL)
+		}
+		require.Equal(t, []string{
+			"https://security-crawl-maze.app/one?a=1,2",
+			"https://security-crawl-maze.app/two",
+			"https://security-crawl-maze.app/three",
+		}, got)
+	})
 	t.Run("location", func(t *testing.T) {
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Location": []string{"http://security-crawl-maze.app/test/headers/location.found"}}}}
 		navigationRequests := headerLocationParser(resp)
