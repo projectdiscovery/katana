@@ -875,3 +875,29 @@ func TestFormAssociatedControls(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/assoc-form.found?ext=9", navigationRequests[0].URL, "could not get correct url")
 	})
 }
+
+func TestFormSubmitterRules(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	t.Run("unactivated submit inputs are excluded from button submissions", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\"><button formaction=\"/test/only-active.found\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/only-active.found?a=1", navigationRequests[0].URL, "unactivated submit inputs must not contribute their name/value")
+	})
+	t.Run("unactivated submit inputs are excluded from form submissions", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/form-no-submitters.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/form-no-submitters.found?a=1", navigationRequests[0].URL, "unactivated submit inputs must not contribute their name/value")
+	})
+	t.Run("an empty form attribute means no form owner", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button form=\"\" formaction=\"/test/no-owner.found\" type=\"submit\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "an empty form attribute reassociates the button to no form")
+		require.Empty(t, navigationRequests[0].Body, "no form fields are submitted without an owner")
+	})
+}
