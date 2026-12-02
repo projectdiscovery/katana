@@ -485,6 +485,14 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
 			return
 		}
+		// submit/button/image/reset controls are only successful when
+		// activated, so they never join the data set here
+		if item.Is("input") {
+			switch strings.ToLower(item.AttrOr("type", "")) {
+			case "submit", "button", "image", "reset":
+				return
+			}
+		}
 		seen[item.Nodes[0]] = true
 		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
 	}
@@ -513,18 +521,22 @@ func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequest
 			return
 		}
 
-		// resolve the button's form owner by its literal id (a CSS
-		// selector would misbehave on special characters), else the
-		// nearest ancestor form
+		// resolve the button's form owner: the form attribute, matched by
+		// literal id (a CSS selector would misbehave on special
+		// characters), else the nearest ancestor form. A present form
+		// attribute reassociates the button: an empty or unmatched value
+		// means there is no form owner at all.
 		var form *goquery.Selection
-		if id, ok := item.Attr("form"); ok && id != "" {
-			resp.Reader.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
-				if fid, ok := f.Attr("id"); ok && fid == id {
-					form = f
-					return false
-				}
-				return true
-			})
+		if id, ok := item.Attr("form"); ok {
+			if id != "" {
+				resp.Reader.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
+					if fid, ok := f.Attr("id"); ok && fid == id {
+						form = f
+						return false
+					}
+					return true
+				})
+			}
 		} else {
 			form = item.Closest("form")
 		}
