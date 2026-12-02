@@ -437,6 +437,11 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
 		}
+		// The known files parsers do not know the seed, and an empty root
+		// hostname fails the rdn and fqdn scope checks.
+		for _, nr := range navigationRequests {
+			nr.RootHostname = hostname
+		}
 		s.Enqueue(queue, navigationRequests...)
 	}
 	var scopeValidator ScopeValidator

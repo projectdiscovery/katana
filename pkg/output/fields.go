@@ -75,9 +75,8 @@ func storeFields(output *Result, storeFields []string) {
 			appendToFileField(parsed.URL, field, result)
 		}
 		if hasCustomField(field) {
-			results := getValueForCustomField(output)
-			for _, result := range results {
-				appendToFileField(parsed.URL, result.field, result.value)
+			for _, value := range output.Request.CustomFields[field] {
+				appendToFileField(parsed.URL, field, value)
 			}
 		}
 	}
