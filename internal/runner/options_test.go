@@ -255,3 +255,29 @@ func TestValidateAIProvider(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "-ai-record requires")
 	})
 }
+
+func TestValidateChromeWSHeaders(t *testing.T) {
+	t.Run("headers without -cwu fail", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-chrome-ws-url")
+	})
+
+	t.Run("malformed header fails without echoing the value", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "ws://127.0.0.1:9222"
+		opts.ChromeWSHeaders = []string{"Bearer-secret-value"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret-value")
+	})
+
+	t.Run("headers with -cwu succeed", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "wss://browser.example.com"
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		require.NoError(t, validateOptions(opts))
+	})
+}

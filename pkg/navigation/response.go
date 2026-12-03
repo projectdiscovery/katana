@@ -48,7 +48,19 @@ type Response struct {
 	Extra map[string]any `json:"extra,omitempty"`
 }
 
+// cleanURLReference strips what a browser strips from a url attribute before
+// resolving it: leading and trailing C0 control characters and spaces, and
+// every ASCII tab and newline.
+func cleanURLReference(path string) string {
+	path = strings.TrimFunc(path, func(r rune) bool { return r <= 0x20 })
+	if strings.ContainsAny(path, "\t\n\r") {
+		path = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(path)
+	}
+	return path
+}
+
 func (n Response) AbsoluteURL(path string) string {
+	path = cleanURLReference(path)
 	if strings.HasPrefix(path, "#") {
 		return ""
 	}

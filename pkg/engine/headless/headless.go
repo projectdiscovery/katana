@@ -125,6 +125,11 @@ func (h *Headless) Crawl(URL string) error {
 		}
 	}()
 
+	chromeWSHeaders, err := browser.ParseChromeWSHeaders(h.options.Options.ChromeWSHeaders)
+	if err != nil {
+		return err
+	}
+
 	scopeValidator := validateScopeFunc(h, URL)
 	crawlOpts := crawler.Options{
 		Context:               h.options.Options.Context,
@@ -154,6 +159,7 @@ func (h *Headless) Crawl(URL string) error {
 		InteractionDuration:   h.options.Options.InteractionDuration,
 		PageLoadStrategy:      h.options.Options.PageLoadStrategy,
 		ChromeWSUrl:           h.options.Options.ChromeWSUrl,
+		ChromeWSHeaders:       chromeWSHeaders,
 		DOMWaitTime:           h.options.Options.DOMWaitTime,
 		MaxScrollSteps:        h.options.Options.MaxScrollSteps,
 		URLFingerprint:        h.urlFingerprint(),
