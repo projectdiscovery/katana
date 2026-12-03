@@ -18,6 +18,35 @@ type ScopeValidator func(u *url.URL, rootHostname string) bool
 type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
+	limit      *requestLimit
+}
+
+// RequestLimiter is called before each sitemap referenced by robots.txt or a
+// sitemap index is fetched, so the caller can apply its request limits
+// (rate limit, delay, backoff). It returns an error to abort the fetch, for
+// example when ctx is done.
+type RequestLimiter func(ctx context.Context, u *url.URL) error
+
+// requestLimit is shared by the crawlers of one KnownFiles instance so the
+// limiter can be set after they are built.
+type requestLimit struct {
+	fn RequestLimiter
+}
+
+func (l *requestLimit) wait(ctx context.Context, rawURL string) error {
+	if l == nil || l.fn == nil {
+		return nil
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	return l.fn(ctx, parsed)
+}
+
+// SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
+func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
+	k.limit.fn = limiter
 }
 
 // New returns a new known files parser instance. When a scope validator is
@@ -26,6 +55,7 @@ type KnownFiles struct {
 func New(httpclient *retryablehttp.Client, files string, scopeValidator ...ScopeValidator) *KnownFiles {
 	parser := &KnownFiles{
 		httpclient: httpclient,
+		limit:      &requestLimit{},
 	}
 	var scope ScopeValidator
 	if len(scopeValidator) > 0 && scopeValidator[0] != nil {
@@ -34,15 +64,15 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	}
 	switch files {
 	case "robotstxt":
-		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
-		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope}
+		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	default:
-		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
-		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope}
+		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
 	return parser
@@ -90,10 +120,10 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	}
 	for _, visitor := range k.parsers {
 		navRequests, err := visitor(ctx, URL)
+		navigationRequests = append(navigationRequests, navRequests...)
 		if err != nil {
 			return navigationRequests, err
 		}
-		navigationRequests = append(navigationRequests, navRequests...)
 	}
 	return
 }
