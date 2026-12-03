@@ -19,6 +19,7 @@ import (
 type robotsTxtCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
+	limit      *requestLimit
 }
 
 // Visit visits the provided URL with file crawlers
@@ -52,7 +53,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 
 	// robots.txt can declare sitemap locations via "Sitemap:" directives;
 	// fetch and parse them so their URLs are discovered as well.
-	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope}
+	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
 	root := rootHostname(URL)
 	for _, sitemapURL := range parseSitemapDirectives(body) {
 		if err := ctx.Err(); err != nil {
@@ -78,7 +79,12 @@ func parseSitemapDirectives(body []byte) []string {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(splitted[0]), "sitemap") {
-			if value := strings.TrimSpace(splitted[1]); value != "" {
+			value := splitted[1]
+			// a raw # starts a comment; an encoded %23 is part of the URL
+			if i := strings.Index(value, "#"); i >= 0 {
+				value = value[:i]
+			}
+			if value = strings.TrimSpace(value); value != "" {
 				urls = append(urls, value)
 			}
 		}
