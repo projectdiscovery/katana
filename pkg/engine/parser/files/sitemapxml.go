@@ -1,6 +1,8 @@
 package files
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -28,6 +30,7 @@ var errOutOfScope = errors.New("sitemapcrawler: sitemap is out of scope")
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
+	limit      *requestLimit
 }
 
 // Visit visits the provided URL with file crawlers
@@ -57,6 +60,9 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
 			return r.scope(u, root)
 		})
+	}
+	if err := r.limit.wait(ctx, requestURL); err != nil {
+		return nil, err
 	}
 	return r.crawl(ctx, requestURL, root, depth)
 }
@@ -137,7 +143,24 @@ type parsedURL struct {
 	Loc string `xml:"loc"`
 }
 
+// maxSitemapSize caps the decompressed size of a gzip sitemap file
+// (the sitemap protocol limits a sitemap to 50MB uncompressed).
+const maxSitemapSize = 50 << 20
+
 func parseReader(reader io.Reader) (*sitemapStruct, error) {
+	buffered := bufio.NewReader(reader)
+	// a .xml.gz sitemap can be served as a gzip file without a
+	// Content-Encoding header, so HTTP decompression does not decode it
+	if magic, err := buffered.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(buffered)
+		if err != nil {
+			return nil, errkit.Wrap(err, "sitemapcrawler: could not read gzip sitemap")
+		}
+		defer func() { _ = gz.Close() }()
+		reader = io.LimitReader(gz, maxSitemapSize)
+	} else {
+		reader = buffered
+	}
 	sitemap := sitemapStruct{}
 	if err := xml.NewDecoder(reader).Decode(&sitemap); err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
