@@ -2,6 +2,9 @@ package files
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/url"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -9,30 +12,99 @@ import (
 
 type visitFunc func(ctx context.Context, URL string) ([]*navigation.Request, error)
 
+// ScopeValidator reports whether u is within the crawl scope of rootHostname.
+type ScopeValidator func(u *url.URL, rootHostname string) bool
+
 type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
+	limit      *requestLimit
 }
 
-// New returns a new known files parser instance
-func New(httpclient *retryablehttp.Client, files string) *KnownFiles {
+// RequestLimiter is called before each sitemap referenced by robots.txt or a
+// sitemap index is fetched, so the caller can apply its request limits
+// (rate limit, delay, backoff). It returns an error to abort the fetch, for
+// example when ctx is done.
+type RequestLimiter func(ctx context.Context, u *url.URL) error
+
+// requestLimit is shared by the crawlers of one KnownFiles instance so the
+// limiter can be set after they are built.
+type requestLimit struct {
+	fn RequestLimiter
+}
+
+func (l *requestLimit) wait(ctx context.Context, rawURL string) error {
+	if l == nil || l.fn == nil {
+		return nil
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	return l.fn(ctx, parsed)
+}
+
+// SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
+func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
+	k.limit.fn = limiter
+}
+
+// New returns a new known files parser instance. When a scope validator is
+// provided, sitemaps referenced by robots.txt or sitemap index files are only
+// requested, and their redirects only followed, within the crawl scope.
+func New(httpclient *retryablehttp.Client, files string, scopeValidator ...ScopeValidator) *KnownFiles {
 	parser := &KnownFiles{
 		httpclient: httpclient,
+		limit:      &requestLimit{},
+	}
+	var scope ScopeValidator
+	if len(scopeValidator) > 0 && scopeValidator[0] != nil {
+		scope = scopeValidator[0]
+		checkRedirectScope(httpclient)
 	}
 	switch files {
 	case "robotstxt":
-		crawler := &robotsTxtCrawler{httpclient: httpclient}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
-		crawler := &sitemapXmlCrawler{httpclient: httpclient}
+		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	default:
-		crawler := &robotsTxtCrawler{httpclient: httpclient}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
-		another := &sitemapXmlCrawler{httpclient: httpclient}
+		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
 	return parser
+}
+
+// redirectScopeKey holds the scope check applied to redirects of a request.
+type redirectScopeKey struct{}
+
+// checkRedirectScope makes the client stop at redirects whose destination is
+// rejected by the scope check stored in the request context.
+func checkRedirectScope(httpclient *retryablehttp.Client) {
+	if httpclient == nil {
+		return
+	}
+	for _, client := range []*http.Client{httpclient.HTTPClient, httpclient.HTTPClient2} {
+		if client == nil {
+			continue
+		}
+		next := client.CheckRedirect
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if inScope, ok := req.Context().Value(redirectScopeKey{}).(func(*url.URL) bool); ok && !inScope(req.URL) {
+				return http.ErrUseLastResponse
+			}
+			if next != nil {
+				return next(req, via)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
 }
 
 // Request requests all known files with visitors (backward-compatible, no context).
@@ -48,10 +120,10 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	}
 	for _, visitor := range k.parsers {
 		navRequests, err := visitor(ctx, URL)
+		navigationRequests = append(navigationRequests, navRequests...)
 		if err != nil {
 			return navigationRequests, err
 		}
-		navigationRequests = append(navigationRequests, navRequests...)
 	}
 	return
 }

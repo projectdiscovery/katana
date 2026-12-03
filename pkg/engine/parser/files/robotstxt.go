@@ -2,6 +2,7 @@ package files
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -17,10 +18,12 @@ import (
 
 type robotsTxtCrawler struct {
 	httpclient *retryablehttp.Client
+	scope      ScopeValidator
+	limit      *requestLimit
 }
 
 // Visit visits the provided URL with file crawlers
-func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) ([]*navigation.Request, error) {
+func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	URL = strings.TrimSuffix(URL, "/")
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
@@ -39,7 +42,54 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) ([]*navigation
 		}
 	}()
 
-	return r.parseReader(resp.Body, resp)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
+	}
+	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
+	if err != nil {
+		return nil, err
+	}
+
+	// robots.txt can declare sitemap locations via "Sitemap:" directives;
+	// fetch and parse them so their URLs are discovered as well.
+	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
+	root := rootHostname(URL)
+	for _, sitemapURL := range parseSitemapDirectives(body) {
+		if err := ctx.Err(); err != nil {
+			return navigationRequests, err
+		}
+		sitemapRequests, err := sitemapCrawler.crawlReferenced(ctx, sitemapURL, root, 0)
+		if err != nil {
+			// skip sitemaps that are out of scope or cannot be fetched or parsed
+			continue
+		}
+		navigationRequests = append(navigationRequests, sitemapRequests...)
+	}
+	return navigationRequests, nil
+}
+
+// parseSitemapDirectives returns the URLs declared via "Sitemap:" directives.
+func parseSitemapDirectives(body []byte) []string {
+	var urls []string
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	for scanner.Scan() {
+		splitted := strings.SplitN(scanner.Text(), ":", 2)
+		if len(splitted) < 2 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(splitted[0]), "sitemap") {
+			value := splitted[1]
+			// a raw # starts a comment; an encoded %23 is part of the URL
+			if i := strings.Index(value, "#"); i >= 0 {
+				value = value[:i]
+			}
+			if value = strings.TrimSpace(value); value != "" {
+				urls = append(urls, value)
+			}
+		}
+	}
+	return urls
 }
 
 func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
