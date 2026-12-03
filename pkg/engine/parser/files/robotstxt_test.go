@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,4 +98,40 @@ func TestRobotsTxtSitemapDirective(t *testing.T) {
 		requestsURLs = append(requestsURLs, navReq.URL)
 	}
 	require.ElementsMatch(t, []string{ts.URL + "/admin", ts.URL + "/hidden-page"}, requestsURLs, "could not get correct elements")
+}
+
+// Sitemaps declared in robots.txt, and their redirects, must not be requested
+// outside the crawl scope.
+func TestRobotsTxtSitemapDirectiveOutOfScope(t *testing.T) {
+	var requested atomic.Bool
+	outside := newOutOfScopeServer(t, &requested)
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = fmt.Fprintf(w, "User-agent: *\nDisallow: /admin\nSitemap: %s/outside.xml\nSitemap: %s/redirect.xml\n", outside.URL, ts.URL)
+		case "/redirect.xml":
+			http.Redirect(w, r, outside.URL+"/outside.xml", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var roots []string
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "robotstxt", hostScope(t, ts, &roots)).RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+
+	requestsURLs := []string{}
+	for _, navReq := range requests {
+		requestsURLs = append(requestsURLs, navReq.URL)
+	}
+	require.ElementsMatch(t, []string{ts.URL + "/admin"}, requestsURLs, "could not get correct elements")
+	require.False(t, requested.Load(), "out of scope sitemap was requested")
+	require.NotEmpty(t, roots)
+	for _, root := range roots {
+		require.Equal(t, "127.0.0.1", root)
+	}
 }

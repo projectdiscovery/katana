@@ -3,9 +3,11 @@ package files
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/projectdiscovery/gologger"
@@ -13,27 +15,57 @@ import (
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
+	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 // maxSitemapDepth limits how deeply nested sitemap references
 // (sitemap index files) are followed.
 const maxSitemapDepth = 3
 
+// errOutOfScope is returned when a referenced sitemap is outside the crawl scope.
+var errOutOfScope = errors.New("sitemapcrawler: sitemap is out of scope")
+
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
+	scope      ScopeValidator
 }
 
 // Visit visits the provided URL with file crawlers
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	URL = strings.TrimSuffix(URL, "/")
-	return r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), 0)
+	return r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), rootHostname(URL), 0)
+}
+
+// rootHostname returns the hostname of the seed URL used for scope checks.
+func rootHostname(URL string) string {
+	parsed, err := urlutil.Parse(URL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+// crawlReferenced fetches a sitemap referenced by robots.txt or a sitemap
+// index. The sitemap is only requested, and its redirects only followed,
+// when they are within the crawl scope of the seed.
+func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, root string, depth int) ([]*navigation.Request, error) {
+	if r.scope != nil {
+		parsed, err := url.Parse(requestURL)
+		if err != nil || !r.scope(parsed, root) {
+			return nil, errOutOfScope
+		}
+		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
+			return r.scope(u, root)
+		})
+	}
+	return r.crawl(ctx, requestURL, root, depth)
 }
 
 // crawl fetches the sitemap at requestURL and returns navigation requests
 // for its URLs. Nested sitemap references (sitemap index files) are fetched
 // and parsed recursively up to maxSitemapDepth instead of being returned as
 // crawl targets, so their URLs are discovered as well.
-func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL string, depth int) (navigationRequests []*navigation.Request, err error) {
+func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, depth int) (navigationRequests []*navigation.Request, err error) {
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
@@ -74,7 +106,19 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL string, depth 
 		if err := ctx.Err(); err != nil {
 			return navigationRequests, err
 		}
-		nestedRequests, err := r.crawl(ctx, nestedURL, depth+1)
+		nestedRequests, err := r.crawlReferenced(ctx, nestedURL, root, depth+1)
+		if errors.Is(err, errOutOfScope) {
+			// return out of scope entries without visiting them so they
+			// can still be displayed as out of scope results
+			navResp := &navigation.Response{
+				Depth:      2,
+				Resp:       resp,
+				StatusCode: resp.StatusCode,
+				Headers:    utils.FlattenHeaders(resp.Header),
+			}
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(nestedURL, resp.Request.URL.String(), "file", "sitemapxml", navResp))
+			continue
+		}
 		if err != nil {
 			// skip nested sitemaps that cannot be fetched or parsed
 			continue

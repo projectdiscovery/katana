@@ -80,7 +80,10 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 			return nil, errkit.Wrap(err, "could not create http client")
 		}
 		shared.knownFilesClient = httpclient
-		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles)
+		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
+			validated, err := options.ValidateScope(u.String(), rootHostname)
+			return err == nil && validated
+		})
 	}
 
 	// create an empty cookie jar, this is used to store cookies during the crawl

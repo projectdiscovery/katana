@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,4 +62,101 @@ func TestSitemapXmlCrawlerNestedSitemaps(t *testing.T) {
 		requestsURLs = append(requestsURLs, navReq.URL)
 	}
 	require.ElementsMatch(t, []string{ts.URL + "/page1", ts.URL + "/page2"}, requestsURLs, "could not get correct elements")
+}
+
+// newOutOfScopeServer returns a server that records whether it was requested.
+func newOutOfScopeServer(t *testing.T, requested *atomic.Bool) *httptest.Server {
+	t.Helper()
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested.Store(true)
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>http://%s/outside-page</loc></url>
+</urlset>`, r.Host)
+	}))
+	t.Cleanup(outside.Close)
+	return outside
+}
+
+// hostScope only allows URLs on the host of the given server.
+func hostScope(t *testing.T, ts *httptest.Server, seenRoots *[]string) ScopeValidator {
+	t.Helper()
+	parsed, err := url.Parse(ts.URL)
+	require.Nil(t, err)
+	return func(u *url.URL, rootHostname string) bool {
+		*seenRoots = append(*seenRoots, rootHostname)
+		return u.Host == parsed.Host
+	}
+}
+
+// Nested sitemaps outside the crawl scope must not be requested, but are
+// still returned so that they can be displayed as out of scope.
+func TestSitemapXmlCrawlerNestedSitemapOutOfScope(t *testing.T) {
+	var requested atomic.Bool
+	outside := newOutOfScopeServer(t, &requested)
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>%s/sitemap-1.xml</loc></sitemap>
+<sitemap><loc>%s/outside.xml</loc></sitemap>
+</sitemapindex>`, ts.URL, outside.URL)
+		case "/sitemap-1.xml":
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>%s/page1</loc></url>
+</urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var roots []string
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml", hostScope(t, ts, &roots)).RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+
+	requestsURLs := []string{}
+	for _, navReq := range requests {
+		requestsURLs = append(requestsURLs, navReq.URL)
+	}
+	require.ElementsMatch(t, []string{ts.URL + "/page1", outside.URL + "/outside.xml"}, requestsURLs, "could not get correct elements")
+	require.False(t, requested.Load(), "out of scope sitemap was requested")
+	require.NotEmpty(t, roots)
+	for _, root := range roots {
+		require.Equal(t, "127.0.0.1", root)
+	}
+}
+
+// Redirects of nested sitemaps must not be followed outside the crawl scope.
+func TestSitemapXmlCrawlerNestedSitemapRedirectOutOfScope(t *testing.T) {
+	var requested atomic.Bool
+	outside := newOutOfScopeServer(t, &requested)
+
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>%s/redirect.xml</loc></sitemap>
+</sitemapindex>`, ts.URL)
+		case "/redirect.xml":
+			http.Redirect(w, r, outside.URL+"/outside.xml", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var roots []string
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml", hostScope(t, ts, &roots)).RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+	require.Empty(t, requests)
+	require.False(t, requested.Load(), "out of scope redirect was followed")
 }
