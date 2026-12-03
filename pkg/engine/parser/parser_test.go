@@ -827,3 +827,141 @@ func TestBodyParsersTrimWhitespaceAroundURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestFormWithEmptyActionSubmitsToDocumentURLNotBase(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	body := `<html><head><base href="https://cdn.example.com/assets/"></head><body><form action=""><input name="q" value="v"></form><form action="go.html"><input name="q" value="v"></form></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+	reqs := bodyFormTagParser(nil)(resp)
+	require.Len(t, reqs, 2)
+	require.Equal(t, "https://example.com/dir/page.html?q=v", reqs[0].URL)
+	require.Equal(t, "https://cdn.example.com/assets/go.html?q=v", reqs[1].URL)
+}
+
+func TestFormWithoutActionSubmitsToDocumentURLNotBase(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	body := `<html><head><base href="https://cdn.example.com/assets/"></head><body><form><input name="q" value="v"></form></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Reader: doc}
+	parser := &Parser{{bodyParser, bodyFormTagParser(nil)}}
+	reqs := parser.ParseResponse(resp)
+	require.Len(t, reqs, 1)
+	require.Equal(t, "https://example.com/dir/page.html?q=v", reqs[0].URL)
+}
+
+func TestBodyParsersResolveAgainstBaseHref(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	cases := map[string]struct {
+		head string
+		link string
+		want string
+	}{
+		"no base":                  {``, "app.js", "https://example.com/dir/app.js"},
+		"absolute base":            {`<base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		"absolute base, root link": {`<base href="https://cdn.example.com/assets/">`, "/lib/x.css", "https://cdn.example.com/lib/x.css"},
+		"root-relative base":       {`<base href="/assets/">`, "app.js", "https://example.com/assets/app.js"},
+		"path-relative base":       {`<base href="assets/">`, "app.js", "https://example.com/dir/assets/app.js"},
+		"scheme-relative base":     {`<base href="//cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		"padded base":              {"<base href=\"\n https://cdn.example.com/a\tssets/ \">", "app.js", "https://cdn.example.com/assets/app.js"},
+		"javascript base":          {`<base href="javascript:void(0)">`, "app.js", "https://example.com/dir/app.js"},
+		"data base":                {`<base href="data:text/html,x">`, "app.js", "https://example.com/dir/app.js"},
+		"mailto base":              {`<base href="mailto:a@b.c">`, "app.js", "https://example.com/dir/app.js"},
+		"hostless base":            {`<base href="https:///path/">`, "app.js", "https://example.com/dir/app.js"},
+		"port-only base":           {`<base href="https://:443/">`, "app.js", "https://example.com/dir/app.js"},
+		"unusable first base":      {`<base href="javascript:void(0)"><base href="https://cdn.example.com/assets/">`, "app.js", "https://example.com/dir/app.js"},
+		"base without href first":  {`<base target="_top"><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		"template base skipped":    {`<template><base href="https://inert.example.com/"></template><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head>` + tc.head + `</head><body><a href="` + tc.link + `">x</a></body></html>`))
+			require.NoError(t, err)
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Reader: doc}
+			reqs := bodyATagParser(resp)
+			require.Len(t, reqs, 1)
+			require.Equal(t, tc.want, reqs[0].URL)
+			require.Equal(t, "https://example.com/dir/page.html", reqs[0].Source)
+
+			var got []string
+			for _, req := range NewResponseParser().ParseResponse(resp) {
+				if req.Tag == "a" {
+					got = append(got, req.URL)
+				}
+			}
+			require.Equal(t, []string{tc.want}, got)
+		})
+	}
+}
+
+func TestHeaderAndBaseTagParsersIgnoreBaseHref(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	body := `<html><head><base href="https://cdn.example.com/assets/"><base href="other/"></head><body><a href="page.html">x</a></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Link", "<rel.css>; rel=\"preload\"")
+	header.Set("Content-Location", "content.html")
+	header.Set("Location", "next.html")
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}, Reader: doc}
+
+	parser := NewResponseParser()
+	parser.InitWithOptions(&Options{})
+	got := map[string][]string{}
+	for _, req := range parser.ParseResponse(resp) {
+		key := req.Tag + "/" + req.Attribute
+		got[key] = append(got[key], req.URL)
+	}
+	require.Equal(t, []string{"https://cdn.example.com/assets/page.html"}, got["a/href"])
+	require.Equal(t, []string{"https://example.com/dir/rel.css"}, got["header/link"])
+	require.Equal(t, []string{"https://example.com/dir/content.html"}, got["header/content-location"])
+	require.Equal(t, []string{"https://example.com/dir/next.html"}, got["header/location"])
+	require.Equal(t, []string{"https://cdn.example.com/assets/", "https://example.com/dir/other/"}, got["base/href"])
+}
+
+func TestScriptAndStyleResponsesIgnoreBaseHref(t *testing.T) {
+	body := `var tpl = '<base href="https://cdn.example.com/assets/"><a href="x.html">';`
+	for name, tc := range map[string]struct {
+		url         string
+		contentType string
+	}{
+		"js path":                 {"https://example.com/dir/app.js", ""},
+		"css path":                {"https://example.com/dir/app.css", ""},
+		"javascript content type": {"https://example.com/dir/bundle", "application/javascript"},
+		"css content type":        {"https://example.com/dir/style", "text/css"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parsed, _ := urlutil.Parse(tc.url)
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+			require.NoError(t, err)
+			header := http.Header{}
+			if tc.contentType != "" {
+				header.Set("Content-Type", tc.contentType)
+			}
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}, Reader: doc, Body: body}
+			var got []string
+			for _, req := range NewResponseParser().ParseResponse(resp) {
+				if req.Tag == "a" {
+					got = append(got, req.URL)
+				}
+			}
+			require.Equal(t, []string{"https://example.com/dir/x.html"}, got)
+		})
+	}
+}
+
+func TestHtmxAndScriptParsersResolveAgainstBaseHref(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	body := `<html><head><base href="https://cdn.example.com/assets/"></head><body><button hx-post="save">x</button><script>var endpoint='/api/list.do';</script></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Reader: doc}
+	htmx := bodyHtmxAttrParser(resp)
+	require.Len(t, htmx, 1)
+	require.Equal(t, "https://cdn.example.com/assets/save", htmx[0].URL)
+	scripts := scriptContentRegexParser(resp)
+	require.NotEmpty(t, scripts)
+	require.Equal(t, "https://cdn.example.com/api/list.do", scripts[0].URL)
+}
