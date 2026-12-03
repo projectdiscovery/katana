@@ -324,17 +324,30 @@ func (s *Shared) backoffFor(host string) *hostBackoff {
 
 // ApplyBackoff sleeps if the host has accumulated throttle signals.
 func (s *Shared) ApplyBackoff(host string) {
+	_ = s.ApplyBackoffContext(context.Background(), host)
+}
+
+// ApplyBackoffContext is ApplyBackoff with a wait that ends early, returning
+// the context error, when ctx is done.
+func (s *Shared) ApplyBackoffContext(ctx context.Context, host string) error {
 	b := s.backoffFor(host)
 	n := b.consecutive.Load()
 	if n <= 0 {
-		return
+		return nil
 	}
 	delay := time.Duration(math.Min(
 		float64(backoffBase)*math.Pow(2, float64(n-1)),
 		float64(backoffMax),
 	))
 	jitter := time.Duration(rand.Int64N(int64(delay) / 2))
-	time.Sleep(delay + jitter)
+	timer := time.NewTimer(delay + jitter)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // RecordThrottle increments backoff state for a throttled host.
@@ -662,7 +675,9 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 		return ctx.Err()
 	case <-takeDone:
 	}
-	s.ApplyBackoff(host)
+	if err := s.ApplyBackoffContext(ctx, host); err != nil {
+		return err
+	}
 	if s.Options.Options.Delay > 0 {
 		select {
 		case <-ctx.Done():
