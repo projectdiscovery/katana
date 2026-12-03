@@ -188,6 +188,34 @@ func TestNoScopeWithOutOfScope(t *testing.T) {
 	})
 }
 
+func TestValidateIgnoresTrailingDot(t *testing.T) {
+	tests := []struct {
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"rdn", "https://www.example.com./", "example.com", true},
+		{"rdn", "https://www.example.com/", "example.com.", true},
+		{"rdn", "https://other.com./", "example.com.", false},
+		{"dn", "https://www.example.com/", "example.com.", true},
+		{"fqdn", "https://example.com./", "example.com", true},
+		{"fqdn", "https://example.com/", "example.com.", true},
+		{"fqdn", "https://www.example.com./", "example.com", false},
+		{`^example\.com\.$`, "https://example.com./", "example.com", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, _ := url.Parse(tt.target)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}
+
 func TestValidateRootHostnameCaseInsensitive(t *testing.T) {
 	for _, fieldScope := range []string{"rdn", "dn"} {
 		t.Run(fieldScope, func(t *testing.T) {
