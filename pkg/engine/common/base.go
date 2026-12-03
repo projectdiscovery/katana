@@ -84,6 +84,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
+		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
 	}
 
 	// create an empty cookie jar, this is used to store cookies during the crawl
@@ -641,4 +642,33 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 	}
 	wg.Wait()
 	return crawlSession.Ctx.Err()
+}
+
+// waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and
+// delay) before a sitemap referenced by robots.txt or a sitemap index is fetched.
+func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
+	host := RequestHost(u.String(), "")
+	takeDone := make(chan struct{})
+	go func() {
+		if s.Options.HostRateLimit != nil {
+			s.TakeHostRateLimit(host)
+		} else if s.Options.RateLimit != nil {
+			s.Options.RateLimit.Take()
+		}
+		close(takeDone)
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-takeDone:
+	}
+	s.ApplyBackoff(host)
+	if s.Options.Options.Delay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(s.Options.Options.Delay) * time.Second):
+		}
+	}
+	return ctx.Err()
 }
