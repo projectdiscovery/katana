@@ -544,6 +544,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		method = strings.ToUpper(method)
 
 		actionURL := resp.AbsoluteURL(href)
+		if strings.TrimSpace(href) == "" {
+			// An empty action submits to the document URL, not the <base href>.
+			documentURL := *resp.Resp.Request.URL
+			documentURL.Fragment = ""
+			actionURL = documentURL.String()
+		}
 		if actionURL == "" {
 			return
 		}
