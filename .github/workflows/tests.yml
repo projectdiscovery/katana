@@ -8,12 +8,14 @@ on:
     paths:
       - '**.go'
       - '**.mod'
+      - '.github/workflows/tests.yml'
   push:
     branches:
       - dev
     paths:
       - '**.go'
       - '**.mod'
+      - '.github/workflows/tests.yml'
 jobs:
   lint:
     name: "Lint"
