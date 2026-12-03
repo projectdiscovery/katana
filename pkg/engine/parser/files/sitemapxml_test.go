@@ -1,6 +1,7 @@
 package files
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
 	"net/http"
@@ -159,4 +160,71 @@ func TestSitemapXmlCrawlerNestedSitemapRedirectOutOfScope(t *testing.T) {
 	require.Nil(t, err)
 	require.Empty(t, requests)
 	require.False(t, requested.Load(), "out of scope redirect was followed")
+}
+
+// A nested sitemap served as a gzip file (no Content-Encoding header) must be
+// decoded before XML parsing, and every referenced fetch goes through the
+// request limiter.
+func TestSitemapXmlCrawlerGzipNestedSitemapAndLimiter(t *testing.T) {
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = fmt.Fprintf(w, "Sitemap: %s/index.xml # main sitemap\n", ts.URL)
+		case "/index.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>%s/child.xml.gz</loc></sitemap>
+</sitemapindex>`, ts.URL)
+		case "/child.xml.gz":
+			w.Header().Set("Content-Type", "application/gzip")
+			gz := gzip.NewWriter(w)
+			_, _ = fmt.Fprintf(gz, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>%s/gz-page</loc></url></urlset>`, ts.URL)
+			_ = gz.Close()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	known := New(client, "robotstxt")
+	var limited []string
+	known.SetRequestLimiter(func(_ context.Context, u *url.URL) error {
+		limited = append(limited, u.Path)
+		return nil
+	})
+	requests, err := known.RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+
+	urls := []string{}
+	for _, navReq := range requests {
+		urls = append(urls, navReq.URL)
+	}
+	require.Contains(t, urls, ts.URL+"/gz-page")
+	require.Equal(t, []string{"/index.xml", "/child.xml.gz"}, limited)
+}
+
+// A visitor error must not drop the requests already found by earlier visitors.
+func TestKnownFilesKeepsPartialResultsOnError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = fmt.Fprint(w, "Disallow: /admin\n")
+		case "/sitemap.xml":
+			// drop the connection so the sitemap visitor fails
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.Options{RetryMax: 0})
+	requests, err := New(client, "robotstxt,sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.Error(t, err)
+	require.Len(t, requests, 1)
+	require.Equal(t, ts.URL+"/admin", requests[0].URL)
 }
