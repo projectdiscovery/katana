@@ -84,7 +84,7 @@ func (n Response) AbsoluteURL(path string) string {
 func (n Response) documentBase() *url.URL {
 	if n.Reader != nil {
 		if href, ok := n.Reader.Find("base[href]").First().Attr("href"); ok {
-			if baseURL, err := url.Parse(cleanURLReference(href)); err == nil && baseURL.Host != "" && (baseURL.Scheme == "http" || baseURL.Scheme == "https") {
+			if baseURL, err := url.Parse(cleanURLReference(href)); err == nil && baseURL.Hostname() != "" && (baseURL.Scheme == "http" || baseURL.Scheme == "https") {
 				return baseURL
 			}
 		}
