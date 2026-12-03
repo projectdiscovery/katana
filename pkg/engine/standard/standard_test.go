@@ -51,7 +51,7 @@ func newTrackedServer(t *testing.T) (*httptest.Server, *connTracker) {
 			_, _ = fmt.Fprint(w, `<html><body><a href="/next">next</a></body></html>`)
 		default:
 			w.Header().Set("Content-Type", "text/html")
-			_, _ = fmt.Fprint(w, `<html><body>ok</body></html>`)
+			_, _ = fmt.Fprintf(w, `<html><body>%s</body></html>`, r.URL.Path)
 		}
 	}))
 	srv.Config.ConnState = tracker.track
@@ -60,8 +60,11 @@ func newTrackedServer(t *testing.T) (*httptest.Server, *connTracker) {
 	return srv, tracker
 }
 
-func newTestCrawler(t *testing.T, knownFiles string) *Crawler {
+func newTestCrawler(t *testing.T, knownFiles string, onResult func(output.Result)) *Crawler {
 	t.Helper()
+	if onResult == nil {
+		onResult = func(output.Result) {}
+	}
 	options, err := types.NewCrawlerOptions(&types.Options{
 		MaxDepth:     3,
 		FieldScope:   "rdn",
@@ -74,7 +77,7 @@ func newTestCrawler(t *testing.T, knownFiles string) *Crawler {
 		Strategy:     "breadth-first",
 		KnownFiles:   knownFiles,
 		Silent:       true,
-		OnResult:     func(output.Result) {},
+		OnResult:     onResult,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })
@@ -92,7 +95,7 @@ func requireNoOpenConnections(t *testing.T, tracker *connTracker) {
 
 func TestCrawlClosesIdleConnections(t *testing.T) {
 	srv, tracker := newTrackedServer(t)
-	crawler := newTestCrawler(t, "")
+	crawler := newTestCrawler(t, "", nil)
 	t.Cleanup(func() { _ = crawler.Close() })
 
 	for i := 0; i < 3; i++ {
@@ -103,9 +106,28 @@ func TestCrawlClosesIdleConnections(t *testing.T) {
 
 func TestCloseClosesKnownFilesIdleConnections(t *testing.T) {
 	srv, tracker := newTrackedServer(t)
-	crawler := newTestCrawler(t, "robotstxt")
+	crawler := newTestCrawler(t, "robotstxt", nil)
 
 	require.NoError(t, crawler.Crawl(srv.URL))
 	require.NoError(t, crawler.Close())
 	requireNoOpenConnections(t, tracker)
+}
+
+func TestCrawlVisitsKnownFilesInScope(t *testing.T) {
+	srv, _ := newTrackedServer(t)
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newTestCrawler(t, "robotstxt", func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	require.NoError(t, crawler.Crawl(srv.URL))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, srv.URL+"/private", "robots.txt paths are in scope of the seed")
 }
