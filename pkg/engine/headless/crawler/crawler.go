@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/user"
@@ -63,6 +64,7 @@ type Options struct {
 	AutomaticFormFill   bool
 	PageLoadStrategy    string
 	ChromeWSUrl         string
+	ChromeWSHeaders     http.Header
 	DOMWaitTime         int
 	MaxScrollSteps      int
 	UserDataDir         string
@@ -150,6 +152,7 @@ func New(opts Options) (*Crawler, error) {
 		NoIncognito:         opts.NoIncognito,
 		PageLoadStrategy:    opts.PageLoadStrategy,
 		ChromeWSUrl:         opts.ChromeWSUrl,
+		ChromeWSHeaders:     opts.ChromeWSHeaders,
 		DOMWaitTime:         opts.DOMWaitTime,
 		UserDataDir:         opts.UserDataDir,
 		Proxy:               opts.Proxy,

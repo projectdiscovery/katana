@@ -172,6 +172,9 @@ func getDomainRDNandRDN(domain string) (string, string, error) {
 	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
 		return "", "", fmt.Errorf("publicsuffix: empty label in domain %q", domain)
 	}
+	// the public suffix list is lowercase: with "Example.Co.UK" the suffix comes
+	// out as "UK", and the root domain widens to "Co.UK"
+	domain = strings.ToLower(domain)
 	suffix, _ := publicsuffix.PublicSuffix(domain)
 	if len(domain) <= len(suffix) {
 		return domain, "", nil
