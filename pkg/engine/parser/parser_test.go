@@ -827,3 +827,15 @@ func TestBodyParsersTrimWhitespaceAroundURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestFormWithEmptyActionSubmitsToDocumentURLNotBase(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page.html")
+	body := `<html><head><base href="https://cdn.example.com/assets/"></head><body><form action=""><input name="q" value="v"></form><form action="go.html"><input name="q" value="v"></form></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+	reqs := bodyFormTagParser(nil)(resp)
+	require.Len(t, reqs, 2)
+	require.Equal(t, "https://example.com/dir/page.html?q=v", reqs[0].URL)
+	require.Equal(t, "https://cdn.example.com/assets/go.html?q=v", reqs[1].URL)
+}
