@@ -43,6 +43,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) ([]*navigation
 }
 
 func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
+	var sitemaps []string
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		text := scanner.Text()
@@ -51,7 +52,17 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			continue
 		}
 		directive := strings.ToLower(strings.TrimSpace(splitted[0]))
-		if strings.HasPrefix(directive, "allow") || strings.EqualFold(directive, "disallow") {
+		switch {
+		case directive == "sitemap":
+			// Sitemap: directives point at sitemaps to crawl like known files
+			value := strings.TrimSpace(splitted[1])
+			if value == "" {
+				continue
+			}
+			if parsed, perr := resp.Request.URL.Parse(value); perr == nil {
+				sitemaps = append(sitemaps, parsed.String())
+			}
+		case strings.HasPrefix(directive, "allow") || strings.EqualFold(directive, "disallow"):
 			value := strings.TrimSpace(splitted[1])
 			if value == "" {
 				continue
@@ -65,6 +76,19 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			navRequest := navigation.NewNavigationRequestURLFromResponse(value, resp.Request.URL.String(), "file", "robotstxt", navResp)
 			navigationRequests = append(navigationRequests, navRequest)
 		}
+	}
+	// follow the declared sitemaps and queue every URL they list
+	if r.httpclient == nil {
+		return
+	}
+	for _, sitemapURL := range sitemaps {
+		crawler := &sitemapXmlCrawler{httpclient: r.httpclient}
+		sitemapRequests, serr := crawler.crawl(resp.Request.Context(), sitemapURL, 0, map[string]struct{}{})
+		if serr != nil {
+			gologger.Warning().Msgf("robotscrawler: could not parse sitemap %s: %s\n", sitemapURL, serr)
+			continue
+		}
+		navigationRequests = append(navigationRequests, sitemapRequests...)
 	}
 	return
 }
