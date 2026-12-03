@@ -827,3 +827,44 @@ func TestBodyParsersTrimWhitespaceAroundURLs(t *testing.T) {
 		})
 	}
 }
+
+// TestBaseHrefResolution checks that relative references resolve against the
+// first absolute <base href> instead of the page URL.
+func TestBaseHrefResolution(t *testing.T) {
+	parsed, err := urlutil.Parse("https://example.com/dir/page.html")
+	require.Nil(t, err)
+	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<html><head><base href="https://cdn.example.com/assets/"></head><body><a href="app.js">x</a></body></html>`))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	parser := NewResponseParser()
+	navigationRequests := parser.ParseResponse(resp)
+	urls := []string{}
+	for _, navReq := range navigationRequests {
+		urls = append(urls, navReq.URL)
+	}
+	require.Contains(t, urls, "https://cdn.example.com/assets/app.js", "link should resolve against the base href")
+}
+
+// TestBaseHrefRelativeIgnored checks that a relative <base href> resolves
+// against the page URL first, and that without any base element the page URL
+// stays the resolution base.
+func TestBaseHrefRelativeAndAbsent(t *testing.T) {
+	parsed, err := urlutil.Parse("https://example.com/dir/page.html")
+	require.Nil(t, err)
+
+	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<html><head><base href="/static/"></head><body><a href="app.js">x</a></body></html>`))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	parser := NewResponseParser()
+	urls := []string{}
+	for _, navReq := range parser.ParseResponse(resp) {
+		urls = append(urls, navReq.URL)
+	}
+	require.Contains(t, urls, "https://example.com/static/app.js", "relative base href should resolve against the page URL")
+
+	documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<html><body><a href="app.js">x</a></body></html>`))
+	resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	urls = []string{}
+	for _, navReq := range parser.ParseResponse(resp) {
+		urls = append(urls, navReq.URL)
+	}
+	require.Contains(t, urls, "https://example.com/dir/app.js", "without a base element the page URL stays the base")
+}

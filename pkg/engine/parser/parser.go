@@ -5,6 +5,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -78,6 +79,9 @@ func NewResponseParser() *Parser {
 
 // parseResponse runs the response parsers on the navigation response
 func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Reader != nil && resp.BaseURL == nil {
+		resp.BaseURL = documentBaseURL(resp)
+	}
 	for _, parser := range *p {
 		switch {
 		case parser.parserType == headerParser && resp.Resp != nil:
@@ -621,6 +625,27 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		navigationRequests = append(navigationRequests, req)
 	})
 	return
+}
+
+// documentBaseURL returns the document base URL: the first <base href>,
+// resolved against the page URL. It returns nil when the document has no
+// usable base element, in which case references resolve against the page URL.
+func documentBaseURL(resp *navigation.Response) *url.URL {
+	var base *url.URL
+	resp.Reader.Find("base[href]").EachWithBreak(func(i int, item *goquery.Selection) bool {
+		href, _ := item.Attr("href")
+		href = strings.TrimSpace(href)
+		if href == "" {
+			return true
+		}
+		parsed, err := resp.Resp.Request.URL.Parse(href)
+		if err == nil && parsed.IsAbs() {
+			base = parsed
+		}
+		// the HTML standard honors the first base element with an href
+		return false
+	})
+	return base
 }
 
 // bodyMetaContentTagParser parses meta content tag from response
