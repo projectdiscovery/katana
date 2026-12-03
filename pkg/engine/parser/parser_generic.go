@@ -49,7 +49,7 @@ func scriptContentJsluiceParser(resp *navigation.Response) (navigationRequests [
 
 		endpointItems := utils.ExtractJsluiceEndpoints(text)
 		for _, item := range endpointItems {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item.Endpoint, resp.Resp.Request.URL.String(), "script", fmt.Sprintf("jsluice-%s", item.Type), resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(item.Endpoint, "script", fmt.Sprintf("jsluice-%s", item.Type), resp))
 		}
 	})
 	return

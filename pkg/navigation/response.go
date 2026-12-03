@@ -2,7 +2,6 @@ package navigation
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -66,7 +65,7 @@ func (n Response) AbsoluteURL(path string) string {
 		return ""
 	}
 
-	absURL, err := n.documentBase().Parse(path)
+	absURL, err := n.Resp.Request.URL.Parse(path)
 	if err != nil {
 		return ""
 	}
@@ -76,20 +75,6 @@ func (n Response) AbsoluteURL(path string) string {
 	}
 	final := absURL.String()
 	return final
-}
-
-// documentBase returns the URL that relative references in the document
-// resolve against: the first <base href> when it is an absolute http or https
-// URL, and the page URL otherwise.
-func (n Response) documentBase() *url.URL {
-	if n.Reader != nil {
-		if href, ok := n.Reader.Find("base[href]").First().Attr("href"); ok {
-			if baseURL, err := url.Parse(cleanURLReference(href)); err == nil && baseURL.Hostname() != "" && (baseURL.Scheme == "http" || baseURL.Scheme == "https") {
-				return baseURL
-			}
-		}
-	}
-	return n.Resp.Request.URL
 }
 
 func (n Response) IsRedirect() bool {

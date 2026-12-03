@@ -10,34 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestResponse(t *testing.T, pageURL, body string) *Response {
-	t.Helper()
-	parsed, err := url.Parse(pageURL)
-	require.NoError(t, err)
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
-	require.NoError(t, err)
-	return &Response{
-		Resp:   &http.Response{Request: &http.Request{URL: parsed}},
-		Reader: doc,
-	}
-}
-
-func TestAbsoluteURLRespectsBaseHref(t *testing.T) {
-	resp := newTestResponse(t, "https://example.com/dir/page.html", `<html><head><base href="https://cdn.example.com/assets/"></head><body></body></html>`)
-	require.Equal(t, "https://cdn.example.com/assets/app.js", resp.AbsoluteURL("app.js"))
-	require.Equal(t, "https://cdn.example.com/lib/x.css", resp.AbsoluteURL("/lib/x.css"))
-}
-
-func TestAbsoluteURLWithoutBaseHref(t *testing.T) {
-	resp := newTestResponse(t, "https://example.com/dir/page.html", `<html><body></body></html>`)
-	require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"))
-}
-
-func TestAbsoluteURLIgnoresRelativeBaseHref(t *testing.T) {
-	resp := newTestResponse(t, "https://example.com/dir/page.html", `<html><head><base href="/assets/"></head></html>`)
-	require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"))
-}
-
 func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 	base, err := url.Parse("https://example.com/dir/page.html")
 	require.NoError(t, err)
@@ -57,14 +29,13 @@ func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 	}
 }
 
-func TestAbsoluteURLIgnoresNonHTTPBaseHref(t *testing.T) {
-	for _, base := range []string{"javascript:void(0)", "data:text/html,x", "mailto:a@b.c", "https:///path/", "https://:443/"} {
-		resp := newTestResponse(t, "https://example.com/dir/page.html", `<html><head><base href="`+base+`"></head></html>`)
-		require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"), base)
-	}
-}
-
-func TestAbsoluteURLTrimsBaseHref(t *testing.T) {
-	resp := newTestResponse(t, "https://example.com/dir/page.html", "<html><head><base href=\"\n https://cdn.example.com/a\tssets/ \"></head></html>")
-	require.Equal(t, "https://cdn.example.com/assets/app.js", resp.AbsoluteURL("app.js"))
+// AbsoluteURL also serves the header parsers, so it resolves against the
+// request URL even when the body declares a <base href>.
+func TestAbsoluteURLResolvesAgainstRequestURL(t *testing.T) {
+	parsed, err := url.Parse("https://example.com/dir/page.html")
+	require.NoError(t, err)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head><base href="https://cdn.example.com/assets/"></head></html>`))
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: parsed}}, Reader: doc}
+	require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"))
 }
