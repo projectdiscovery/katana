@@ -384,7 +384,7 @@ func TestBodyParsers(t *testing.T) {
 	t.Run("button", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form id=\"test\"><button form=\"test\" formaction=\"/test/html/body/form/button/formaction.found\" type=\"submit\">CLICKME</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(resp)
+		navigationRequests := bodyButtonFormactionTagParser(nil)(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/button/formaction.found", navigationRequests[0].URL, "could not get correct url")
 	})
 	t.Run("form", func(t *testing.T) {
@@ -867,4 +867,67 @@ func TestBaseHrefRelativeAndAbsent(t *testing.T) {
 		urls = append(urls, navReq.URL)
 	}
 	require.Contains(t, urls, "https://example.com/dir/app.js", "without a base element the page URL stays the base")
+}
+
+// TestFormMethodNormalization checks the HTML form submission method rules:
+// dialog submits nothing, and an invalid method defaults to GET.
+func TestFormMethodNormalization(t *testing.T) {
+	parsed, err := urlutil.Parse("https://security-crawl-maze.app/")
+	require.Nil(t, err)
+
+	t.Run("dialog submits nothing", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/dialog.found\" method=\"dialog\"><input type=\"text\" name=\"a\" value=\"1\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Empty(t, bodyFormTagParser(nil)(resp), "method=dialog must not produce a request")
+	})
+
+	t.Run("invalid method defaults to get", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/put.found\" method=\"put\"><input type=\"text\" name=\"a\" value=\"1\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "GET", navigationRequests[0].Method, "invalid method should default to GET")
+		require.Equal(t, "https://security-crawl-maze.app/put.found?a=1", navigationRequests[0].URL)
+	})
+
+	t.Run("get form url-encodes fields despite multipart enctype", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/getmp.found\" method=\"get\" enctype=\"multipart/form-data\"><input type=\"text\" name=\"a\" value=\"1\"></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/getmp.found?a=1", navigationRequests[0].URL, "GET forms must url-encode fields regardless of enctype")
+	})
+}
+
+// TestButtonFormactionSubmission checks that a submit button's formaction
+// honors formmethod, falls back to the form's method, and carries the form's
+// fields.
+func TestButtonFormactionSubmission(t *testing.T) {
+	parsed, err := urlutil.Parse("https://security-crawl-maze.app/")
+	require.Nil(t, err)
+
+	t.Run("formmethod post carries fields", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/ignored\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/btn.found\" formmethod=\"post\" type=\"submit\">go</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "POST", navigationRequests[0].Method)
+		require.Equal(t, "https://security-crawl-maze.app/btn.found", navigationRequests[0].URL)
+		require.Equal(t, "a=1", navigationRequests[0].Body)
+	})
+
+	t.Run("falls back to the form method", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/ignored\" method=\"post\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/btn2.found\" type=\"submit\">go</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "POST", navigationRequests[0].Method)
+		require.Equal(t, "a=1", navigationRequests[0].Body)
+	})
+
+	t.Run("dialog submits nothing", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"dialog\"><button formaction=\"/btn3.found\" type=\"submit\">go</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Empty(t, bodyButtonFormactionTagParser(nil)(resp), "formmethod=dialog must not produce a request")
+	})
 }

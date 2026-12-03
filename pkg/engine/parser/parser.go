@@ -56,7 +56,6 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodySvgTagParser},
 		{bodyParser, bodyTableTagParser},
 		{bodyParser, bodyVideoTagParser},
-		{bodyParser, bodyButtonFormactionTagParser},
 		{bodyParser, bodyBlockquoteCiteTagParser},
 		{bodyParser, bodyMapAreaTagParser},
 		{bodyParser, bodyBaseHrefTagParser},
@@ -477,12 +476,46 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
-// bodyButtonFormactionTagParser parses button formaction tag from response
-func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+// bodyButtonFormactionTagParser parses button formaction tags from response.
+// The submission follows the HTML standard: the button's formmethod overrides
+// the enclosing form's method, and the form's fields travel with the request.
+func bodyButtonFormactionTagParser(d decider.Decider) ResponseParserFunc {
+	return func(resp *navigation.Response) []*navigation.Request {
+		return parseFormactions(deciderContext(resp), resp, d)
+	}
+}
+
+func parseFormactions(ctx context.Context, resp *navigation.Response, d decider.Decider) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("formaction")
-		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "button", "formaction", resp))
+		if !ok || src == "" {
+			return
+		}
+		form := item.Closest("form")
+		if len(form.Nodes) == 0 {
+			// a button may name its form owner with the form attribute
+			if id, ok := item.Attr("form"); ok && id != "" {
+				form = resp.Reader.Find("form#" + id).First()
+			}
+		}
+		method, _ := item.Attr("formmethod")
+		if method == "" && len(form.Nodes) > 0 {
+			method, _ = form.Attr("method")
+		}
+		normalized, submit := normalizeFormMethod(method)
+		if !submit {
+			return
+		}
+		encType, _ := form.Attr("enctype")
+		if encType == "" {
+			encType = "application/x-www-form-urlencoded"
+		}
+		actionURL := resp.AbsoluteURL(src)
+		if actionURL == "" {
+			return
+		}
+		if req := buildFormNavigationRequest(ctx, resp, d, actionURL, normalized, encType, form, "button", "formaction"); req != nil {
+			navigationRequests = append(navigationRequests, req)
 		}
 	})
 	return
@@ -533,6 +566,100 @@ func deciderContext(resp *navigation.Response) context.Context {
 	return context.Background()
 }
 
+// normalizeFormMethod maps a form or formmethod attribute value to the HTTP
+// method the submission uses, following the HTML standard: dialog submits
+// nothing, and any invalid or missing value defaults to GET.
+func normalizeFormMethod(method string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "", "GET":
+		return http.MethodGet, true
+	case "POST":
+		return http.MethodPost, true
+	case "DIALOG":
+		return "", false
+	default:
+		return http.MethodGet, true
+	}
+}
+
+// buildFormNavigationRequest builds the navigation request for one form
+// submission from the given field container. GET submissions always url-encode
+// the fields into the query, whatever the enctype; POST submissions encode
+// them into the body, multipart only when the enctype asks for it.
+func buildFormNavigationRequest(ctx context.Context, resp *navigation.Response, d decider.Decider, actionURL, method, encType string, form *goquery.Selection, tag, attribute string) *navigation.Request {
+	parsed, err := urlutil.Parse(actionURL)
+	if err != nil {
+		gologger.Warning().Msgf("buildFormNavigationRequest :failed to parse url %v got %v", actionURL, err)
+		return nil
+	}
+
+	isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
+
+	queryValuesWriter := urlutil.NewOrderedParams()
+	queryValuesWriter.IncludeEquals = true
+	var sb strings.Builder
+	var multipartWriter *multipart.Writer
+
+	if isMultipartForm {
+		multipartWriter = multipart.NewWriter(&sb)
+	}
+
+	// Get the form field suggestions for all elements in the form
+	formFields := []interface{}{}
+	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
+		if len(item.Nodes) == 0 {
+			return
+		}
+		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+	})
+
+	dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
+	dataMap.Iterate(func(key, value string) bool {
+		if key == "" {
+			return true
+		}
+		if isMultipartForm {
+			_ = multipartWriter.WriteField(key, value)
+		} else {
+			queryValuesWriter.Set(key, value)
+		}
+		return true
+	})
+
+	// Guess content-type
+	var contentType string
+	if multipartWriter != nil {
+		_ = multipartWriter.Close()
+		contentType = multipartWriter.FormDataContentType()
+	} else {
+		contentType = encType
+	}
+
+	req := &navigation.Request{
+		Method:       method,
+		URL:          actionURL,
+		Depth:        resp.Depth,
+		RootHostname: resp.RootHostname,
+		Tag:          tag,
+		Attribute:    attribute,
+		Source:       resp.Resp.Request.URL.String(),
+	}
+	switch method {
+	case http.MethodGet:
+		parsed.Params.Merge(queryValuesWriter.Encode())
+		req.URL = parsed.String()
+	case http.MethodPost:
+		if multipartWriter != nil {
+			req.Body = sb.String()
+		} else {
+			req.Body = queryValuesWriter.Encode()
+		}
+		req.Headers = make(map[string]string)
+		req.Headers["Content-Type"] = contentType
+	}
+	return req
+}
+
 func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
 		href, _ := item.Attr("action")
@@ -542,87 +669,20 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		}
 
 		method, _ := item.Attr("method")
-		if method == "" {
-			method = "GET"
+		normalized, submit := normalizeFormMethod(method)
+		if !submit {
+			// method="dialog" closes the dialog and submits nothing
+			return
 		}
-		method = strings.ToUpper(method)
+		method = normalized
 
 		actionURL := resp.AbsoluteURL(href)
 		if actionURL == "" {
 			return
 		}
-
-		parsed, err := urlutil.Parse(actionURL)
-		if err != nil {
-			gologger.Warning().Msgf("bodyFormTagParser :failed to parse url %v got %v", actionURL, err)
-			return
+		if req := buildFormNavigationRequest(ctx, resp, d, actionURL, method, encType, item, "form", "action"); req != nil {
+			navigationRequests = append(navigationRequests, req)
 		}
-
-		isMultipartForm := strings.HasPrefix(encType, "multipart/")
-
-		queryValuesWriter := urlutil.NewOrderedParams()
-		queryValuesWriter.IncludeEquals = true
-		var sb strings.Builder
-		var multipartWriter *multipart.Writer
-
-		if isMultipartForm {
-			multipartWriter = multipart.NewWriter(&sb)
-		}
-
-		// Get the form field suggestions for all elements in the form
-		formFields := []interface{}{}
-		item.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
-			if len(item.Nodes) == 0 {
-				return
-			}
-			formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
-		})
-
-		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
-		dataMap.Iterate(func(key, value string) bool {
-			if key == "" {
-				return true
-			}
-			if isMultipartForm {
-				_ = multipartWriter.WriteField(key, value)
-			} else {
-				queryValuesWriter.Set(key, value)
-			}
-			return true
-		})
-
-		// Guess content-type
-		var contentType string
-		if multipartWriter != nil {
-			_ = multipartWriter.Close()
-			contentType = multipartWriter.FormDataContentType()
-		} else {
-			contentType = encType
-		}
-
-		req := &navigation.Request{
-			Method:       method,
-			URL:          actionURL,
-			Depth:        resp.Depth,
-			RootHostname: resp.RootHostname,
-			Tag:          "form",
-			Attribute:    "action",
-			Source:       resp.Resp.Request.URL.String(),
-		}
-		switch method {
-		case "GET":
-			parsed.Params.Merge(queryValuesWriter.Encode())
-			req.URL = parsed.String()
-		case "POST":
-			if multipartWriter != nil {
-				req.Body = sb.String()
-			} else {
-				req.Body = queryValuesWriter.Encode()
-			}
-			req.Headers = make(map[string]string)
-			req.Headers["Content-Type"] = contentType
-		}
-		navigationRequests = append(navigationRequests, req)
 	})
 	return
 }
