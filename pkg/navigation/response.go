@@ -2,6 +2,7 @@ package navigation
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -28,20 +29,24 @@ func (h *Headers) MarshalJSON() ([]byte, error) {
 
 // Response is a response generated from crawler navigation
 type Response struct {
-	Resp               *http.Response    `json:"-"`
-	Depth              int               `json:"-"`
-	Reader             *goquery.Document `json:"-"`
-	StatusCode         int               `json:"status_code,omitempty"`
-	Headers            Headers           `json:"headers,omitempty"`
-	Body               string            `json:"body,omitempty"`
-	ContentLength      int64             `json:"content_length,omitempty"`
-	RootHostname       string            `json:"-"`
-	Technologies       []string          `json:"technologies,omitempty"`
-	Raw                string            `json:"raw,omitempty"`
-	Forms              []Form            `json:"forms,omitempty"`
-	XhrRequests        []Request         `json:"xhr_requests,omitempty"`
-	StoredResponsePath string            `json:"stored_response_path,omitempty"`
-	KnowledgeBase      map[string]any    `json:"knowledgebase,omitempty"`
+	Resp   *http.Response    `json:"-"`
+	Depth  int               `json:"-"`
+	Reader *goquery.Document `json:"-"`
+	// BaseURL is the document base URL from the first <base href> when it is
+	// an absolute URL; relative references resolve against it instead of the
+	// page URL, per the HTML standard.
+	BaseURL            *url.URL       `json:"-"`
+	StatusCode         int            `json:"status_code,omitempty"`
+	Headers            Headers        `json:"headers,omitempty"`
+	Body               string         `json:"body,omitempty"`
+	ContentLength      int64          `json:"content_length,omitempty"`
+	RootHostname       string         `json:"-"`
+	Technologies       []string       `json:"technologies,omitempty"`
+	Raw                string         `json:"raw,omitempty"`
+	Forms              []Form         `json:"forms,omitempty"`
+	XhrRequests        []Request      `json:"xhr_requests,omitempty"`
+	StoredResponsePath string         `json:"stored_response_path,omitempty"`
+	KnowledgeBase      map[string]any `json:"knowledgebase,omitempty"`
 	// Extra carries caller-defined data attached to the result by a library
 	// user, e.g. from the hybrid engine's AfterLoad hook. katana never sets
 	// or reads it.
@@ -65,7 +70,11 @@ func (n Response) AbsoluteURL(path string) string {
 		return ""
 	}
 
-	absURL, err := n.Resp.Request.URL.Parse(path)
+	base := n.Resp.Request.URL
+	if n.BaseURL != nil {
+		base = n.BaseURL
+	}
+	absURL, err := base.Parse(path)
 	if err != nil {
 		return ""
 	}
