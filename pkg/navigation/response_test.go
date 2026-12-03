@@ -56,3 +56,15 @@ func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 		require.Equal(t, want, resp.AbsoluteURL(in), "input %q", in)
 	}
 }
+
+func TestAbsoluteURLIgnoresNonHTTPBaseHref(t *testing.T) {
+	for _, base := range []string{"javascript:void(0)", "data:text/html,x", "mailto:a@b.c", "https:///path/"} {
+		resp := newTestResponse(t, "https://example.com/dir/page.html", `<html><head><base href="`+base+`"></head></html>`)
+		require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"), base)
+	}
+}
+
+func TestAbsoluteURLTrimsBaseHref(t *testing.T) {
+	resp := newTestResponse(t, "https://example.com/dir/page.html", "<html><head><base href=\"\n https://cdn.example.com/a\tssets/ \"></head></html>")
+	require.Equal(t, "https://cdn.example.com/assets/app.js", resp.AbsoluteURL("app.js"))
+}
