@@ -61,6 +61,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 			return r.scope(u, root)
 		})
 	}
+	// do not spend a request slot on a sitemap that crawl would skip
+	if depth > maxSitemapDepth {
+		return nil, nil
+	}
 	if err := r.limit.wait(ctx, requestURL); err != nil {
 		return nil, err
 	}
