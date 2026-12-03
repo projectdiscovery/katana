@@ -508,10 +508,65 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	return formFields
 }
 
+// formOwner resolves the form owner of a control: the form attribute,
+// matched by literal id (a CSS selector would misbehave on special
+// characters), else the nearest ancestor form. A present form attribute
+// reassociates the control: an empty or unmatched value means there is no
+// form owner at all, reported as nil.
+func formOwner(doc, item *goquery.Selection) *goquery.Selection {
+	var form *goquery.Selection
+	if id, ok := item.Attr("form"); ok {
+		if id != "" {
+			doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
+				if fid, ok := f.Attr("id"); ok && fid == id {
+					form = f
+					return false
+				}
+				return true
+			})
+		}
+	} else {
+		form = item.Closest("form")
+	}
+	if form == nil || form.Length() == 0 {
+		return nil
+	}
+	return form
+}
+
+// isSubmitButton reports whether a control is a submit button: a button
+// whose type is missing or invalid defaults to submit, while button and
+// reset never submit
+func isSubmitButton(item *goquery.Selection) bool {
+	itemType := strings.ToLower(item.AttrOr("type", ""))
+	if item.Is("input") {
+		return itemType == "submit" || itemType == "image"
+	}
+	return item.Is("button") && itemType != "button" && itemType != "reset"
+}
+
+// defaultSubmitter returns the first submit button in tree order whose form
+// owner is form, including buttons outside it linked via the form attribute
+func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
+	var submitter *goquery.Selection
+	doc.Find("button, input").EachWithBreak(func(_ int, item *goquery.Selection) bool {
+		if !isSubmitButton(item) {
+			return true
+		}
+		if owner := formOwner(doc, item); owner != nil && owner.Nodes[0] == form.Nodes[0] {
+			submitter = item
+			return false
+		}
+		return true
+	})
+	return submitter
+}
+
 // bodyButtonFormactionTagParser parses button formaction tags from the
 // response. The formaction URL is always discovered; the form submission
-// itself is only simulated when automatic form filling is enabled
-func bodyButtonFormactionTagParser(automaticFormFill bool) ResponseParserFunc {
+// itself is only simulated when automatic form filling is enabled, asking d
+// about fields the rules cannot fill
+func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
 	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 		resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
 			src, ok := item.Attr("formaction")
@@ -535,24 +590,12 @@ func bodyButtonFormactionTagParser(automaticFormFill bool) ResponseParserFunc {
 				return
 			}
 
-			// resolve the button's form owner: the form attribute, matched by
-			// literal id (a CSS selector would misbehave on special
-			// characters), else the nearest ancestor form. A present form
-			// attribute reassociates the button: an empty or unmatched value
-			// means there is no form owner at all.
-			var form *goquery.Selection
-			if id, ok := item.Attr("form"); ok {
-				if id != "" {
-					resp.Reader.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
-						if fid, ok := f.Attr("id"); ok && fid == id {
-							form = f
-							return false
-						}
-						return true
-					})
-				}
-			} else {
-				form = item.Closest("form")
+			// a button without a form owner submits nothing, so its formaction
+			// is only discovered
+			form := formOwner(resp.Reader.Selection, item)
+			if form == nil {
+				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "button", "formaction", resp))
+				return
 			}
 
 			// formmethod overrides the form's method; an absent formmethod
@@ -611,7 +654,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool) ResponseParserFunc {
 				}
 
 				formFields := collectFormControls(resp.Reader.Selection, form)
-				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), nil, formFields)
+				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
 				dataMap.Iterate(func(key, value string) bool {
 					writeField(key, value)
 					return true
@@ -756,6 +799,19 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			}
 			return true
 		})
+		// a plain form submission is made by its default submitter, which
+		// contributes its own name/value when it can be activated
+		if submitter := defaultSubmitter(resp.Reader.Selection, item); submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image") {
+			_, disabled := submitter.Attr("disabled")
+			if name, ok := submitter.Attr("name"); ok && name != "" && !disabled {
+				value, _ := submitter.Attr("value")
+				if isMultipartForm {
+					_ = multipartWriter.WriteField(name, value)
+				} else {
+					queryValuesWriter.Add(name, value)
+				}
+			}
+		}
 
 		// Guess content-type
 		var contentType string

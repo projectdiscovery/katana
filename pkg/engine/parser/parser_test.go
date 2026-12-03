@@ -1,12 +1,14 @@
 package parser
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/decider"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -368,7 +370,7 @@ func TestBodyParsers(t *testing.T) {
 	t.Run("button", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form id=\"test\"><button form=\"test\" formaction=\"/test/html/body/form/button/formaction.found\" type=\"submit\">CLICKME</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(false)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(false, nil)(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/button/formaction.found", navigationRequests[0].URL, "could not get correct url")
 	})
 	t.Run("form", func(t *testing.T) {
@@ -804,7 +806,7 @@ func TestFormMethodHandling(t *testing.T) {
 	t.Run("formaction honors formmethod and form fields", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"test1\" value=\"test\"><button formaction=\"/test/formaction-post.found\" formmethod=\"post\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formmethod must be honored")
 		require.Equal(t, "test1=test", navigationRequests[0].Body, "form fields must be submitted")
@@ -812,7 +814,7 @@ func TestFormMethodHandling(t *testing.T) {
 	t.Run("formaction inherits the form method", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><button formaction=\"/test/formaction-inherit.found\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formaction must inherit the form method")
 	})
@@ -823,21 +825,21 @@ func TestFormactionSubmissionDetails(t *testing.T) {
 	t.Run("submit button name and value are included", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/test/btn-value.found\" name=\"op\" value=\"save\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/btn-value.found?a=1&op=save", navigationRequests[0].URL, "could not get correct url")
 	})
 	t.Run("empty formmethod defaults to GET", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><button formaction=\"/test/empty-formmethod.found\" formmethod=\"\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "an empty formmethod is invalid and must default to GET")
 	})
 	t.Run("formenctype multipart is honored", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/test/multipart.found\" formmethod=\"post\" formenctype=\"multipart/form-data\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.True(t, strings.HasPrefix(navigationRequests[0].Headers["Content-Type"], "multipart/form-data; boundary="), "could not get correct content type")
 		require.Contains(t, navigationRequests[0].Body, "name=\"a\"", "multipart body must contain the field")
@@ -845,7 +847,7 @@ func TestFormactionSubmissionDetails(t *testing.T) {
 	t.Run("form owner is resolved by literal id", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form id=\"my:weird.id\" method=\"POST\"></form><button form=\"my:weird.id\" formaction=\"/test/literal-id.found\" type=\"submit\">GO</button>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "the form method must be inherited via the literal form id")
 	})
@@ -856,14 +858,14 @@ func TestFormAssociatedControls(t *testing.T) {
 	t.Run("submitter entry is appended without replacing fields", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"op\" value=\"x\"><button formaction=\"/test/submitter-append.found\" name=\"op\" value=\"save\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/submitter-append.found?op=x&op=save", navigationRequests[0].URL, "could not get correct url")
 	})
 	t.Run("formaction includes controls associated via the form attribute", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input form=\"f1\" type=\"text\" name=\"ext\" value=\"9\"><form id=\"f1\" method=\"GET\"><button formaction=\"/test/assoc.found\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/assoc.found?ext=9", navigationRequests[0].URL, "could not get correct url")
 	})
@@ -881,21 +883,21 @@ func TestFormSubmitterRules(t *testing.T) {
 	t.Run("unactivated submit inputs are excluded from button submissions", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\"><button formaction=\"/test/only-active.found\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/only-active.found?a=1", navigationRequests[0].URL, "unactivated submit inputs must not contribute their name/value")
 	})
-	t.Run("unactivated submit inputs are excluded from form submissions", func(t *testing.T) {
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/form-no-submitters.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\"></form>"))
+	t.Run("only the default submitter joins form submissions", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/form-default-submitter.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\"><input type=\"submit\" name=\"other\" value=\"Other\"></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		navigationRequests := bodyFormTagParser(nil)(resp)
 		require.Len(t, navigationRequests, 1)
-		require.Equal(t, "https://security-crawl-maze.app/test/form-no-submitters.found?a=1", navigationRequests[0].URL, "unactivated submit inputs must not contribute their name/value")
+		require.Equal(t, "https://security-crawl-maze.app/test/form-default-submitter.found?a=1&go=Go", navigationRequests[0].URL, "the default submitter must contribute its name/value, other submitters must not")
 	})
 	t.Run("an empty form attribute means no form owner", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button form=\"\" formaction=\"/test/no-owner.found\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "an empty form attribute reassociates the button to no form")
 		require.Empty(t, navigationRequests[0].Body, "no form fields are submitted without an owner")
@@ -907,7 +909,7 @@ func TestFormFillGating(t *testing.T) {
 	t.Run("without automatic form fill the formaction is only discovered", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/test/discovery-only.found\" formmethod=\"post\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(false)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(false, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/discovery-only.found", navigationRequests[0].URL, "could not get correct url")
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "no submission is simulated without automatic form fill")
@@ -916,7 +918,7 @@ func TestFormFillGating(t *testing.T) {
 	t.Run("a disabled submit button is not activated", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/test/disabled.found\" name=\"op\" value=\"save\" type=\"submit\" disabled>GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/disabled.found", navigationRequests[0].URL, "a disabled button only discovers the formaction url")
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "a disabled button cannot submit")
@@ -926,11 +928,72 @@ func TestFormFillGating(t *testing.T) {
 		for _, buttonType := range []string{"button", "reset"} {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button formaction=\"/test/non-submit.found\" type=\"" + buttonType + "\">GO</button></form>"))
 			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			navigationRequests := bodyButtonFormactionTagParser(true)(resp)
+			navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
 			require.Len(t, navigationRequests, 1)
 			require.Equal(t, "https://security-crawl-maze.app/test/non-submit.found", navigationRequests[0].URL, "a type=%s button only discovers the formaction url", buttonType)
 			require.Equal(t, http.MethodGet, navigationRequests[0].Method, "a type=%s button cannot submit", buttonType)
 			require.Empty(t, navigationRequests[0].Body, "a type=%s button contributes no fields", buttonType)
 		}
 	})
+}
+
+func TestFormDefaultSubmitter(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	t.Run("named submit button joins a POST form submission", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/post-submitter.found\" method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button name=\"submit\" value=\"yes\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "a=1&submit=yes", navigationRequests[0].Body, "the default submitter must contribute its name/value")
+	})
+	t.Run("default submitter outside the form joins via the form attribute", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form id=\"f3\" action=\"/test/outside-submitter.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"></form><button form=\"f3\" name=\"op\" value=\"save\" type=\"submit\">GO</button>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/outside-submitter.found?a=1&op=save", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("a button reassociated to another form is not the default submitter", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/reassociated.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><button form=\"elsewhere\" name=\"op\" value=\"save\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/reassociated.found?a=1", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("a disabled default submitter contributes nothing", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/disabled-submitter.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><input type=\"submit\" name=\"go\" value=\"Go\" disabled></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/disabled-submitter.found?a=1", navigationRequests[0].URL, "could not get correct url")
+	})
+	t.Run("a formaction button outside any form is only discovered", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<button formaction=\"/test/ownerless.found\" formmethod=\"post\" type=\"submit\">GO</button>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/ownerless.found", navigationRequests[0].URL, "could not get correct url")
+		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "a button without a form owner cannot submit")
+		require.Empty(t, navigationRequests[0].Body, "a button without a form owner contributes no fields")
+	})
+}
+
+type formDeciderStub struct {
+	asked []decider.Question
+}
+
+func (s *formDeciderStub) Decide(_ context.Context, q decider.Question) (decider.Answer, error) {
+	s.asked = append(s.asked, q)
+	return decider.Answer{Choice: "zip"}, nil
+}
+
+func TestFormactionUsesFormDecider(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"GET\"><input type=\"text\" name=\"plz\"><button formaction=\"/test/decider.found\" type=\"submit\">GO</button></form>"))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	stub := &formDeciderStub{}
+	navigationRequests := bodyButtonFormactionTagParser(true, stub)(resp)
+	require.Len(t, navigationRequests, 1)
+	require.NotEmpty(t, stub.asked, "the form decider must be asked about fields the rules cannot fill")
+	require.Equal(t, "https://security-crawl-maze.app/test/decider.found?plz=10001", navigationRequests[0].URL, "could not get correct url")
 }
