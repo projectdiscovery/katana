@@ -52,15 +52,13 @@ func (c *Crawler) rejectExplosion(pageState *types.PageState) {
 // (/calendar?month=2) or a new hash route (/app#/product/2) is another page
 // and counts against the budget.
 func samePage(a, b string) bool {
-	if !sameDocument(a, b) {
-		return false
-	}
 	ua, errA := url.Parse(a)
 	ub, errB := url.Parse(b)
 	if errA != nil || errB != nil {
 		return a == b
 	}
-	return ua.Query().Encode() == ub.Query().Encode() &&
+	return ua.Scheme == ub.Scheme && ua.Host == ub.Host && ua.Path == ub.Path &&
+		ua.Query().Encode() == ub.Query().Encode() &&
 		normalizedRoute(ua.Fragment) == normalizedRoute(ub.Fragment)
 }
 

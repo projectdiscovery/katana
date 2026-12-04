@@ -46,15 +46,15 @@ func (c *Crawler) rewalkPath(ctx context.Context, page *browser.BrowserPage, pat
 	if path == nil {
 		return cartography.LocationFingerprint{}, nil
 	}
-	original := page.Page
-	defer func() { page.Page = original }()
-	page.Page = original.Context(ctx)
+	original := page.CurrentPage()
+	defer page.SetPage(original)
+	page.SetPage(original.Context(ctx))
 
 	for _, step := range path.Steps {
 		if step == nil {
 			continue
 		}
-		if err := c.executeCrawlStateAction(step, page); err != nil {
+		if err := c.executeCrawlStateAction(ctx, step, page); err != nil {
 			return cartography.LocationFingerprint{}, err
 		}
 	}
@@ -125,7 +125,8 @@ func (c *Crawler) warnProfileClear(origins []string) {
 
 // maybeRewalk clears the session and replays a sample of discovered paths to
 // classify match / app_change / session_fork / non_deterministic. It runs on
-// the crawl context, so -ct and Ctrl+C stop it too.
+// parentCtx so -ct stopping the crawl does not skip rewalk, while Ctrl+C still
+// stops it and rewalkTimeout bounds it.
 func (c *Crawler) maybeRewalk(ctx context.Context) {
 	if c == nil || c.options.RewalkSample <= 0 || c.crawlGraph == nil || c.launcher == nil || ctx.Err() != nil {
 		return
@@ -146,7 +147,7 @@ func (c *Crawler) maybeRewalk(ctx context.Context) {
 	c.warnProfileClear(origins)
 	runner := &cartography.Runner{
 		Clear: func(ctx context.Context) error {
-			return browser.ClearSession(ctx, page.Page, origins)
+			return browser.ClearSession(ctx, page.CurrentPage(), origins)
 		},
 		Rewalk: func(ctx context.Context, path *types.Path) (cartography.LocationFingerprint, error) {
 			return c.rewalkPath(ctx, page, path)

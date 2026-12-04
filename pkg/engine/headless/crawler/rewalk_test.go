@@ -2,9 +2,15 @@ package crawler
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/cartography"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/graph"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/stretchr/testify/require"
@@ -62,4 +68,59 @@ func TestWarnProfileClear(t *testing.T) {
 		require.Contains(t, buf.String(), "level=WARN", tc.name)
 		require.Contains(t, buf.String(), "https://example.com", tc.name)
 	}
+}
+
+func TestRewalkExportAndResults(t *testing.T) {
+	t.Parallel()
+	var nilCrawler *Crawler
+	require.Nil(t, nilCrawler.RewalkResults())
+
+	dir := t.TempDir()
+	c := &Crawler{options: Options{DiagnosticsDir: dir}}
+	require.NoError(t, c.writeRewalkExport())
+	_, err := os.Stat(filepath.Join(dir, "rewalk.json"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	c.rewalkResults = []RewalkResult{{
+		TargetID:     "target-1",
+		TargetURL:    "https://example.com/a",
+		Outcome:      cartography.OutcomeMatch,
+		ObservedURLs: []string{"https://example.com/a", "https://example.com/a"},
+	}}
+	require.Len(t, c.RewalkResults(), 1)
+	require.NoError(t, c.writeRewalkExport())
+
+	raw, err := os.ReadFile(filepath.Join(dir, "rewalk.json"))
+	require.NoError(t, err)
+	var exported []RewalkResult
+	require.NoError(t, json.Unmarshal(raw, &exported))
+	require.Equal(t, c.rewalkResults, exported)
+}
+
+func TestMaybeRewalkSkipsCancelledContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	g := graph.NewCrawlGraph()
+	require.NoError(t, g.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
+	require.NoError(t, g.AddPageState(types.PageState{
+		UniqueID:         "home",
+		OriginID:         emptyPageHash,
+		URL:              "https://example.com/",
+		NavigationAction: &types.Action{Type: types.ActionTypeLoadURL, Input: "https://example.com/", OriginID: emptyPageHash},
+	}))
+
+	// A non-nil launcher with no pool pages would error/warn if maybeRewalk
+	// did not return early on a cancelled context.
+	var buf bytes.Buffer
+	c := &Crawler{
+		crawlGraph: g,
+		launcher:   &browser.Launcher{},
+		logger:     slog.New(slog.NewTextHandler(&buf, nil)),
+		options:    Options{RewalkSample: 1},
+	}
+	c.maybeRewalk(ctx)
+	require.Empty(t, buf.String())
+	require.Nil(t, c.RewalkResults())
 }
