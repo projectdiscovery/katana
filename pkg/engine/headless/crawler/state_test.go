@@ -189,17 +189,41 @@ func TestStateIDSeparatesURLs(t *testing.T) {
 	assert.NotEqual(t, emptyPageHash, stateID("", ""))
 }
 
-func TestSameDocument(t *testing.T) {
-	assert.True(t, sameDocument("https://example.com/a?x=1", "https://example.com/a?x=2#f"))
-	assert.False(t, sameDocument("https://example.com/a.html", "https://example.com/b.html"))
-	assert.False(t, sameDocument("https://example.com/a", "https://other.com/a"))
+func TestSameStateURL(t *testing.T) {
+	assert.False(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=2"))
+	assert.True(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=1#f"))
+	assert.False(t, sameStateURL("https://example.com/a.html", "https://example.com/b.html"))
+	assert.False(t, sameStateURL("https://example.com/a", "https://other.com/a"))
+}
+
+func TestElementShortcutStateID(t *testing.T) {
+	origin := &types.PageState{URL: "https://example.com/edit?id=1", UniqueID: "origin"}
+	const currentHash = "current"
+	tests := []struct {
+		name              string
+		currentURL        string
+		currentStateKnown bool
+		want              string
+	}{
+		{name: "same state URL", currentURL: origin.URL + "#f", want: origin.UniqueID},
+		{name: "different query", currentURL: "https://example.com/edit?id=2", currentStateKnown: true, want: currentHash},
+		{name: "different path", currentURL: "https://example.com/view?id=1", currentStateKnown: true, want: currentHash},
+		{name: "unknown state", currentURL: "https://example.com/edit?id=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, elementShortcutStateID(tt.currentURL, currentHash, origin, tt.currentStateKnown))
+		})
+	}
 }
 
 func TestIsElementMatchHref(t *testing.T) {
-	link := func(href string) *types.HTMLElement {
-		return &types.HTMLElement{TagName: "a", TextContent: "go", Attributes: map[string]string{"href": href}}
+	link := func(rawHref, resolvedHref string) *types.HTMLElement {
+		return &types.HTMLElement{TagName: "a", TextContent: "go", Attributes: map[string]string{"href": rawHref}, Href: resolvedHref}
 	}
-	assert.True(t, isElementMatch(link("/c.html"), link("/c.html")))
-	assert.False(t, isElementMatch(link("/"), link("/c.html")), "same tag and text but another target is another element")
+	assert.True(t, isElementMatch(link("/c.html", "https://example.com/c.html"), link("/c.html", "https://example.com/c.html")))
+	assert.False(t, isElementMatch(link("/", "https://example.com/"), link("/c.html", "https://example.com/c.html")), "same tag and text but another target is another element")
+	const resolvedHref = "https://example.com/travel_2/index.html"
+	assert.True(t, isElementMatch(link("travel_2/index.html", resolvedHref), link("../travel_2/index.html", resolvedHref)))
 	assert.True(t, isElementMatch(&types.HTMLElement{TagName: "button", TextContent: "ok"}, &types.HTMLElement{TagName: "button", TextContent: "ok"}))
 }

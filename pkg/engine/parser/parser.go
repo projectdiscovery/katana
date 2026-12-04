@@ -132,13 +132,11 @@ func headerContentLocationParser(resp *navigation.Response) (navigationRequests 
 
 // headerLinkParser parsers Link header from response
 func headerLinkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	header := resp.Resp.Header.Get("Link")
-	if header == "" {
-		return
-	}
-	values := utils.ParseLinkTag(header)
-	for _, value := range values {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+	// a response may carry several Link header fields, each with several links
+	for _, header := range resp.Resp.Header.Values("Link") {
+		for _, value := range utils.ParseLinkTag(header) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+		}
 	}
 	return
 }
@@ -643,36 +641,29 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 func bodyHtmxAttrParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// exclude hx-delete
 	resp.Reader.Find("[hx-get],[hx-post],[hx-put],[hx-patch]").Each(func(i int, item *goquery.Selection) {
-		req := &navigation.Request{
-			RootHostname: resp.RootHostname,
-			Depth:        resp.Depth,
-			Source:       resp.Resp.Request.URL.String(),
-			Tag:          "htmx",
+		add := func(method, url, attribute string) {
+			navigationRequests = append(navigationRequests, &navigation.Request{
+				Method:       method,
+				URL:          url,
+				Attribute:    attribute,
+				RootHostname: resp.RootHostname,
+				Depth:        resp.Depth,
+				Source:       resp.Resp.Request.URL.String(),
+				Tag:          "htmx",
+			})
 		}
 
 		if hxGet, ok := item.Attr("hx-get"); ok && hxGet != "" {
-			req.Method = http.MethodGet
-			req.URL = resp.AbsoluteURL(hxGet)
-			req.Attribute = "hx-get"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodGet, resp.AbsoluteURL(hxGet), "hx-get")
 		}
 		if hxPost, ok := item.Attr(("hx-post")); ok && hxPost != "" {
-			req.Method = http.MethodPost
-			req.URL = resp.AbsoluteURL(hxPost)
-			req.Attribute = "hx-post"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPost, resp.AbsoluteURL(hxPost), "hx-post")
 		}
 		if hxPut, ok := item.Attr(("hx-put")); ok && hxPut != "" {
-			req.Method = http.MethodPut
-			req.URL = resp.AbsoluteURL(hxPut)
-			req.Attribute = "hx-put"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPut, resp.AbsoluteURL(hxPut), "hx-put")
 		}
 		if hxPatch, ok := item.Attr(("hx-patch")); ok && hxPatch != "" {
-			req.Method = http.MethodPatch
-			req.URL = resp.AbsoluteURL(hxPatch)
-			req.Attribute = "hx-patch"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPatch, resp.AbsoluteURL(hxPatch), "hx-patch")
 		}
 	})
 	return

@@ -146,6 +146,8 @@ type Options struct {
 	SystemChromePath string
 	// ChromeWSUrl : Specify the Chrome debugger websocket url for a running Chrome instance to attach to
 	ChromeWSUrl string
+	// ChromeWSHeaders : Headers ("Name: Value") sent when connecting to ChromeWSUrl, for example an Authorization header
+	ChromeWSHeaders goflags.StringSlice
 	// OnResult allows callback function on a result
 	OnResult OnResultCallback
 	// OnSkipURL allows callback function on a skipped url

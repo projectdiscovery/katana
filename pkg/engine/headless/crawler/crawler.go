@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/user"
@@ -42,6 +43,7 @@ type Crawler struct {
 	rewalkResults  []RewalkResult
 	simhashOracle  *simhash.Oracle
 	uniqueActions  map[string]struct{}
+	similarLinks   map[string]struct{}
 	linkIdentities map[string]int
 	linkPositions  map[string]*linkPosition
 	diagnostics    diagnostics.Writer
@@ -66,6 +68,7 @@ type Options struct {
 	AutomaticFormFill   bool
 	PageLoadStrategy    string
 	ChromeWSUrl         string
+	ChromeWSHeaders     http.Header
 	DOMWaitTime         int
 	MaxScrollSteps      int
 	UserDataDir         string
@@ -103,6 +106,9 @@ type Options struct {
 	// AuthSteps, when non-empty, are replayed once against the browser context
 	// before the crawl queue starts (recorded / multi-step login).
 	AuthSteps []auth.LoginStep
+	// URLFingerprint maps a link target to its similar-URL key (-fsu), so
+	// links sharing a key are followed once. Nil follows every link.
+	URLFingerprint func(rawURL string) string
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
 	RewalkSample int
@@ -157,6 +163,7 @@ func New(opts Options) (*Crawler, error) {
 		NoIncognito:         opts.NoIncognito,
 		PageLoadStrategy:    opts.PageLoadStrategy,
 		ChromeWSUrl:         opts.ChromeWSUrl,
+		ChromeWSHeaders:     opts.ChromeWSHeaders,
 		DOMWaitTime:         opts.DOMWaitTime,
 		UserDataDir:         opts.UserDataDir,
 		Proxy:               opts.Proxy,
@@ -190,6 +197,7 @@ func New(opts Options) (*Crawler, error) {
 		options:       opts,
 		logger:        opts.Logger,
 		uniqueActions: make(map[string]struct{}),
+		similarLinks:  make(map[string]struct{}),
 		diagnostics:   diagnosticsWriter,
 		simhashOracle: simhash.NewOracle(),
 	}
@@ -272,6 +280,9 @@ func (c *Crawler) Crawl(URL string) error {
 	crawlQueue := queue.NewLinked(actions)
 	c.crawlQueue = crawlQueue
 
+	// The seed counts as a followed URL, so a similar link to it is skipped.
+	c.markSimilarURL(URL)
+
 	crawlGraph := graph.NewCrawlGraph()
 	c.crawlGraph = crawlGraph
 
@@ -313,9 +324,9 @@ func (c *Crawler) Crawl(URL string) error {
 		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	defer cancel()
-	// Rewalk on the crawl context so -ct and Ctrl+C bound it too. Deferred
-	// after cancel, so it runs while ctx is still live.
-	defer c.maybeRewalk(ctx)
+	// Rewalk on parentCtx so -ct stopping the crawl does not skip rewalk,
+	// while Ctrl+C / caller cancellation still stops it and rewalkTimeout bounds it.
+	defer c.maybeRewalk(parentCtx)
 	if c.options.Interactive {
 		uiCtx := ctx
 		if c.options.InteractionDuration > 0 {
@@ -439,6 +450,14 @@ func (c *Crawler) Crawl(URL string) error {
 }
 
 var ErrNoCrawlingAction = errors.New("no more actions to crawl")
+
+func navigationKey(nav *types.Action) string {
+	hash := nav.Hash()
+	if nav.Element != nil && nav.Element.Href != "" {
+		return hash + "|" + nav.Element.Href
+	}
+	return hash
+}
 
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
 	defer func() {
@@ -569,16 +588,23 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 
+	linkBase := c.linkBase(page, pageState.URL)
 	for _, nav := range navigations {
-		actionHash := nav.Hash()
-		if _, ok := c.uniqueActions[actionHash]; ok {
+		key := navigationKey(nav)
+		if _, ok := c.uniqueActions[key]; ok {
 			continue
 		}
-		c.uniqueActions[actionHash] = struct{}{}
+		c.uniqueActions[key] = struct{}{}
 
 		// Check if the element we have is a logout page
 		if nav.Element != nil && isLogoutPage(nav.Element) {
 			c.logger.Debug("Skipping Found logout page",
+				slog.String("url", nav.Element.Attributes["href"]),
+			)
+			continue
+		}
+		if c.similarLinkFollowed(nav, linkBase) {
+			c.logger.Debug("Skipping navigation to a similar URL",
 				slog.String("url", nav.Element.Attributes["href"]),
 			)
 			continue
@@ -729,6 +755,54 @@ func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTM
 		return err
 	}
 	return page.WaitPageLoadHeurisitics()
+}
+
+// linkBase is the URL that relative links on page resolve against, which a
+// <base href> can move away from the page URL.
+func (c *Crawler) linkBase(page *browser.BrowserPage, pageURL string) string {
+	if c.options.URLFingerprint == nil {
+		return pageURL
+	}
+	base, err := page.Eval(`() => document.baseURI`)
+	if err != nil {
+		return pageURL
+	}
+	return baseOrPage(base.Value.Str(), pageURL)
+}
+
+// baseOrPage returns the document base URI, or pageURL when it is empty.
+func baseOrPage(baseURI, pageURL string) string {
+	if baseURI == "" {
+		return pageURL
+	}
+	return baseURI
+}
+
+// similarLinkFollowed reports whether nav is a link to a URL similar to one
+// already followed, and records it otherwise.
+func (c *Crawler) similarLinkFollowed(nav *types.Action, baseURL string) bool {
+	if c.options.URLFingerprint == nil || nav.Element == nil || nav.Element.TagName != "A" {
+		return false
+	}
+	target, ok := resolveHTTPLink(nav.Element.Attributes["href"], baseURL)
+	if !ok {
+		return false
+	}
+	return !c.markSimilarURL(target)
+}
+
+// markSimilarURL records the similar-URL key of rawURL and reports whether it
+// was new. It is a no-op that reports true when -fsu is off.
+func (c *Crawler) markSimilarURL(rawURL string) bool {
+	if c.options.URLFingerprint == nil {
+		return true
+	}
+	key := c.options.URLFingerprint(rawURL)
+	if _, followed := c.similarLinks[key]; followed {
+		return false
+	}
+	c.similarLinks[key] = struct{}{}
+	return true
 }
 
 // resolveHTTPLink resolves href against pageURL, keeping only http(s) targets.

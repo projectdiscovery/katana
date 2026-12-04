@@ -130,9 +130,14 @@ func (h *Headless) Crawl(URL string) error {
 		}
 	}()
 
+	chromeWSHeaders, err := browser.ParseChromeWSHeaders(h.options.Options.ChromeWSHeaders)
+	if err != nil {
+		return err
+	}
+
 	agents := buildAgents(h.options.Options)
 	if len(agents) == 1 {
-		return h.crawlAs(URL, agents[0], len(agents))
+		return h.crawlAs(URL, agents[0], len(agents), chromeWSHeaders)
 	}
 
 	// Identities run at the same time, so -ct bounds the whole crawl rather
@@ -144,7 +149,7 @@ func (h *Headless) Crawl(URL string) error {
 		go func() {
 			defer wg.Done()
 			h.logger.Info("headless agent starting", slog.String("agent", a.label))
-			if err := h.crawlAs(URL, a, len(agents)); err != nil {
+			if err := h.crawlAs(URL, a, len(agents), chromeWSHeaders); err != nil {
 				gologger.Warning().Msgf("headless agent %s failed to crawl %s: %s", a.label, URL, err)
 				errs[i] = err
 			}
@@ -155,7 +160,7 @@ func (h *Headless) Crawl(URL string) error {
 }
 
 // crawlAs crawls URL as identity a, one of agents identities.
-func (h *Headless) crawlAs(URL string, a agent, agents int) error {
+func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header) error {
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	crawlOpts := crawler.Options{
@@ -186,10 +191,12 @@ func (h *Headless) crawlAs(URL string, a agent, agents int) error {
 		InteractionDuration:   h.options.Options.InteractionDuration,
 		PageLoadStrategy:      h.options.Options.PageLoadStrategy,
 		ChromeWSUrl:           h.options.Options.ChromeWSUrl,
+		ChromeWSHeaders:       chromeWSHeaders,
 		DOMWaitTime:           h.options.Options.DOMWaitTime,
 		MaxScrollSteps:        h.options.Options.MaxScrollSteps,
 		RewalkSample:          h.options.Options.RewalkSample,
 		LinkIdentityBudget:    h.options.Options.LinkIdentityBudget,
+		URLFingerprint:        h.urlFingerprint(),
 		RequestCallback: func(rr *output.Result) {
 			if rr == nil || rr.Request == nil {
 				return
@@ -344,6 +351,14 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 		return
 	}
 	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
+}
+
+// urlFingerprint is the -fsu link filter for the crawler, nil when -fsu is off.
+func (h *Headless) urlFingerprint() func(string) string {
+	if !h.options.Options.FilterSimilar {
+		return nil
+	}
+	return func(rawURL string) string { return utils.FingerprintURL(rawURL, h.pathTrie) }
 }
 
 // isUniqueURL reports whether rawURL is new within dedupScope, the prefix that

@@ -218,3 +218,11 @@ func TestIsUniqueURLSimilarityPerAgent(t *testing.T) {
 	require.NotSame(t, h.trieFor(anon), h.trieFor(bob))
 	require.Same(t, h.pathTrie, h.trieFor(""), "a crawl as one identity keeps its trie")
 }
+
+func TestURLFingerprint(t *testing.T) {
+	require.Nil(t, newTestHeadless(t, false, false).urlFingerprint(), "-fsu off")
+
+	fp := newTestHeadless(t, false, true).urlFingerprint()
+	require.NotNil(t, fp)
+	require.Equal(t, fp("http://example.com/p/1"), fp("http://example.com/p/2"))
+}
