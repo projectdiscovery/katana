@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -47,6 +48,18 @@ func validateOptions(options *types.Options) error {
 	if options.Headless && options.HeadlessHybrid {
 		return errkit.New("flags -hl (headless) and -hh (hybrid) are mutually exclusive")
 	}
+	if err := options.ValidateAIProvider(); err != nil {
+		return err
+	}
+	if options.AIProvider != "jev" && options.AIURL != "" && options.AIModel == "" {
+		return errkit.New("-ai-url requires -ai-model")
+	}
+	if options.AIReplay != "" && (options.AILive() || options.AIRecord != "") {
+		return errkit.New("-ai-replay cannot be combined with a live provider or -ai-record")
+	}
+	if options.AIRecord != "" && !options.AILive() {
+		return errkit.New("-ai-record requires -ai-url or -ai-provider jev")
+	}
 	if options.MaxScrollSteps < 0 {
 		return errkit.New("max-scroll-steps cannot be negative")
 	}
@@ -61,6 +74,15 @@ func validateOptions(options *types.Options) error {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
 	} else if options.ChromeWSUrl != "" {
 		gologger.Info().Msgf("Connecting to Chrome at: %s (using pure headless engine)", options.ChromeWSUrl)
+	}
+
+	if len(options.ChromeWSHeaders) > 0 {
+		if options.ChromeWSUrl == "" {
+			return errkit.New("-chrome-ws-header requires -chrome-ws-url")
+		}
+		if _, err := browser.ParseChromeWSHeaders(options.ChromeWSHeaders); err != nil {
+			return errkit.Wrap(err, "invalid -chrome-ws-header")
+		}
 	}
 
 	if options.AuthCredentials != "" {
@@ -140,6 +162,12 @@ func validateOptions(options *types.Options) error {
 		if !fileutil.FileExists(options.SystemChromePath) {
 			return errkit.New("specified system chrome binary does not exist")
 		}
+	}
+	if options.StatsInterval != 0 {
+		options.ShowStatistics = true
+	}
+	if options.ShowStatistics && options.StatsInterval <= 0 {
+		options.StatsInterval = 5
 	}
 	if options.StoreResponseDir != "" && !options.StoreResponse {
 		gologger.Debug().Msgf("store response directory specified, enabling \"sr\" flag automatically\n")

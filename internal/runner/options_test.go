@@ -232,3 +232,74 @@ func TestValidateRecordedFlow(t *testing.T) {
 		require.ErrorContains(t, err, "at least one action")
 	})
 }
+
+func TestValidateStatsFlags(t *testing.T) {
+	t.Run("stats defaults to a 5 second interval", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ShowStatistics = true
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 5, opts.StatsInterval)
+	})
+
+	t.Run("stats interval enables stats", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.StatsInterval = 2
+		require.NoError(t, validateOptions(opts))
+		require.True(t, opts.ShowStatistics)
+		require.Equal(t, 2, opts.StatsInterval)
+	})
+}
+
+func TestValidateAIProvider(t *testing.T) {
+	t.Run("jev needs no url or model", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "jev"
+		opts.AIRecord = "answers.json"
+		require.NoError(t, validateOptions(opts))
+	})
+
+	t.Run("unknown provider is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "gpt"
+		require.ErrorContains(t, validateOptions(opts), "invalid -ai-provider")
+	})
+
+	t.Run("replay excludes a live provider", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIProvider = "jev"
+		opts.AIReplay = "answers.json"
+		require.Error(t, validateOptions(opts))
+	})
+
+	t.Run("record needs a live provider", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AIRecord = "answers.json"
+		require.ErrorContains(t, validateOptions(opts), "-ai-record requires")
+	})
+}
+
+func TestValidateChromeWSHeaders(t *testing.T) {
+	t.Run("headers without -cwu fail", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-chrome-ws-url")
+	})
+
+	t.Run("malformed header fails without echoing the value", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "ws://127.0.0.1:9222"
+		opts.ChromeWSHeaders = []string{"Bearer-secret-value"}
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "secret-value")
+	})
+
+	t.Run("headers with -cwu succeed", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "wss://browser.example.com"
+		opts.ChromeWSHeaders = []string{"Authorization: Bearer abc"}
+		require.NoError(t, validateOptions(opts))
+	})
+}

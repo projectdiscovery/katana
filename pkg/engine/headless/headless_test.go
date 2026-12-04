@@ -218,3 +218,33 @@ func TestIsUniqueURLSimilarityPerAgent(t *testing.T) {
 	require.NotSame(t, h.trieFor(anon), h.trieFor(bob))
 	require.Same(t, h.pathTrie, h.trieFor(""), "a crawl as one identity keeps its trie")
 }
+
+func TestURLFingerprint(t *testing.T) {
+	require.Nil(t, newTestHeadless(t, false, false).urlFingerprint(""), "-fsu off")
+
+	h := newTestHeadless(t, false, true)
+	h.options.Options.FilterSimilarThreshold = 2
+	h.pathTrie = utils.NewPathTrie(2)
+
+	fpSingle := h.urlFingerprint("")
+	require.NotNil(t, fpSingle)
+	require.Equal(t, fpSingle("http://example.com/p/1"), fpSingle("http://example.com/p/2"))
+
+	// An identity's -fsu link trie must stay isolated from other identities.
+	fpAnon := h.urlFingerprint("agent:anon|")
+	fpBob := h.urlFingerprint("agent:bob|")
+	for _, id := range []string{"alpha", "bravo", "charlie", "delta"} {
+		fpAnon("https://example.com/item/" + id)
+	}
+	require.NotEqual(t, fpBob("https://example.com/item/echo"), fpBob("https://example.com/item/foxtrot"))
+}
+
+func TestAgentDiagnosticsDir(t *testing.T) {
+	require.Empty(t, agentDiagnosticsDir("", 0, "anon"))
+	d1 := agentDiagnosticsDir("/tmp/diag", 0, "anon")
+	d2 := agentDiagnosticsDir("/tmp/diag", 1, "bob#2")
+	d3 := agentDiagnosticsDir("/tmp/diag", 2, "../evil")
+	require.Equal(t, "/tmp/diag/1-anon", d1)
+	require.Equal(t, "/tmp/diag/2-bob_2", d2)
+	require.Equal(t, "/tmp/diag/3-___evil", d3)
+}
