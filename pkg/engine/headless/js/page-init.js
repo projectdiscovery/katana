@@ -147,6 +147,7 @@
             xpath: window.getXPath(this),
             cssSelector: window.getCssPath(this),
             attributes: window.getElementAttributes(this),
+            href: typeof this.href === 'string' ? this.href : this.getAttribute('href') || '',
             textContent: this.textContent.trim(),
             hidden: this.hidden,
             name: this.name,

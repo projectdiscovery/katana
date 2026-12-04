@@ -14,6 +14,28 @@ func TestParseLinkTag(t *testing.T) {
 	require.ElementsMatch(t, []string{"https://api.github.com/user/58276/repos?page=2", "https://api.github.com/user/58276/repos?page=10"}, values, "could not parse correct links")
 }
 
+func TestParseLinkTagRFC8288(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		want   []string
+	}{
+		{"comma in target", `<https://a.com/p?x=1,2>; rel="next", </b>; rel="prev"`, []string{"https://a.com/p?x=1,2", "/b"}},
+		{"semicolon in target", `</p;jsessionid=1>; rel="next"`, []string{"/p;jsessionid=1"}},
+		{"comma in quoted param", `</a>; title="one, two"; rel="x", </b>`, []string{"/a", "/b"}},
+		{"escaped quote in param", `</a>; title="say \"hi, there\""; rel="x", </b>`, []string{"/a", "/b"}},
+		{"spaces around target", `< /a >; rel="x"`, []string{"/a"}},
+		{"no target", `rel="next"`, []string{}},
+		{"unterminated target", `</a`, []string{}},
+		{"empty", ``, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, ParseLinkTag(tt.header))
+		})
+	}
+}
+
 func TestParseRefreshTag(t *testing.T) {
 	header := "999; url=/test/headers/refresh.found"
 

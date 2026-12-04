@@ -46,9 +46,14 @@ func (e *Validator) ValidatePath(item string) bool {
 		gologger.Warning().Msgf("validatepath: failed to parse url %v got %v", item, err)
 		return false
 	}
-	if u.Path != "" {
+	switch {
+	case u.Path != "":
 		extension = strings.ToLower(path.Ext(u.Path))
-	} else {
+	case u.Scheme != "":
+		// a URL without a path, such as https://example.com or
+		// https://example.com?f=a.php, has no extension: the host and
+		// the query are not part of the path
+	default:
 		extension = strings.ToLower(path.Ext(item))
 	}
 	if extension == "" && len(e.extensionsMatch) > 0 {
