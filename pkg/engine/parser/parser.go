@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/decider"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/utils"
@@ -130,13 +132,11 @@ func headerContentLocationParser(resp *navigation.Response) (navigationRequests 
 
 // headerLinkParser parsers Link header from response
 func headerLinkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	header := resp.Resp.Header.Get("Link")
-	if header == "" {
-		return
-	}
-	values := utils.ParseLinkTag(header)
-	for _, value := range values {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+	// a response may carry several Link header fields, each with several links
+	for _, header := range resp.Resp.Header.Values("Link") {
+		for _, value := range utils.ParseLinkTag(header) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+		}
 	}
 	return
 }
@@ -511,8 +511,25 @@ func bodyHtmlDoctypeTagParser(resp *navigation.Response) (navigationRequests []*
 	return
 }
 
-// bodyFormTagParser parses forms from response
-func bodyFormTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+// bodyFormTagParser parses forms from response, asking d about fields the rules cannot fill
+func bodyFormTagParser(d decider.Decider) ResponseParserFunc {
+	return func(resp *navigation.Response) []*navigation.Request {
+		return parseForms(deciderContext(resp), resp, d)
+	}
+}
+
+// deciderContext is the crawl context carried by the response request.
+// Standard and hybrid attach it so cancelling the crawl stops a decision.
+func deciderContext(resp *navigation.Response) context.Context {
+	if resp != nil && resp.Resp != nil && resp.Resp.Request != nil {
+		if ctx := resp.Resp.Request.Context(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
+}
+
+func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
 		href, _ := item.Attr("action")
 		encType, ok := item.Attr("enctype")
@@ -557,7 +574,7 @@ func bodyFormTagParser(resp *navigation.Response) (navigationRequests []*navigat
 			formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
 		})
 
-		dataMap := utils.FormFillSuggestions(formFields)
+		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
 			if key == "" {
 				return true
@@ -624,36 +641,29 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 func bodyHtmxAttrParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// exclude hx-delete
 	resp.Reader.Find("[hx-get],[hx-post],[hx-put],[hx-patch]").Each(func(i int, item *goquery.Selection) {
-		req := &navigation.Request{
-			RootHostname: resp.RootHostname,
-			Depth:        resp.Depth,
-			Source:       resp.Resp.Request.URL.String(),
-			Tag:          "htmx",
+		add := func(method, url, attribute string) {
+			navigationRequests = append(navigationRequests, &navigation.Request{
+				Method:       method,
+				URL:          url,
+				Attribute:    attribute,
+				RootHostname: resp.RootHostname,
+				Depth:        resp.Depth,
+				Source:       resp.Resp.Request.URL.String(),
+				Tag:          "htmx",
+			})
 		}
 
 		if hxGet, ok := item.Attr("hx-get"); ok && hxGet != "" {
-			req.Method = http.MethodGet
-			req.URL = resp.AbsoluteURL(hxGet)
-			req.Attribute = "hx-get"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodGet, resp.AbsoluteURL(hxGet), "hx-get")
 		}
 		if hxPost, ok := item.Attr(("hx-post")); ok && hxPost != "" {
-			req.Method = http.MethodPost
-			req.URL = resp.AbsoluteURL(hxPost)
-			req.Attribute = "hx-post"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPost, resp.AbsoluteURL(hxPost), "hx-post")
 		}
 		if hxPut, ok := item.Attr(("hx-put")); ok && hxPut != "" {
-			req.Method = http.MethodPut
-			req.URL = resp.AbsoluteURL(hxPut)
-			req.Attribute = "hx-put"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPut, resp.AbsoluteURL(hxPut), "hx-put")
 		}
 		if hxPatch, ok := item.Attr(("hx-patch")); ok && hxPatch != "" {
-			req.Method = http.MethodPatch
-			req.URL = resp.AbsoluteURL(hxPatch)
-			req.Attribute = "hx-patch"
-			navigationRequests = append(navigationRequests, req)
+			add(http.MethodPatch, resp.AbsoluteURL(hxPatch), "hx-patch")
 		}
 	})
 	return
