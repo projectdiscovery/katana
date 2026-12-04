@@ -70,6 +70,15 @@ func (h *Headless) writeResult(result *output.Result) error {
 	return nil
 }
 
+// dropCustomHeaders removes the -H values Chrome sent from the recorded
+// request headers, matching the standard and hybrid engines, which keep
+// them only in the raw request.
+func dropCustomHeaders(headers, custom map[string]string) {
+	for name := range custom {
+		delete(headers, http.CanonicalHeaderKey(name))
+	}
+}
+
 func newLogger(options *types.CrawlerOptions) *slog.Logger {
 	if options.Logger != nil {
 		return options.Logger
@@ -131,6 +140,7 @@ func (h *Headless) Crawl(URL string) error {
 	}
 
 	scopeValidator := validateScopeFunc(h, URL)
+	customHeaders := h.options.Options.ParseCustomHeaders()
 	crawlOpts := crawler.Options{
 		Context:               h.options.Options.Context,
 		UseInstalledChrome:    h.options.Options.UseInstalledChrome,
@@ -147,7 +157,7 @@ func (h *Headless) Crawl(URL string) error {
 		PageMaxTimeout:        30 * time.Second,
 		ScopeValidator:        scopeValidator,
 		AutomaticFormFill:     h.options.Options.AutomaticFormFill,
-		CustomHeaders:         h.options.Options.ParseCustomHeaders(),
+		CustomHeaders:         customHeaders,
 		RootURL:               URL,
 		Interactive:           h.options.Options.Interactive,
 		InteractionDepth:      h.options.Options.InteractionDepth,
@@ -217,6 +227,7 @@ func (h *Headless) Crawl(URL string) error {
 					rr.Response.Body = ""
 				}
 			}
+			dropCustomHeaders(rr.Request.Headers, customHeaders)
 			if err := h.writeResult(rr); err != nil {
 				h.logger.Debug("failed to write result",
 					slog.String("error", err.Error()),

@@ -201,3 +201,18 @@ func TestURLFingerprint(t *testing.T) {
 	require.NotNil(t, fp)
 	require.Equal(t, fp("http://example.com/p/1"), fp("http://example.com/p/2"))
 }
+
+func TestDropCustomHeaders(t *testing.T) {
+	headers := map[string]string{
+		"Accept":        "text/html",
+		"Authorization": "Bearer token",
+		"Cookie":        "session=value",
+		"X-Api-Key":     "key",
+	}
+	dropCustomHeaders(headers, map[string]string{
+		"authorization": "Bearer token",
+		"Cookie":        "session=value",
+		"x-api-key":     "key",
+	})
+	require.Equal(t, map[string]string{"Accept": "text/html"}, headers)
+}
