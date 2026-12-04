@@ -40,6 +40,7 @@ type Crawler struct {
 	options       Options
 	crawlQueue    queue.Queue[*types.Action]
 	crawlGraph    *graph.CrawlGraph
+	rewalkResults []RewalkResult
 	simhashOracle *simhash.Oracle
 	uniqueActions map[string]struct{}
 	similarLinks  map[string]struct{}
@@ -106,6 +107,9 @@ type Options struct {
 	// URLFingerprint maps a link target to its similar-URL key (-fsu), so
 	// links sharing a key are followed once. Nil follows every link.
 	URLFingerprint func(rawURL string) string
+
+	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
+	RewalkSample int
 
 	// Hooks installs optional lifecycle callbacks. See Hooks for semantics.
 	// The zero value disables all callbacks.
@@ -255,6 +259,9 @@ func (c *Crawler) Crawl(URL string) error {
 		if err := c.writePathsExport(); err != nil {
 			c.logger.Error("Failed to write paths export", slog.String("error", err.Error()))
 		}
+		if err := c.writeRewalkExport(); err != nil {
+			c.logger.Error("Failed to write rewalk export", slog.String("error", err.Error()))
+		}
 	}()
 
 	actions := []*types.Action{{
@@ -311,6 +318,9 @@ func (c *Crawler) Crawl(URL string) error {
 		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	defer cancel()
+	// Rewalk on parentCtx so -ct stopping the crawl does not skip rewalk,
+	// while Ctrl+C / caller cancellation still stops it and rewalkTimeout bounds it.
+	defer c.maybeRewalk(parentCtx)
 	if c.options.Interactive {
 		uiCtx := ctx
 		if c.options.InteractionDuration > 0 {

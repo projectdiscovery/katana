@@ -201,6 +201,7 @@ func (h *Headless) Crawl(URL string) error {
 		ChromeWSHeaders:       chromeWSHeaders,
 		DOMWaitTime:           h.options.Options.DOMWaitTime,
 		MaxScrollSteps:        h.options.Options.MaxScrollSteps,
+		RewalkSample:          h.options.Options.RewalkSample,
 		URLFingerprint:        h.urlFingerprint(),
 		RequestCallback: func(rr *output.Result) {
 			if rr == nil || rr.Request == nil {
