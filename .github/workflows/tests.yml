@@ -17,6 +17,17 @@ on:
       - '**.mod'
       - '.github/workflows/tests.yml'
 jobs:
+  run-once:
+    runs-on: ubuntu-slim
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      skip: ${{ steps.run-once.outputs.skip }}
+    steps:
+      - id: run-once
+        uses: projectdiscovery/actions/run-once@v1
+
   lint:
     name: "Lint"
     uses: projectdiscovery/workflows/.github/workflows/golangci-lint.yaml@v1
@@ -26,7 +37,8 @@ jobs:
 
   build:
     name: Test Builds
-    needs: [lint]
+    needs: [lint, run-once]
+    if: needs.run-once.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
