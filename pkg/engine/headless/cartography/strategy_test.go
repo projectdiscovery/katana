@@ -32,4 +32,6 @@ func TestConfigForOrdering(t *testing.T) {
 	require.Equal(t, "domcontentloaded", fast.PageLoadStrategy)
 	require.Equal(t, "heuristic", thorough.PageLoadStrategy)
 	require.True(t, fast.FilterSimilarURLs)
+	require.True(t, balanced.FilterSimilarURLs)
+	require.False(t, thorough.FilterSimilarURLs, "thorough must keep FilterSimilarURLs off")
 }

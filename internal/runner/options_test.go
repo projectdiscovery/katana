@@ -63,6 +63,21 @@ func TestValidateCrawlStrategy(t *testing.T) {
 		require.Equal(t, "domcontentloaded", opts.PageLoadStrategy)
 		require.Equal(t, 1, opts.DOMWaitTime)
 	})
+
+	t.Run("thorough disables FilterSimilar", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.CrawlStrategy = "thorough"
+		opts.FilterSimilar = true
+		err := validateOptions(opts)
+		require.NoError(t, err)
+		require.Equal(t, 5, opts.MaxDepth)
+		require.Equal(t, "heuristic", opts.PageLoadStrategy)
+		require.Equal(t, 3, opts.RewalkSample)
+		require.Equal(t, 3, opts.ExplosionBudget)
+		require.Equal(t, 2, opts.ExplosionHamming)
+		require.False(t, opts.FilterSimilar)
+	})
 }
 
 func TestValidateHeadlessFlags(t *testing.T) {
