@@ -19,4 +19,9 @@ func TestExplosionBudget(t *testing.T) {
 	require.True(t, b2.Allow(0b11110000))
 	require.True(t, b2.Allow(0b11110001))
 	require.False(t, b2.Allow(0b11110010))
+
+	b0 := NewExplosionBudget(1, 0)
+	require.True(t, b0.Allow(0b00000000))
+	require.False(t, b0.Allow(0b00000111), "zero hamming defaults to DefaultMaxHamming (3)")
+	require.True(t, b0.Allow(0b00001111), "distance 4 forms a new cluster")
 }
