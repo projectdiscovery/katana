@@ -125,7 +125,8 @@ func (c *Crawler) warnProfileClear(origins []string) {
 
 // maybeRewalk clears the session and replays a sample of discovered paths to
 // classify match / app_change / session_fork / non_deterministic. It runs on
-// the crawl context, so -ct and Ctrl+C stop it too.
+// parentCtx so -ct stopping the crawl does not skip rewalk, while Ctrl+C still
+// stops it and rewalkTimeout bounds it.
 func (c *Crawler) maybeRewalk(ctx context.Context) {
 	if c == nil || c.options.RewalkSample <= 0 || c.crawlGraph == nil || c.launcher == nil || ctx.Err() != nil {
 		return

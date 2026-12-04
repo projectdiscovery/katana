@@ -318,9 +318,9 @@ func (c *Crawler) Crawl(URL string) error {
 		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	defer cancel()
-	// Rewalk on the crawl context so -ct and Ctrl+C bound it too. Deferred
-	// after cancel, so it runs while ctx is still live.
-	defer c.maybeRewalk(ctx)
+	// Rewalk on parentCtx so -ct stopping the crawl does not skip rewalk,
+	// while Ctrl+C / caller cancellation still stops it and rewalkTimeout bounds it.
+	defer c.maybeRewalk(parentCtx)
 	if c.options.Interactive {
 		uiCtx := ctx
 		if c.options.InteractionDuration > 0 {
