@@ -74,9 +74,38 @@ func (h *Headless) writeResult(result *output.Result) error {
 // request headers, matching the standard and hybrid engines, which keep
 // them only in the raw request.
 func dropCustomHeaders(headers, custom map[string]string) {
-	for name := range custom {
-		delete(headers, http.CanonicalHeaderKey(name))
+	for name, value := range custom {
+		key := http.CanonicalHeaderKey(name)
+		if key == "Cookie" {
+			// Chrome merges the -H cookies with the ones the site set,
+			// so only the -H cookie names are removed.
+			if kept := dropCookies(headers[key], value); kept != "" {
+				headers[key] = kept
+				continue
+			}
+		}
+		delete(headers, key)
 	}
+}
+
+func dropCookies(header, custom string) string {
+	names := make(map[string]struct{})
+	for _, pair := range strings.Split(custom, ";") {
+		names[cookieName(pair)] = struct{}{}
+	}
+	var kept []string
+	for _, pair := range strings.Split(header, ";") {
+		pair = strings.TrimSpace(pair)
+		if _, found := names[cookieName(pair)]; pair != "" && !found {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "; ")
+}
+
+func cookieName(pair string) string {
+	name, _, _ := strings.Cut(pair, "=")
+	return strings.TrimSpace(name)
 }
 
 func newLogger(options *types.CrawlerOptions) *slog.Logger {

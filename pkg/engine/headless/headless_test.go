@@ -206,7 +206,7 @@ func TestDropCustomHeaders(t *testing.T) {
 	headers := map[string]string{
 		"Accept":        "text/html",
 		"Authorization": "Bearer token",
-		"Cookie":        "session=value",
+		"Cookie":        "session=value; csrf=page",
 		"X-Api-Key":     "key",
 	}
 	dropCustomHeaders(headers, map[string]string{
@@ -214,5 +214,9 @@ func TestDropCustomHeaders(t *testing.T) {
 		"Cookie":        "session=value",
 		"x-api-key":     "key",
 	})
-	require.Equal(t, map[string]string{"Accept": "text/html"}, headers)
+	require.Equal(t, map[string]string{"Accept": "text/html", "Cookie": "csrf=page"}, headers)
+
+	onlyCustom := map[string]string{"Cookie": "a=1; b=2"}
+	dropCustomHeaders(onlyCustom, map[string]string{"Cookie": "a=1;b=2"})
+	require.Empty(t, onlyCustom)
 }
