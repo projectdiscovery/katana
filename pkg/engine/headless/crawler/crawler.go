@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -206,6 +207,42 @@ func (c *Crawler) GetCrawlGraph() *graph.CrawlGraph {
 	return c.crawlGraph
 }
 
+// Paths returns replayable paths from the entrypoint to every discovered location.
+func (c *Crawler) Paths() ([]*types.Path, error) {
+	if c == nil || c.crawlGraph == nil {
+		return nil, nil
+	}
+	paths, unreachable, err := c.crawlGraph.PathsFrom(emptyPageHash)
+	if err != nil {
+		return nil, err
+	}
+	if len(unreachable) > 0 && c.logger != nil {
+		c.logger.Warn("Crawl states have no path from the entrypoint",
+			slog.Int("count", len(unreachable)),
+			slog.Any("states", unreachable),
+		)
+	}
+	return paths, nil
+}
+
+func (c *Crawler) writePathsExport() error {
+	if c.crawlGraph == nil || c.options.DiagnosticsDir == "" {
+		return nil
+	}
+	paths, err := c.Paths()
+	if err != nil {
+		return err
+	}
+	if paths == nil {
+		paths = []*types.Path{}
+	}
+	data, err := json.MarshalIndent(paths, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(c.options.DiagnosticsDir, "paths.json"), data, 0644)
+}
+
 func (c *Crawler) Crawl(URL string) error {
 	defer func() {
 		if c.diagnostics == nil {
@@ -214,6 +251,9 @@ func (c *Crawler) Crawl(URL string) error {
 		err := c.crawlGraph.DrawGraph(filepath.Join(c.options.DiagnosticsDir, "crawl-graph.dot"))
 		if err != nil {
 			c.logger.Error("Failed to draw crawl graph", slog.String("error", err.Error()))
+		}
+		if err := c.writePathsExport(); err != nil {
+			c.logger.Error("Failed to write paths export", slog.String("error", err.Error()))
 		}
 	}()
 
@@ -395,6 +435,14 @@ func (c *Crawler) Crawl(URL string) error {
 
 var ErrNoCrawlingAction = errors.New("no more actions to crawl")
 
+func navigationKey(nav *types.Action) string {
+	hash := nav.Hash()
+	if nav.Element != nil && nav.Element.Href != "" {
+		return hash + "|" + nav.Element.Href
+	}
+	return hash
+}
+
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
 	defer func() {
 		page.SetPage(originalPage)
@@ -526,11 +574,11 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 
 	linkBase := c.linkBase(page, pageState.URL)
 	for _, nav := range navigations {
-		actionHash := nav.Hash()
-		if _, ok := c.uniqueActions[actionHash]; ok {
+		key := navigationKey(nav)
+		if _, ok := c.uniqueActions[key]; ok {
 			continue
 		}
-		c.uniqueActions[actionHash] = struct{}{}
+		c.uniqueActions[key] = struct{}{}
 
 		// Check if the element we have is a logout page
 		if nav.Element != nil && isLogoutPage(nav.Element) {

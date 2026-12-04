@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler/normalizer/simhash"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -170,4 +171,59 @@ func TestSimHashSimilarity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStateIDSeparatesURLs(t *testing.T) {
+	dom, err := getStrippedDOM(`<html><body><a href="/c.html">go</a></body></html>`)
+	if !assert.NoError(t, err) {
+		return
+	}
+	other, err := getStrippedDOM(`<html><body><a href="/">back</a></body></html>`)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, dom, other, "pages that share a template must have the same stripped DOM")
+
+	assert.NotEqual(t, stateID("https://example.com/a.html", dom), stateID("https://example.com/b.html", other))
+	assert.Equal(t, stateID("https://example.com/a.html", dom), stateID("https://example.com/a.html#top", dom))
+	assert.NotEqual(t, emptyPageHash, stateID("", ""))
+}
+
+func TestSameStateURL(t *testing.T) {
+	assert.False(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=2"))
+	assert.True(t, sameStateURL("https://example.com/a?x=1", "https://example.com/a?x=1#f"))
+	assert.False(t, sameStateURL("https://example.com/a.html", "https://example.com/b.html"))
+	assert.False(t, sameStateURL("https://example.com/a", "https://other.com/a"))
+}
+
+func TestElementShortcutStateID(t *testing.T) {
+	origin := &types.PageState{URL: "https://example.com/edit?id=1", UniqueID: "origin"}
+	const currentHash = "current"
+	tests := []struct {
+		name              string
+		currentURL        string
+		currentStateKnown bool
+		want              string
+	}{
+		{name: "same state URL", currentURL: origin.URL + "#f", want: origin.UniqueID},
+		{name: "different query", currentURL: "https://example.com/edit?id=2", currentStateKnown: true, want: currentHash},
+		{name: "different path", currentURL: "https://example.com/view?id=1", currentStateKnown: true, want: currentHash},
+		{name: "unknown state", currentURL: "https://example.com/edit?id=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, elementShortcutStateID(tt.currentURL, currentHash, origin, tt.currentStateKnown))
+		})
+	}
+}
+
+func TestIsElementMatchHref(t *testing.T) {
+	link := func(rawHref, resolvedHref string) *types.HTMLElement {
+		return &types.HTMLElement{TagName: "a", TextContent: "go", Attributes: map[string]string{"href": rawHref}, Href: resolvedHref}
+	}
+	assert.True(t, isElementMatch(link("/c.html", "https://example.com/c.html"), link("/c.html", "https://example.com/c.html")))
+	assert.False(t, isElementMatch(link("/", "https://example.com/"), link("/c.html", "https://example.com/c.html")), "same tag and text but another target is another element")
+	const resolvedHref = "https://example.com/travel_2/index.html"
+	assert.True(t, isElementMatch(link("travel_2/index.html", resolvedHref), link("../travel_2/index.html", resolvedHref)))
+	assert.True(t, isElementMatch(&types.HTMLElement{TagName: "button", TextContent: "ok"}, &types.HTMLElement{TagName: "button", TextContent: "ok"}))
 }

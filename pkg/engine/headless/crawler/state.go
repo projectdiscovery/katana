@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 
 	graphlib "github.com/dominikbraun/graph"
@@ -48,7 +49,9 @@ func (c *Crawler) isCorrectNavigation(page *browser.BrowserPage, action *types.A
 		return "", pageState, fmt.Errorf("failed to get origin page state: %w", err)
 	}
 
-	if pageState != nil && originPageState != nil {
+	// Allow small DOM changes only at the same state URL, including its query.
+	// Pages with different queries can share the same DOM skeleton.
+	if pageState != nil && originPageState != nil && sameStateURL(pageState.URL, originPageState.URL) {
 		distance := simhash.Distance(pageState.SimHash, originPageState.SimHash)
 		if distance <= simhashThreshold {
 			c.logger.Debug("Page is similar enough to origin, proceeding",
@@ -106,11 +109,36 @@ func newPageState(page *browser.BrowserPage, action *types.Action) (*types.PageS
 	}
 	state.StrippedDOM = strippedDOM
 
-	// Get sha256 hash of the stripped dom
-	state.UniqueID = sha256Hash(strippedDOM)
+	state.UniqueID = stateID(pageInfo.URL, strippedDOM)
 	state.SimHash = simhash.Fingerprint(strings.NewReader(strippedDOM), 3)
 
 	return state, nil
+}
+
+// stateID returns the identity of the page state at pageURL with strippedDOM.
+// The stripped DOM drops attributes and text, so pages at different URLs that
+// share a template have the same stripped DOM. The URL keeps them apart: a
+// merged state keeps the navigation action of only one of them, and the
+// replay path of every other page would be wrong.
+func stateID(pageURL, strippedDOM string) string {
+	return sha256Hash(stateURL(pageURL) + "\n" + strippedDOM)
+}
+
+// stateURL returns the part of a page URL that identifies a state. The
+// fragment is dropped: it does not reach the server, and a client-side route
+// that changes the page also changes its DOM.
+func stateURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
+func sameStateURL(a, b string) bool {
+	return stateURL(a) == stateURL(b)
 }
 
 func sha256Hash(item string) string {
@@ -157,7 +185,7 @@ func (c *Crawler) navigateBackToStateOrigin(ctx context.Context, action *types.A
 
 	// First, check if the element we want to interact with exists on current page
 	if action.Element != nil && currentPageHash != emptyPageHash {
-		newPageHash, err := c.tryElementNavigation(page, action, currentPageHash)
+		newPageHash, err := c.tryElementNavigation(page, action, currentPageHash, originPageState)
 		if err != nil {
 			c.logger.Debug("Failed to navigate back to origin page using element", slog.String("error", err.Error()))
 		}
@@ -186,7 +214,7 @@ func (c *Crawler) navigateBackToStateOrigin(ctx context.Context, action *types.A
 	return newPageHash, nil
 }
 
-func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string) (string, error) {
+func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string, originPageState *types.PageState) (string, error) {
 	element, err := page.ElementX(action.Element.XPath)
 	if err != nil {
 		return "", err
@@ -211,13 +239,29 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 		return "", err
 	}
 	// Ensure its the same element with stronger identity matching
-	if isElementMatch(htmlElement, action.Element) {
-		c.logger.Debug("Found target element on current page, proceeding without navigation")
-		// FIXME: Return the origin element ID so that the graph shows
-		// correctly the fastest way to reach the state.
-		return action.OriginID, nil
+	if !isElementMatch(htmlElement, action.Element) {
+		return "", nil
 	}
-	return "", nil
+	info, err := page.Info()
+	if err != nil {
+		return "", err
+	}
+	_, stateErr := c.crawlGraph.GetPageState(currentPageHash)
+	shortcutStateID := elementShortcutStateID(info.URL, currentPageHash, originPageState, stateErr == nil)
+	if shortcutStateID != "" {
+		c.logger.Debug("Found target element on current page, proceeding without navigation")
+	}
+	return shortcutStateID, nil
+}
+
+func elementShortcutStateID(currentURL, currentPageHash string, originPageState *types.PageState, currentStateKnown bool) string {
+	if sameStateURL(currentURL, originPageState.URL) {
+		return originPageState.UniqueID
+	}
+	if currentStateKnown {
+		return currentPageHash
+	}
+	return ""
 }
 
 // isElementMatch implements stronger identity matching logic to reduce false positives.
@@ -225,6 +269,11 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 // to match, or enforces at least two matching non-empty attributes.
 func isElementMatch(current, target *types.HTMLElement) bool {
 	if current == nil || target == nil {
+		return false
+	}
+	// Compare resolved link targets so relative links at different page depths
+	// can match when they lead to the same URL. Reject links to different targets.
+	if current.Href != target.Href {
 		return false
 	}
 	// Definitive match: identical non-empty IDs
