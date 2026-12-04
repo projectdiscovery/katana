@@ -38,3 +38,11 @@ func TestNewCrawlerOptionsAnonymousAgentSkipsClassifier(t *testing.T) {
 
 	require.Nil(t, co.DitClassifier)
 }
+
+func TestHasCredentialedAgent(t *testing.T) {
+	t.Parallel()
+	require.False(t, hasCredentialedAgent(nil))
+	require.False(t, hasCredentialedAgent([]string{"anon", " "}))
+	require.True(t, hasCredentialedAgent([]string{"anon", "alice:pw"}))
+	require.True(t, hasCredentialedAgent([]string{" alice:pw "}))
+}

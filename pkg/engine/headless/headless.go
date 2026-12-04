@@ -2,10 +2,13 @@ package headless
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,7 +140,13 @@ func (h *Headless) Crawl(URL string) error {
 
 	agents := buildAgents(h.options.Options)
 	if len(agents) == 1 {
-		return h.crawlAs(URL, agents[0], len(agents), chromeWSHeaders)
+		return h.crawlAs(URL, agents[0], len(agents), chromeWSHeaders, "")
+	}
+
+	diagBaseDir := ""
+	if h.options.Options.EnableDiagnostics {
+		cwd, _ := os.Getwd()
+		diagBaseDir = filepath.Join(cwd, fmt.Sprintf("katana-diagnostics-%s", time.Now().Format(time.RFC3339)))
 	}
 
 	// Identities run at the same time, so -ct bounds the whole crawl rather
@@ -146,10 +155,11 @@ func (h *Headless) Crawl(URL string) error {
 	var wg sync.WaitGroup
 	for i, a := range agents {
 		wg.Add(1)
+		diagDir := agentDiagnosticsDir(diagBaseDir, i, a.label)
 		go func() {
 			defer wg.Done()
 			h.logger.Info("headless agent starting", slog.String("agent", a.label))
-			if err := h.crawlAs(URL, a, len(agents), chromeWSHeaders); err != nil {
+			if err := h.crawlAs(URL, a, len(agents), chromeWSHeaders, diagDir); err != nil {
 				gologger.Warning().Msgf("headless agent %s failed to crawl %s: %s", a.label, URL, err)
 				errs[i] = err
 			}
@@ -160,7 +170,7 @@ func (h *Headless) Crawl(URL string) error {
 }
 
 // crawlAs crawls URL as identity a, one of agents identities.
-func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header) error {
+func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header, diagnosticsDir string) error {
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	crawlOpts := crawler.Options{
@@ -196,7 +206,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		MaxScrollSteps:        h.options.Options.MaxScrollSteps,
 		RewalkSample:          h.options.Options.RewalkSample,
 		LinkIdentityBudget:    h.options.Options.LinkIdentityBudget,
-		URLFingerprint:        h.urlFingerprint(),
+		URLFingerprint:        h.urlFingerprint(dedupScope),
 		RequestCallback: func(rr *output.Result) {
 			if rr == nil || rr.Request == nil {
 				return
@@ -267,6 +277,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		Logger:              h.logger,
 		ChromeUser:          h.options.ChromeUser,
 		EnableDiagnostics:   h.options.Options.EnableDiagnostics,
+		DiagnosticsDir:      diagnosticsDir,
 		Trace:               h.options.Options.EnableDiagnostics,
 		CookieConsentBypass: true,
 		UserArguments:       h.options.Options.ParseHeadlessOptionalArguments(),
@@ -353,12 +364,31 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
 }
 
-// urlFingerprint is the -fsu link filter for the crawler, nil when -fsu is off.
-func (h *Headless) urlFingerprint() func(string) string {
+// urlFingerprint is the -fsu link filter for dedupScope, nil when -fsu is off.
+func (h *Headless) urlFingerprint(dedupScope string) func(string) string {
 	if !h.options.Options.FilterSimilar {
 		return nil
 	}
-	return func(rawURL string) string { return utils.FingerprintURL(rawURL, h.pathTrie) }
+	trie := h.trieFor(dedupScope)
+	return func(rawURL string) string { return utils.FingerprintURL(rawURL, trie) }
+}
+
+func agentDiagnosticsDir(baseDir string, index int, label string) string {
+	if baseDir == "" {
+		return ""
+	}
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, label)
+	if safe == "" {
+		safe = "agent"
+	}
+	return filepath.Join(baseDir, fmt.Sprintf("%d-%s", index+1, safe))
 }
 
 // isUniqueURL reports whether rawURL is new within dedupScope, the prefix that
