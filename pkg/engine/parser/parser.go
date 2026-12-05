@@ -5,6 +5,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -16,6 +17,7 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // responseParserFunc is a function that parses the document returning
@@ -77,6 +79,7 @@ func NewResponseParser() *Parser {
 
 // parseResponse runs the response parsers on the navigation response
 func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp = withDocumentBase(resp)
 	for _, parser := range *p {
 		switch {
 		case parser.parserType == headerParser && resp.Resp != nil:
@@ -113,6 +116,110 @@ func isValidNavigationRequest(req *navigation.Request) bool {
 		!strings.HasPrefix(lc, "mailto:") &&
 		!strings.HasPrefix(lc, "javascript:") &&
 		!strings.HasPrefix(lc, "vbscript:")
+}
+
+// documentBaseKey is the request context key holding the base URL of the
+// document being parsed.
+type documentBaseKey struct{}
+
+// withDocumentBase returns a copy of resp whose request context carries the
+// document base URL, so it is found once per parse rather than per reference.
+func withDocumentBase(resp *navigation.Response) *navigation.Response {
+	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Reader == nil {
+		return resp
+	}
+	ctx := context.WithValue(resp.Resp.Request.Context(), documentBaseKey{}, findDocumentBase(resp))
+	httpResp := *resp.Resp
+	httpResp.Request = resp.Resp.Request.WithContext(ctx)
+	parsed := *resp
+	parsed.Resp = &httpResp
+	return &parsed
+}
+
+// documentBase returns the URL that references in the HTML of resp resolve
+// against.
+func documentBase(resp *navigation.Response) *url.URL {
+	if base, ok := resp.Resp.Request.Context().Value(documentBaseKey{}).(*url.URL); ok {
+		return base
+	}
+	return findDocumentBase(resp)
+}
+
+// findDocumentBase returns the href of the first <base> element in the
+// document, resolved against the request URL. It returns the request URL when
+// there is no such element, when its href is not a usable http or https URL,
+// and for standalone JavaScript and CSS, whose bytes are not an HTML document.
+func findDocumentBase(resp *navigation.Response) *url.URL {
+	requestURL := resp.Resp.Request.URL
+	if resp.Reader == nil || isScriptOrStyleResponse(resp) {
+		return requestURL
+	}
+	for _, node := range resp.Reader.Nodes {
+		href, ok := firstBaseHref(node)
+		if !ok {
+			continue
+		}
+		base, err := url.Parse(resp.AbsoluteURL(href))
+		if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
+			return requestURL
+		}
+		return base
+	}
+	return requestURL
+}
+
+// firstBaseHref returns the href of the first HTML <base> element with one,
+// in tree order, skipping template contents.
+func firstBaseHref(node *html.Node) (string, bool) {
+	if node.Type == html.ElementNode && node.Namespace == "" {
+		switch node.DataAtom {
+		case atom.Template:
+			return "", false
+		case atom.Base:
+			for _, attr := range node.Attr {
+				if attr.Namespace == "" && attr.Key == "href" {
+					return attr.Val, true
+				}
+			}
+		}
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if href, ok := firstBaseHref(child); ok {
+			return href, true
+		}
+	}
+	return "", false
+}
+
+// isScriptOrStyleResponse reports whether resp is a JavaScript or CSS file.
+func isScriptOrStyleResponse(resp *navigation.Response) bool {
+	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
+	return stringsutil.HasSuffixAny(strings.ToLower(resp.Resp.Request.URL.Path), ".js", ".css") ||
+		strings.Contains(contentType, "/javascript") || strings.Contains(contentType, "text/css")
+}
+
+// documentResponse returns resp with its request URL replaced by the document
+// base URL, for resolving references found in the HTML.
+func documentResponse(resp *navigation.Response) *navigation.Response {
+	base := documentBase(resp)
+	if base == resp.Resp.Request.URL {
+		return resp
+	}
+	rebased := *resp
+	rebased.Resp = &http.Response{Request: &http.Request{URL: base}}
+	return &rebased
+}
+
+// documentURL resolves a reference found in the HTML of resp against the
+// document base URL.
+func documentURL(path string, resp *navigation.Response) string {
+	return documentResponse(resp).AbsoluteURL(path)
+}
+
+// newDocumentRequest returns a navigation request for a reference found in
+// the HTML of resp, resolved against the document base URL.
+func newDocumentRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
+	return navigation.NewNavigationRequestURLFromResponse(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
 }
 
 // -------------------------------------------------------------------------
@@ -173,11 +280,11 @@ func bodyATagParser(resp *navigation.Response) (navigationRequests []*navigation
 	resp.Reader.Find("a").Each(func(i int, item *goquery.Selection) {
 		href, ok := item.Attr("href")
 		if ok && href != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(href, resp.Resp.Request.URL.String(), "a", "href", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(href, "a", "href", resp))
 		}
 		ping, ok := item.Attr("ping")
 		if ok && ping != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(ping, resp.Resp.Request.URL.String(), "a", "ping", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(ping, "a", "ping", resp))
 		}
 	})
 	return
@@ -188,7 +295,7 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 	resp.Reader.Find("link[href]").Each(func(i int, item *goquery.Selection) {
 		href, ok := item.Attr("href")
 		if ok && href != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(href, resp.Resp.Request.URL.String(), "link", "href", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(href, "link", "href", resp))
 		}
 	})
 	return
@@ -199,7 +306,7 @@ func bodyEmbedTagParser(resp *navigation.Response) (navigationRequests []*naviga
 	resp.Reader.Find("embed[src]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "embed", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "embed", "src", resp))
 		}
 	})
 	return
@@ -210,7 +317,7 @@ func bodyFrameTagParser(resp *navigation.Response) (navigationRequests []*naviga
 	resp.Reader.Find("frame[src]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "frame", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "frame", "src", resp))
 		}
 	})
 	return
@@ -221,13 +328,13 @@ func bodyIframeTagParser(resp *navigation.Response) (navigationRequests []*navig
 	resp.Reader.Find("iframe").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "iframe", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "iframe", "src", resp))
 		}
 		srcDoc, ok := item.Attr("srcdoc")
 		if ok && srcDoc != "" {
 			endpoints := utils.ExtractRelativeEndpoints(srcDoc)
 			for _, item := range endpoints {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "iframe", "srcdoc", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(item, "iframe", "srcdoc", resp))
 			}
 		}
 	})
@@ -239,7 +346,7 @@ func bodyInputSrcTagParser(resp *navigation.Response) (navigationRequests []*nav
 	resp.Reader.Find("input[type='image' i]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "input-image", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "input-image", "src", resp))
 		}
 	})
 	return
@@ -250,7 +357,7 @@ func bodyIsindexActionTagParser(resp *navigation.Response) (navigationRequests [
 	resp.Reader.Find("isindex[action]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("action")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "isindex", "action", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "isindex", "action", resp))
 		}
 	})
 	return
@@ -261,7 +368,7 @@ func bodyScriptSrcTagParser(resp *navigation.Response) (navigationRequests []*na
 	resp.Reader.Find("script[src]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "script", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "script", "src", resp))
 		}
 	})
 	return
@@ -272,7 +379,7 @@ func bodyBackgroundTagParser(resp *navigation.Response) (navigationRequests []*n
 	resp.Reader.Find("body[background]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("background")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "body", "background", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "body", "background", resp))
 		}
 	})
 	return
@@ -283,17 +390,17 @@ func bodyAudioTagParser(resp *navigation.Response) (navigationRequests []*naviga
 	resp.Reader.Find("audio").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "audio", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "audio", "src", resp))
 		}
 		item.Find("source").Each(func(i int, s *goquery.Selection) {
 			src, ok := s.Attr("src")
 			if ok && src != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "audio", "source", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "audio", "source", resp))
 			}
 			srcSet, ok := s.Attr("srcset")
 			if ok && srcSet != "" {
 				for _, value := range utils.ParseSRCSetTag(srcSet) {
-					navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "audio", "sourcesrcset", resp))
+					navigationRequests = append(navigationRequests, newDocumentRequest(value, "audio", "sourcesrcset", resp))
 				}
 			}
 		})
@@ -306,11 +413,11 @@ func bodyAppletTagParser(resp *navigation.Response) (navigationRequests []*navig
 	resp.Reader.Find("applet").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("archive")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "applet", "archive", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "applet", "archive", resp))
 		}
 		srcCodebase, ok := item.Attr("codebase")
 		if ok && srcCodebase != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcCodebase, resp.Resp.Request.URL.String(), "applet", "codebase", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcCodebase, "applet", "codebase", resp))
 		}
 	})
 	return
@@ -321,25 +428,25 @@ func bodyImgTagParser(resp *navigation.Response) (navigationRequests []*navigati
 	resp.Reader.Find("img").Each(func(i int, item *goquery.Selection) {
 		srcDynsrc, ok := item.Attr("dynsrc")
 		if ok && srcDynsrc != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcDynsrc, resp.Resp.Request.URL.String(), "img", "dynsrc", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcDynsrc, "img", "dynsrc", resp))
 		}
 		srcLongdesc, ok := item.Attr("longdesc")
 		if ok && srcLongdesc != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcLongdesc, resp.Resp.Request.URL.String(), "img", "longdesc", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcLongdesc, "img", "longdesc", resp))
 		}
 		srcLowsrc, ok := item.Attr("lowsrc")
 		if ok && srcLowsrc != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcLowsrc, resp.Resp.Request.URL.String(), "img", "lowsrc", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcLowsrc, "img", "lowsrc", resp))
 		}
 		src, ok := item.Attr("src")
 		// TODO: Add data:uri/data:image parsing
 		if ok && src != "" && src != "#" && !strings.HasPrefix(src, "data:") {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "img", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "img", "src", resp))
 		}
 		srcSet, ok := item.Attr("srcset")
 		if ok && srcSet != "" {
 			for _, value := range utils.ParseSRCSetTag(srcSet) {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "img", "srcset", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "img", "srcset", resp))
 			}
 		}
 	})
@@ -351,16 +458,16 @@ func bodyObjectTagParser(resp *navigation.Response) (navigationRequests []*navig
 	resp.Reader.Find("object").Each(func(i int, item *goquery.Selection) {
 		srcData, ok := item.Attr("data")
 		if ok && srcData != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcData, resp.Resp.Request.URL.String(), "src", "data", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcData, "src", "data", resp))
 		}
 		srcCodebase, ok := item.Attr("codebase")
 		if ok && srcCodebase != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcCodebase, resp.Resp.Request.URL.String(), "src", "codebase", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcCodebase, "src", "codebase", resp))
 		}
 		item.Find("param").Each(func(i int, s *goquery.Selection) {
 			srcValue, ok := s.Attr("value")
 			if ok && srcValue != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcValue, resp.Resp.Request.URL.String(), "src", "value", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(srcValue, "src", "value", resp))
 			}
 		})
 	})
@@ -373,13 +480,13 @@ func bodySvgTagParser(resp *navigation.Response) (navigationRequests []*navigati
 		item.Find("image").Each(func(i int, s *goquery.Selection) {
 			hrefData, ok := s.Attr("href")
 			if ok && hrefData != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(hrefData, resp.Resp.Request.URL.String(), "svg", "image-href", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(hrefData, "svg", "image-href", resp))
 			}
 		})
 		item.Find("script").Each(func(i int, s *goquery.Selection) {
 			hrefData, ok := s.Attr("href")
 			if ok && hrefData != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(hrefData, resp.Resp.Request.URL.String(), "svg", "script-href", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(hrefData, "svg", "script-href", resp))
 			}
 		})
 	})
@@ -391,12 +498,12 @@ func bodyTableTagParser(resp *navigation.Response) (navigationRequests []*naviga
 	resp.Reader.Find("table").Each(func(i int, item *goquery.Selection) {
 		srcData, ok := item.Attr("background")
 		if ok && srcData != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcData, resp.Resp.Request.URL.String(), "table", "background", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcData, "table", "background", resp))
 		}
 		item.Find("td").Each(func(i int, s *goquery.Selection) {
 			srcValue, ok := s.Attr("background")
 			if ok && srcValue != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcValue, resp.Resp.Request.URL.String(), "table", "td-background", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(srcValue, "table", "td-background", resp))
 			}
 		})
 	})
@@ -408,16 +515,16 @@ func bodyVideoTagParser(resp *navigation.Response) (navigationRequests []*naviga
 	resp.Reader.Find("video").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "video", "src", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "video", "src", resp))
 		}
 		srcData, ok := item.Attr("poster")
 		if ok && srcData != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcData, resp.Resp.Request.URL.String(), "video", "poster", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(srcData, "video", "poster", resp))
 		}
 		item.Find("track").Each(func(i int, s *goquery.Selection) {
 			srcValue, ok := s.Attr("src")
 			if ok && srcValue != "" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(srcValue, resp.Resp.Request.URL.String(), "video", "track-src", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(srcValue, "video", "track-src", resp))
 			}
 		})
 	})
@@ -429,7 +536,7 @@ func bodyBlockquoteCiteTagParser(resp *navigation.Response) (navigationRequests 
 	resp.Reader.Find("blockquote[cite]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("cite")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "blockquote", "cite", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "blockquote", "cite", resp))
 		}
 	})
 	return
@@ -440,11 +547,11 @@ func bodyMapAreaTagParser(resp *navigation.Response) (navigationRequests []*navi
 	resp.Reader.Find("area").Each(func(i int, item *goquery.Selection) {
 		href, ok := item.Attr("href")
 		if ok && href != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(href, resp.Resp.Request.URL.String(), "area", "href", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(href, "area", "href", resp))
 		}
 		ping, ok := item.Attr("ping")
 		if ok && ping != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(ping, resp.Resp.Request.URL.String(), "area", "ping", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(ping, "area", "ping", resp))
 		}
 	})
 	return
@@ -466,7 +573,7 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	resp.Reader.Find("import[implementation]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("implementation")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "import", "implementation", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "import", "implementation", resp))
 		}
 	})
 	return
@@ -571,7 +678,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			if !ok || src == "" {
 				return
 			}
-			actionURL := resp.AbsoluteURL(src)
+			actionURL := documentURL(src, resp)
 			if actionURL == "" {
 				return
 			}
@@ -584,7 +691,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			buttonType := strings.ToLower(item.AttrOr("type", ""))
 			_, disabled := item.Attr("disabled")
 			if !automaticFormFill || disabled || buttonType == "button" || buttonType == "reset" {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "button", "formaction", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
 				return
 			}
 
@@ -592,7 +699,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			// is only discovered
 			form := formOwner(resp.Reader.Selection, item)
 			if form == nil {
-				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "button", "formaction", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
 				return
 			}
 
@@ -698,7 +805,7 @@ func bodyHtmlManifestTagParser(resp *navigation.Response) (navigationRequests []
 	resp.Reader.Find("html[manifest]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("manifest")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(src, resp.Resp.Request.URL.String(), "html", "manifest", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "html", "manifest", resp))
 		}
 	})
 	return
@@ -716,7 +823,7 @@ func bodyHtmlDoctypeTagParser(resp *navigation.Response) (navigationRequests []*
 	if len(docTypeNode.Attr) == 0 || strings.ToLower(docTypeNode.Attr[0].Key) != "system" {
 		return
 	}
-	navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(docTypeNode.Attr[0].Val, resp.Resp.Request.URL.String(), "html", "doctype", resp))
+	navigationRequests = append(navigationRequests, newDocumentRequest(docTypeNode.Attr[0].Val, "html", "doctype", resp))
 	return
 }
 
@@ -760,7 +867,15 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			method = http.MethodGet
 		}
 
-		actionURL := resp.AbsoluteURL(href)
+		var actionURL string
+		if strings.TrimSpace(href) == "" {
+			// A missing or empty action submits to the document URL, not the <base href>.
+			requestURL := *resp.Resp.Request.URL
+			requestURL.Fragment = ""
+			actionURL = requestURL.String()
+		} else {
+			actionURL = documentURL(href, resp)
+		}
 		if actionURL == "" {
 			return
 		}
@@ -856,7 +971,7 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "meta", "refresh", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
 		}
 	})
 	return
@@ -878,16 +993,16 @@ func bodyHtmxAttrParser(resp *navigation.Response) (navigationRequests []*naviga
 		}
 
 		if hxGet, ok := item.Attr("hx-get"); ok && hxGet != "" {
-			add(http.MethodGet, resp.AbsoluteURL(hxGet), "hx-get")
+			add(http.MethodGet, documentURL(hxGet, resp), "hx-get")
 		}
 		if hxPost, ok := item.Attr(("hx-post")); ok && hxPost != "" {
-			add(http.MethodPost, resp.AbsoluteURL(hxPost), "hx-post")
+			add(http.MethodPost, documentURL(hxPost, resp), "hx-post")
 		}
 		if hxPut, ok := item.Attr(("hx-put")); ok && hxPut != "" {
-			add(http.MethodPut, resp.AbsoluteURL(hxPut), "hx-put")
+			add(http.MethodPut, documentURL(hxPut, resp), "hx-put")
 		}
 		if hxPatch, ok := item.Attr(("hx-patch")); ok && hxPatch != "" {
-			add(http.MethodPatch, resp.AbsoluteURL(hxPatch), "hx-patch")
+			add(http.MethodPatch, documentURL(hxPatch, resp), "hx-patch")
 		}
 	})
 	return
@@ -907,7 +1022,7 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 
 		endpoints := utils.ExtractRelativeEndpoints(text)
 		for _, item := range endpoints {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "script", "text", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(item, "script", "text", resp))
 		}
 	})
 	return
