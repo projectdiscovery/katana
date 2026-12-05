@@ -3,6 +3,7 @@ package filters
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"sync"
 
 	"github.com/projectdiscovery/hmap/store/hybrid"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -21,6 +22,10 @@ const (
 // The URLs are maintained in a global sync.Map for
 // deduplication and no normalization is performed.
 type Simple struct {
+	// mu makes the lookup and the insert of a key one step: crawl workers
+	// report what they find concurrently, and two of them that both missed the
+	// key would both be told it is unique.
+	mu   sync.Mutex
 	data *hybrid.HybridMap
 }
 
@@ -35,6 +40,8 @@ func NewSimple() (*Simple, error) {
 
 // UniqueURL returns true if the URL is unique
 func (s *Simple) UniqueURL(url string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, found := s.data.Get(url)
 	if found {
 		return false
@@ -47,6 +54,9 @@ func (s *Simple) UniqueURL(url string) bool {
 func (s *Simple) UniqueContent(data []byte) bool {
 	hash := md5.Sum([]byte(data))
 	encoded := hex.EncodeToString(hash[:])
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	_, found := s.data.Get(encoded)
 	if found {
