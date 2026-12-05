@@ -273,6 +273,11 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 		if item == nil || item.XPath == "" || isElementDisabledInteractive(item) || isLogoutPage(item) {
 			continue
 		}
+		// the explorer clicks what the crawl actions would, so it keeps to the
+		// same gate
+		if !e.crawler.options.AllowDestructiveActions && isDestructiveElement(item) {
+			continue
+		}
 		if item.TagName == "A" && item.Attributes["href"] != "" {
 			target, ok := resolveHTTPLink(item.Attributes["href"], pageURL)
 			if !ok {
