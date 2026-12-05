@@ -65,6 +65,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 
 	var formFields []interface{}
 	var submitButton *rod.Element
+	var submitField *types.HTMLElement
 	elementMap := make(map[string]*rod.Element)
 
 	for _, field := range form.Elements {
@@ -88,6 +89,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			if field.Type == "submit" || field.Type == "button" {
 				if submitButton == nil && field.Type == "submit" {
 					submitButton = element
+					submitField = field
 				}
 				continue
 			}
@@ -115,8 +117,17 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		case "BUTTON":
 			if field.Type == "submit" && submitButton == nil {
 				submitButton = element
+				submitField = field
 			}
 		}
+	}
+
+	if !c.options.AllowDestructiveActions && isDestructiveForm(form, submitField) {
+		c.logger.Debug("Skipping form that looks destructive",
+			slog.String("action", form.Action),
+			slog.String("xpath", form.XPath),
+		)
+		return nil
 	}
 
 	fillSuggestions := utilsformfill.FormFillSuggestionsWithDecider(ctx, c.options.FormDecider, formFields)

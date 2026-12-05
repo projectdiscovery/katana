@@ -136,6 +136,7 @@ CONFIGURATION:
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
+   -ada, -allow-destructive-actions  let headless crawling click delete, pay and log out controls (skipped by default)
    -fx, -form-extraction         extract form, input, textarea & select elements in jsonl output
    -retry int                    number of times to retry the request (default 1)
    -proxy string                 http/socks5 proxy to use
