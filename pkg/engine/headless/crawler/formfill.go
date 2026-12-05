@@ -130,6 +130,14 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		return nil
 	}
 
+	// the browser knows where the submit button posts to: its formaction, or
+	// else the form action, resolved against the page, which a relative
+	// formaction ("?confirm=1") only gives
+	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
+		c.logger.Debug("Skipping form whose submit target looks destructive", slog.String("xpath", form.XPath))
+		return nil
+	}
+
 	fillSuggestions := utilsformfill.FormFillSuggestionsWithDecider(ctx, c.options.FormDecider, formFields)
 
 	if err := c.applyFormSuggestions(fillSuggestions, elementMap); err != nil {

@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
+	"github.com/projectdiscovery/rod"
 )
 
 // destructiveActionWords are the words of actions that change state
@@ -47,6 +48,18 @@ var (
 	// destructivePathWords matches the path of a url.
 	destructivePathWords = wordsPattern(destructiveActionWords)
 )
+
+// destructiveTargetSegments are path segments that, as a whole, name a payment
+// or purchase action. They are checked in the target of a form, which is posted
+// to an endpoint (/payments/purchase), and not in a link, whose path may be
+// prose (/blog/transfer-learning-guide, which no segment equals).
+var destructiveTargetSegments = map[string]struct{}{
+	"pay": {}, "payment": {}, "payments": {}, "purchase": {}, "purchases": {},
+	"checkout": {}, "buy": {}, "buy-now": {}, "pay-now": {}, "place-order": {},
+	"transfer": {}, "transfers": {}, "withdraw": {}, "withdrawal": {}, "withdrawals": {},
+	"donate": {}, "donation": {}, "donations": {}, "remove": {},
+	"confirm-order": {}, "confirm-payment": {}, "confirm-purchase": {},
+}
 
 // maxLabelLen keeps the text of large containers, which hold the words of the
 // whole page, from being read as the label of a single control.
@@ -99,6 +112,31 @@ func isDestructiveURL(raw string) bool {
 	return destructivePathWords.MatchString(normalizeLabel(path, true))
 }
 
+// isDestructiveTarget reports whether a form posts to a destructive action: a
+// path that isDestructiveURL flags, or one with a segment that names a payment
+// or purchase.
+func isDestructiveTarget(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if isDestructiveURL(raw) {
+		return true
+	}
+	path := raw
+	if u, err := url.Parse(raw); err == nil {
+		path = u.Path
+	}
+	for _, segment := range strings.Split(strings.ToLower(path), "/") {
+		if dot := strings.LastIndex(segment, "."); dot > 0 {
+			segment = segment[:dot]
+		}
+		if _, ok := destructiveTargetSegments[segment]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // isControl reports whether e is a control, whose whole text is its label. The
 // text of any other element may be that of a large container, which holds the
 // words of the whole page.
@@ -130,7 +168,7 @@ func isDestructiveElement(e *types.HTMLElement) bool {
 			return true
 		}
 	}
-	return isDestructiveURL(e.Attributes["href"]) || isDestructiveURL(e.Attributes["formaction"])
+	return isDestructiveURL(e.Attributes["href"]) || isDestructiveTarget(e.Attributes["formaction"])
 }
 
 // isDestructiveForm reports whether submitting form through submit looks
@@ -146,5 +184,19 @@ func isDestructiveForm(form *types.HTMLForm, submit *types.HTMLElement) bool {
 	if form == nil {
 		return false
 	}
-	return isDestructiveURL(form.Action)
+	return isDestructiveTarget(form.Action)
+}
+
+// isDestructiveSubmitTarget reports whether the control el posts a form to a
+// destructive action, as the browser resolves it: the formaction of the control,
+// else the action of its form, against the page. A control without a form is not
+// judged here.
+func isDestructiveSubmitTarget(el *rod.Element) bool {
+	// formAction alone is the url of the page when the control has no
+	// formaction, so the form action is read apart
+	target, err := el.Eval(`() => !this.form ? "" : this.hasAttribute("formaction") ? this.formAction : this.form.action`)
+	if err != nil {
+		return false
+	}
+	return isDestructiveTarget(target.Value.Str())
 }

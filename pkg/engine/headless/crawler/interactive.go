@@ -99,6 +99,12 @@ func (e *interactiveExplorer) explore(depth int, path []*types.HTMLElement) erro
 			}
 			needsRestore = false
 		}
+		// judged live, before the click uses the budget: a control may have
+		// changed since it was collected, and a submit control posts to the
+		// target of its form
+		if e.destructive(candidate) {
+			continue
+		}
 		if !e.reserveAction() {
 			return nil
 		}
@@ -306,9 +312,30 @@ func isElementDisabledInteractive(item *types.HTMLElement) bool {
 	return item.Attributes["aria-disabled"] == "true"
 }
 
+// destructive reports whether clicking item now looks irreversible and the
+// destructive-action gate is on. It reads the live control, not the one that was
+// collected, and the submission target of a submit control.
+func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
+	if e.crawler.options.AllowDestructiveActions {
+		return false
+	}
+	if isDestructiveElement(item) {
+		return true
+	}
+	if live, err := e.page.GetElementFromXpath(item.XPath); err == nil && isDestructiveElement(live) {
+		return true
+	}
+	el, err := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
+	return err == nil && isDestructiveSubmitTarget(el)
+}
+
 func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 	if err := e.ctx.Err(); err != nil {
 		return err
+	}
+	// restore replays clicks through here too
+	if e.destructive(item) {
+		return fmt.Errorf("skipping destructive control %s", item.XPath)
 	}
 	page := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout)
 	value, err := page.Eval(`() => {

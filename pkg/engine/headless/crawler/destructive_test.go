@@ -79,3 +79,16 @@ func TestDispatchCrawlAction_skipsDestructiveClick(t *testing.T) {
 	action.Type = types.ActionTypeLeftClickDown
 	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, nil))
 }
+
+func TestIsDestructiveTarget(t *testing.T) {
+	for _, target := range []string{"/payments/purchase", "https://shop.example/checkout", "/api/v1/transfer", "/cart/pay-now", "/orders/42/delete", "/messages/send", "/donate.php"} {
+		require.True(t, isDestructiveTarget(target), target)
+	}
+	// prose paths that only contain the word are not endpoints
+	for _, target := range []string{"", "/blog/transfer-learning-guide", "/pay-per-click", "/search", "/profile", "/docs/remove-duplicates-in-sql"} {
+		require.False(t, isDestructiveTarget(target), target)
+	}
+	// a form posted to a payment endpoint is destructive whatever its button says
+	require.True(t, isDestructiveForm(&types.HTMLForm{Action: "/payments/purchase"}, &types.HTMLElement{TagName: "BUTTON", TextContent: "Continue"}))
+	require.False(t, isDestructiveForm(&types.HTMLForm{Action: "/blog/transfer-learning-guide"}, &types.HTMLElement{TagName: "BUTTON", TextContent: "Continue"}))
+}
