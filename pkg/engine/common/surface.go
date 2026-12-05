@@ -45,7 +45,7 @@ func surfaceKeys(nr *navigation.Request) []string {
 			}
 		}
 	}
-	if nr.Tag == "form" || nr.Method != "" && nr.Method != "GET" {
+	if nr.Tag == "form" || (nr.Method != "" && nr.Method != "GET") {
 		keys = append(keys, "form:"+strings.ToUpper(nr.Method)+" "+base)
 	}
 	return keys

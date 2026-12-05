@@ -264,12 +264,15 @@ var logoutURLPattern = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:log[\s_-]?ou
 func isLogoutURL(rawURL string) bool {
 	target := rawURL
 	if u, err := url.Parse(rawURL); err == nil {
+		// u.Path is already decoded: decoding it again would turn a literal
+		// "%2F" or "%25" of the path into something it never was
 		target = u.Path
 		if u.RawQuery != "" {
-			target += "?" + u.RawQuery
-		}
-		if unescaped, err := url.PathUnescape(target); err == nil {
-			target = unescaped
+			query := u.RawQuery
+			if unescaped, err := url.QueryUnescape(query); err == nil {
+				query = unescaped
+			}
+			target += "?" + query
 		}
 	}
 	return logoutURLPattern.MatchString(target)

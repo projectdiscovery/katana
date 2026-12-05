@@ -22,12 +22,15 @@ func TestIsLogoutURL(t *testing.T) {
 		"https://example.com/session/terminate",
 		"https://example.com/de/abmelden",
 		"https://example.com/%6Cogout",
+		"https://example.com/index.php?action=%6Cogout",
 	}
 	for _, u := range logout {
 		require.True(t, isLogoutURL(u), u)
 	}
 
 	keep := []string{
+		// a path is decoded once: %256C is a literal %6C, not an "l"
+		"https://example.com/blog/%256Cogout",
 		"https://example.com/blog-out-of-office",
 		"https://example.com/catalog_outlet",
 		"https://example.com/dialogout",

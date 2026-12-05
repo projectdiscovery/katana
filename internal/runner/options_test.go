@@ -281,3 +281,19 @@ func TestValidateChromeWSHeaders(t *testing.T) {
 		require.NoError(t, validateOptions(opts))
 	})
 }
+
+func TestValidateStalePages(t *testing.T) {
+	opts := newTestOptions()
+	opts.StalePages = 5
+	require.NoError(t, validateOptions(opts), "the standard engine supports it")
+
+	opts = newTestOptions()
+	opts.StalePages = 5
+	opts.HeadlessHybrid = true
+	require.NoError(t, validateOptions(opts), "the hybrid engine supports it")
+
+	opts = newTestOptions()
+	opts.StalePages = 5
+	opts.Headless = true
+	require.ErrorContains(t, validateOptions(opts), "-stale-pages is not supported")
+}
