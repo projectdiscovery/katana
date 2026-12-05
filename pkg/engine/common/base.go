@@ -249,10 +249,30 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 	}
 }
 
-var logoutURLPattern = regexp.MustCompile(`(?i)(log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|sair|abmelden|uitloggen|ausloggen|disconnect|terminate|end[\s_-]?session|salir|desconectar|afmelden|wyloguj|sign[\s_-]?off)`)
+// logoutURLPattern matches the words of a logout endpoint. Every term must
+// start a word, so "blog-out-of-office" and "dialogout" do not match. The
+// ambiguous terms must be a whole path segment or parameter value, so
+// "disconnected-states", "terminate-contract" and "ukraine-sairam" are kept,
+// while "logout.php", "/logout-success", "sign_out" and "/disconnect" are caught.
+var logoutURLPattern = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
+	`|` +
+	`(?:^|[/?&=])(?:sair|disconnect|terminate|salir)(?:$|[/?&#.]))`)
 
+// isLogoutURL reports whether the path or query of rawURL names a logout
+// endpoint. The host is not checked, since a name such as logout.example.com
+// says nothing about the page being requested.
 func isLogoutURL(rawURL string) bool {
-	return logoutURLPattern.MatchString(rawURL)
+	target := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		target = u.Path
+		if u.RawQuery != "" {
+			target += "?" + u.RawQuery
+		}
+		if unescaped, err := url.PathUnescape(target); err == nil {
+			target = unescaped
+		}
+	}
+	return logoutURLPattern.MatchString(target)
 }
 
 func (s *Shared) DomainCounter(domain string) *atomic.Int64 {

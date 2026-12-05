@@ -1,0 +1,44 @@
+package common
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestIsLogoutURL(t *testing.T) {
+	logout := []string{
+		"https://example.com/logout",
+		"https://example.com/Logout.aspx",
+		"https://example.com/logout-success",
+		"https://example.com/logoutUser",
+		"https://example.com/account/signout?next=/",
+		"https://example.com/users/sign_out",
+		"https://example.com/auth/log-out",
+		"https://example.com/index.php?action=logout",
+		"https://example.com/pt/sair",
+		"https://example.com/es/salir?x=1",
+		"https://example.com/api/disconnect",
+		"https://example.com/session/terminate",
+		"https://example.com/de/abmelden",
+		"https://example.com/%6Cogout",
+	}
+	for _, u := range logout {
+		require.True(t, isLogoutURL(u), u)
+	}
+
+	keep := []string{
+		"https://example.com/blog-out-of-office",
+		"https://example.com/catalog_outlet",
+		"https://example.com/dialogout",
+		"https://example.com/disconnected-states",
+		"https://example.com/docs/terminate-contract",
+		"https://example.com/ukraine-sairam",
+		"https://logout.example.com/dashboard",
+		"https://example.com/profile",
+		"https://example.com/?next=%2Fdashboard",
+	}
+	for _, u := range keep {
+		require.False(t, isLogoutURL(u), u)
+	}
+}
