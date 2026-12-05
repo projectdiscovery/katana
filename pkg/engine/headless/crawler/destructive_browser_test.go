@@ -48,13 +48,13 @@ func TestIsDestructiveSubmitTarget(t *testing.T) {
 		"preview": false, "save": false, "loose": false,
 	}
 	for id, want := range tests {
-		el, err := page.Page.Element("#" + id)
+		el, err := page.Element("#" + id)
 		require.NoError(t, err, id)
 		require.Equal(t, want, isDestructiveSubmitTarget(el), id)
 	}
 
 	// a control that is gone cannot be judged: the gate stays closed
-	el, err := page.Page.Element("#save")
+	el, err := page.Element("#save")
 	require.NoError(t, err)
 	require.NoError(t, page.Navigate(server.URL+"/other"))
 	require.NoError(t, page.WaitLoad())

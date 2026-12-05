@@ -325,7 +325,7 @@ func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
 	if live, err := e.page.GetElementFromXpath(item.XPath); err == nil && isDestructiveElement(live) {
 		return true
 	}
-	el, err := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
+	el, err := e.page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
 	if err != nil {
 		// the control cannot be judged, so it is not clicked
 		return true
