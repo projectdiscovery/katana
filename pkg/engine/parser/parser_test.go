@@ -993,6 +993,47 @@ func TestFormDefaultSubmitter(t *testing.T) {
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/disabled-submitter.found?a=1", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("a default submitter with formaction is left to the formaction parser", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/form-own.found\" method=\"GET\"><input type=\"text\" name=\"q\" value=\"1\"><button name=\"op\" value=\"del\" formaction=\"/test/submitter-own.found\">Delete</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/form-own.found?q=1", navigationRequests[0].URL, "op=del must not reach the form's own action")
+		formactionRequests := bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, formactionRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/submitter-own.found?q=1&op=del", formactionRequests[0].URL, "the formaction request carries the submitter entry")
+	})
+	t.Run("a default submitter formmethod overrides the form method", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/formmethod.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><button name=\"op\" value=\"save\" formmethod=\"post\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formmethod must override the form method")
+		require.Equal(t, "https://security-crawl-maze.app/test/formmethod.found", navigationRequests[0].URL, "a POST keeps the fields out of the URL")
+		require.Equal(t, "a=1&op=save", navigationRequests[0].Body)
+		require.Equal(t, "application/x-www-form-urlencoded", navigationRequests[0].Headers["Content-Type"])
+	})
+	t.Run("a default submitter formenctype overrides the form enctype", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/formenctype.found\" method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button name=\"op\" value=\"save\" formenctype=\"multipart/form-data\">GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.True(t, strings.HasPrefix(navigationRequests[0].Headers["Content-Type"], "multipart/form-data; boundary="), "formenctype must override the form enctype")
+		require.Contains(t, navigationRequests[0].Body, "name=\"op\"")
+	})
+	t.Run("a default submitter with formmethod dialog submits nothing", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/dialog.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><button formmethod=\"dialog\">Close</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Empty(t, bodyFormTagParser(nil)(resp))
+	})
+	t.Run("a disabled default submitter overrides nothing", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/disabled-override.found\" method=\"GET\"><input type=\"text\" name=\"a\" value=\"1\"><button name=\"op\" value=\"save\" formmethod=\"post\" disabled>GO</button></form>"))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, http.MethodGet, navigationRequests[0].Method)
+		require.Equal(t, "https://security-crawl-maze.app/test/disabled-override.found?a=1", navigationRequests[0].URL)
+	})
 	t.Run("a formaction button outside any form is only discovered", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<button formaction=\"/test/ownerless.found\" formmethod=\"post\" type=\"submit\">GO</button>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}

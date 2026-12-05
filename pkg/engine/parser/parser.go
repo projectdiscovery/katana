@@ -857,6 +857,29 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		if method == "" {
 			method = "GET"
 		}
+
+		// the default submitter makes a plain submission of the form. A
+		// formaction on it is submitted by the formaction parser, so this
+		// request stays the form's own and carries no submitter entry;
+		// without one, its formmethod and formenctype override the form's
+		submitter := defaultSubmitter(resp.Reader.Selection, item)
+		if submitter != nil {
+			if _, disabled := submitter.Attr("disabled"); disabled {
+				submitter = nil
+			}
+		}
+		submitterEntry := submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image")
+		if submitter != nil && submitter.AttrOr("formaction", "") != "" {
+			submitterEntry = false
+		} else if submitter != nil {
+			if formmethod, ok := submitter.Attr("formmethod"); ok {
+				method = formmethod
+			}
+			if formenctype := submitter.AttrOr("formenctype", ""); formenctype != "" {
+				encType = formenctype
+			}
+		}
+
 		method = strings.ToUpper(method)
 		// dialog forms close the dialog without submitting; any invalid
 		// method defaults to GET
@@ -914,9 +937,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		})
 		// a plain form submission is made by its default submitter, which
 		// contributes its own name/value when it can be activated
-		if submitter := defaultSubmitter(resp.Reader.Selection, item); submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image") {
-			_, disabled := submitter.Attr("disabled")
-			if name, ok := submitter.Attr("name"); ok && name != "" && !disabled {
+		if submitterEntry {
+			if name, ok := submitter.Attr("name"); ok && name != "" {
 				value, _ := submitter.Attr("value")
 				if isMultipartForm {
 					_ = multipartWriter.WriteField(name, value)
