@@ -322,7 +322,9 @@ func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
 	if isDestructiveElement(item) {
 		return true
 	}
-	if live, err := e.page.GetElementFromXpath(item.XPath); err == nil && isDestructiveElement(live) {
+	// the live metadata decides; a failed or empty read is not a pass
+	live, err := e.page.GetElementFromXpath(item.XPath)
+	if err != nil || live == nil || live.TagName == "" || isDestructiveElement(live) {
 		return true
 	}
 	el, err := e.page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
@@ -412,6 +414,10 @@ func (e *interactiveExplorer) restore(path []*types.HTMLElement, expected, expec
 		return err
 	}
 	for _, item := range path {
+		// judged before it is charged: a refused control costs no budget
+		if e.destructive(item) {
+			return fmt.Errorf("skipping destructive control %s", item.XPath)
+		}
 		if !e.reserveAction() {
 			return fmt.Errorf("interaction action budget exhausted during restore")
 		}

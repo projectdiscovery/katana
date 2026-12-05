@@ -144,6 +144,13 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		c.logger.Debug("Error applying form suggestions", slog.String("error", err.Error()))
 	}
 
+	// filling dispatches input and change events, and a page handler can use
+	// them to move the submit target, so it is judged again before the click
+	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
+		c.logger.Debug("Skipping form whose submit target changed to a destructive one", slog.String("xpath", form.XPath))
+		return nil
+	}
+
 	if submitButton != nil {
 		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err

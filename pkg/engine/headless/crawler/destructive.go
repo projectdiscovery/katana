@@ -189,13 +189,13 @@ func isDestructiveForm(form *types.HTMLForm, submit *types.HTMLElement) bool {
 
 // isDestructiveSubmitTarget reports whether the control el posts a form to a
 // destructive action, as the browser resolves it: the formaction of the control,
-// else the action of its form, against the page. A control without a form is not
-// judged here. When the browser cannot say, the control is taken for
+// else the action of its form, against the page. A control without a form, or one that does not
+// submit it, is not judged here. When the browser cannot say, the control is taken for
 // destructive: the gate does not open on an error.
 func isDestructiveSubmitTarget(el *rod.Element) bool {
 	// formAction alone is the url of the page when the control has no
 	// formaction, so the form action is read apart
-	target, err := el.Eval(`() => !this.form ? "" : this.hasAttribute("formaction") ? this.formAction : this.form.action`)
+	target, err := el.Eval(`() => !this.form || !["submit", "image"].includes(this.type) ? "" : this.hasAttribute("formaction") ? this.formAction : this.form.action`)
 	if err != nil {
 		return true
 	}

@@ -629,6 +629,14 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 		if err != nil {
 			return err
 		}
+		// a neutral submit control can still post to a destructive target, which
+		// only the browser resolves
+		if !c.options.AllowDestructiveActions && isDestructiveSubmitTarget(element) {
+			c.logger.Debug("Skipping click on control whose submit target looks destructive",
+				slog.String("element", action.Element.String()),
+			)
+			return nil
+		}
 
 		// checked before scrolling, since ScrollIntoView waits for a
 		// display:none element to become visible until the page times out
