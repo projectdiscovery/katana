@@ -580,12 +580,14 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
-// bodyButtonFormactionTagParser parses button formaction tag from response
+// bodyButtonFormactionTagParser parses the formaction attribute of submit
+// buttons from response. Besides <button>, the attribute applies to
+// <input type="submit"> and <input type="image">.
 func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
+	resp.Reader.Find(`button[formaction], input[type="submit" i][formaction], input[type="image" i][formaction]`).Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("formaction")
 		if ok && src != "" {
-			navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, goquery.NodeName(item), "formaction", resp))
 		}
 	})
 	return

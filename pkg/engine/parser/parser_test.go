@@ -387,6 +387,21 @@ func TestBodyParsers(t *testing.T) {
 		navigationRequests := bodyButtonFormactionTagParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/button/formaction.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("input formaction", func(t *testing.T) {
+		html := `<form action="/form-action"><input type="text" name="q"><button type="submit" formaction="/from-button">Go</button><input type="submit" formaction="/from-input-submit" value="Go"><input type="IMAGE" formaction="/from-input-image" src="/go.png"><input type="text" formaction="/not-a-button"><input type="submit" formaction=""></form>`
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(html))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(resp)
+		got := map[string]string{}
+		for _, r := range navigationRequests {
+			got[r.URL] = r.Tag
+		}
+		require.Equal(t, map[string]string{
+			"https://security-crawl-maze.app/from-button":       "button",
+			"https://security-crawl-maze.app/from-input-submit": "input",
+			"https://security-crawl-maze.app/from-input-image":  "input",
+		}, got)
+	})
 	t.Run("form", func(t *testing.T) {
 		t.Run("get", func(t *testing.T) {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/html/body/form/action-get.found\" method=\"GET\"><input type=\"text\" name=\"test1\" value=\"test\"><input type=\"text\" name=\"test2\" value=\"test\"></form>"))
