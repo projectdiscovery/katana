@@ -269,6 +269,9 @@ type Options struct {
 	RecordedFlow string
 	// MaxDomainPages is the maximum number of pages to crawl per domain (0 = unlimited)
 	MaxDomainPages int
+	// StalePages stops a crawl once this many consecutive pages added no new
+	// path, query parameter or form (0 = never stop early)
+	StalePages int
 }
 
 func (options *Options) ParseCustomHeaders() map[string]string {

@@ -249,10 +249,33 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 	}
 }
 
-var logoutURLPattern = regexp.MustCompile(`(?i)(log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|sair|abmelden|uitloggen|ausloggen|disconnect|terminate|end[\s_-]?session|salir|desconectar|afmelden|wyloguj|sign[\s_-]?off)`)
+// logoutURLPattern matches the words of a logout endpoint. Every term must
+// start a word, so "blog-out-of-office" and "dialogout" do not match. The
+// ambiguous terms must be a whole path segment or parameter value, so
+// "disconnected-states", "terminate-contract" and "ukraine-sairam" are kept,
+// while "logout.php", "/logout-success", "sign_out" and "/disconnect" are caught.
+var logoutURLPattern = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
+	`|` +
+	`(?:^|[/?&=])(?:sair|disconnect|terminate|salir)(?:$|[/?&#.]))`)
 
+// isLogoutURL reports whether the path or query of rawURL names a logout
+// endpoint. The host is not checked, since a name such as logout.example.com
+// says nothing about the page being requested.
 func isLogoutURL(rawURL string) bool {
-	return logoutURLPattern.MatchString(rawURL)
+	target := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		// u.Path is already decoded: decoding it again would turn a literal
+		// "%2F" or "%25" of the path into something it never was
+		target = u.Path
+		if u.RawQuery != "" {
+			query := u.RawQuery
+			if unescaped, err := url.QueryUnescape(query); err == nil {
+				query = unescaped
+			}
+			target += "?" + query
+		}
+	}
+	return logoutURLPattern.MatchString(target)
 }
 
 func (s *Shared) DomainCounter(domain string) *atomic.Int64 {
@@ -381,6 +404,54 @@ type CrawlSession struct {
 	Queue      *queue.Queue
 	HttpClient *retryablehttp.Client
 	Browser    *rod.Browser
+
+	// surface stops the crawl when new pages stop adding surface, nil when
+	// -stale-pages is not set
+	surface *surfaceTracker
+	// stalled is set when the crawl was stopped because the surface was exhausted
+	stalled atomic.Bool
+}
+
+// inScopeSurface keeps the requests the crawl would follow: links it would not
+// follow are not surface of the target.
+func (s *Shared) inScopeSurface(nr *navigation.Request) bool {
+	return s.ValidateScope(nr.URL, nr.RootHostname)
+}
+
+// ObservePage records a parsed page and the requests found on it. When the
+// last -stale-pages pages added no new path, parameter or form, it stops the
+// crawl and reports true.
+func (s *Shared) ObservePage(crawlSession *CrawlSession, found []*navigation.Request) bool {
+	if crawlSession == nil || crawlSession.surface == nil {
+		return false
+	}
+	exhausted := crawlSession.surface.Observe(found, s.inScopeSurface)
+	// A crawl that a deadline or the caller already ended must report that, not
+	// a stale stop.
+	if exhausted && crawlSession.Ctx.Err() == nil && crawlSession.stalled.CompareAndSwap(false, true) {
+		gologger.Info().Msgf("Stopping the crawl of %s: the last %d pages added no new paths, parameters or forms", crawlSession.URL, s.Options.Options.StalePages)
+		crawlSession.CancelFunc()
+	}
+	return exhausted
+}
+
+// ObserveDiscoveries records requests found while a page was visited, such as
+// those of its subresources. They count as growth of the page being visited,
+// not as a page of their own.
+func (s *Shared) ObserveDiscoveries(crawlSession *CrawlSession, found []*navigation.Request) {
+	if crawlSession == nil || crawlSession.surface == nil {
+		return
+	}
+	crawlSession.surface.Add(found, s.inScopeSurface)
+}
+
+// Err returns the error that ended the crawl session. A crawl stopped because
+// it stopped finding anything new finished normally, so that is not an error.
+func (c *CrawlSession) Err() error {
+	if c.stalled.Load() {
+		return nil
+	}
+	return c.Ctx.Err()
 }
 
 // Close cancels the crawl session and closes the idle keep-alive connections
@@ -471,6 +542,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	// the redirect callback below runs only once the session is returned
+	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
@@ -491,13 +564,21 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
 		navigationRequests := s.Options.Parser.ParseResponse(navigationResponse)
+		// a redirect response is a page of its own: what it links to is surface
+		// the final response may not repeat
+		s.ObservePage(crawlSession, navigationRequests)
 		s.Enqueue(queue, navigationRequests...)
 	}, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
 	}
-	crawlSession := &CrawlSession{
+	var surface *surfaceTracker
+	if s.Options.Options.StalePages > 0 {
+		surface = newSurfaceTracker(s.Options.Options.StalePages)
+	}
+	crawlSession = &CrawlSession{
+		surface:    surface,
 		Ctx:        ctx,
 		CancelFunc: cancel,
 		URL:        parsed.URL,
@@ -655,11 +736,12 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
+			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
 		}()
 	}
 	wg.Wait()
-	return crawlSession.Ctx.Err()
+	return crawlSession.Err()
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

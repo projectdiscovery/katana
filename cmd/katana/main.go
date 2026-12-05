@@ -154,6 +154,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.BoolVar(&options.ValidateSecrets, "kb-validate-secrets", false, "validate detected secrets against their provider (sends live API calls)"),
 		flagSet.BoolVar(&options.Endpoints, "kb-endpoints", false, "enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)"),
 		flagSet.IntVarP(&options.MaxDomainPages, "max-domain-pages", "mdp", 0, "maximum number of pages to crawl per domain (default unlimited)"),
+		flagSet.IntVarP(&options.StalePages, "stale-pages", "sp", 0, "stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)"),
 	)
 
 	// Debug group
