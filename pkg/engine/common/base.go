@@ -412,21 +412,37 @@ type CrawlSession struct {
 	stalled atomic.Bool
 }
 
+// inScopeSurface keeps the requests the crawl would follow: links it would not
+// follow are not surface of the target.
+func (s *Shared) inScopeSurface(nr *navigation.Request) bool {
+	return s.ValidateScope(nr.URL, nr.RootHostname)
+}
+
 // ObservePage records a parsed page and the requests found on it. When the
 // last -stale-pages pages added no new path, parameter or form, it stops the
 // crawl and reports true.
 func (s *Shared) ObservePage(crawlSession *CrawlSession, found []*navigation.Request) bool {
-	if crawlSession.surface == nil {
+	if crawlSession == nil || crawlSession.surface == nil {
 		return false
 	}
-	exhausted := crawlSession.surface.Observe(found, func(nr *navigation.Request) bool {
-		return s.ValidateScope(nr.URL, nr.RootHostname)
-	})
-	if exhausted && crawlSession.stalled.CompareAndSwap(false, true) {
+	exhausted := crawlSession.surface.Observe(found, s.inScopeSurface)
+	// A crawl that a deadline or the caller already ended must report that, not
+	// a stale stop.
+	if exhausted && crawlSession.Ctx.Err() == nil && crawlSession.stalled.CompareAndSwap(false, true) {
 		gologger.Info().Msgf("Stopping the crawl of %s: the last %d pages added no new paths, parameters or forms", crawlSession.URL, s.Options.Options.StalePages)
 		crawlSession.CancelFunc()
 	}
 	return exhausted
+}
+
+// ObserveDiscoveries records requests found while a page was visited, such as
+// those of its subresources. They count as growth of the page being visited,
+// not as a page of their own.
+func (s *Shared) ObserveDiscoveries(crawlSession *CrawlSession, found []*navigation.Request) {
+	if crawlSession == nil || crawlSession.surface == nil {
+		return
+	}
+	crawlSession.surface.Add(found, s.inScopeSurface)
 }
 
 // Err returns the error that ended the crawl session. A crawl stopped because
@@ -526,6 +542,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	// the redirect callback below runs only once the session is returned
+	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
@@ -546,6 +564,9 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
 		navigationRequests := s.Options.Parser.ParseResponse(navigationResponse)
+		// a redirect response is a page of its own: what it links to is surface
+		// the final response may not repeat
+		s.ObservePage(crawlSession, navigationRequests)
 		s.Enqueue(queue, navigationRequests...)
 	}, scopeValidator)
 	if err != nil {
@@ -556,7 +577,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	if s.Options.Options.StalePages > 0 {
 		surface = newSurfaceTracker(s.Options.Options.StalePages)
 	}
-	crawlSession := &CrawlSession{
+	crawlSession = &CrawlSession{
 		surface:    surface,
 		Ctx:        ctx,
 		CancelFunc: cancel,
