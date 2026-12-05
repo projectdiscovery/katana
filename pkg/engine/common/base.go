@@ -401,6 +401,38 @@ type CrawlSession struct {
 	Queue      *queue.Queue
 	HttpClient *retryablehttp.Client
 	Browser    *rod.Browser
+
+	// surface stops the crawl when new pages stop adding surface, nil when
+	// -stale-pages is not set
+	surface *surfaceTracker
+	// stalled is set when the crawl was stopped because the surface was exhausted
+	stalled atomic.Bool
+}
+
+// ObservePage records a parsed page and the requests found on it. When the
+// last -stale-pages pages added no new path, parameter or form, it stops the
+// crawl and reports true.
+func (s *Shared) ObservePage(crawlSession *CrawlSession, found []*navigation.Request) bool {
+	if crawlSession.surface == nil {
+		return false
+	}
+	exhausted := crawlSession.surface.Observe(found, func(nr *navigation.Request) bool {
+		return s.ValidateScope(nr.URL, nr.RootHostname)
+	})
+	if exhausted && crawlSession.stalled.CompareAndSwap(false, true) {
+		gologger.Info().Msgf("Stopping the crawl of %s: the last %d pages added no new paths, parameters or forms", crawlSession.URL, s.Options.Options.StalePages)
+		crawlSession.CancelFunc()
+	}
+	return exhausted
+}
+
+// Err returns the error that ended the crawl session. A crawl stopped because
+// it stopped finding anything new finished normally, so that is not an error.
+func (c *CrawlSession) Err() error {
+	if c.stalled.Load() {
+		return nil
+	}
+	return c.Ctx.Err()
 }
 
 // Close cancels the crawl session and closes the idle keep-alive connections
@@ -517,7 +549,12 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
 	}
+	var surface *surfaceTracker
+	if s.Options.Options.StalePages > 0 {
+		surface = newSurfaceTracker(s.Options.Options.StalePages)
+	}
 	crawlSession := &CrawlSession{
+		surface:    surface,
 		Ctx:        ctx,
 		CancelFunc: cancel,
 		URL:        parsed.URL,
@@ -675,11 +712,12 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
+			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
 		}()
 	}
 	wg.Wait()
-	return crawlSession.Ctx.Err()
+	return crawlSession.Err()
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

@@ -243,8 +243,8 @@ func (c *Crawler) Crawl(rootURL string) error {
 // race conditions, navigation conflicts, and network interception issues.
 func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoRequestFunc) error {
 	for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
-		if ctxErr := crawlSession.Ctx.Err(); ctxErr != nil {
-			return ctxErr
+		if crawlSession.Ctx.Err() != nil {
+			return crawlSession.Err()
 		}
 
 		if req, inScope, ok := c.AcceptRequest(crawlSession, item); ok {
@@ -339,6 +339,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}
 
 	navigationRequests := c.Options.Parser.ParseResponse(resp)
+	c.ObservePage(crawlSession, navigationRequests)
 	c.Enqueue(crawlSession.Queue, navigationRequests...)
 }
 
