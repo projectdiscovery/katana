@@ -326,7 +326,11 @@ func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
 		return true
 	}
 	el, err := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
-	return err == nil && isDestructiveSubmitTarget(el)
+	if err != nil {
+		// the control cannot be judged, so it is not clicked
+		return true
+	}
+	return isDestructiveSubmitTarget(el)
 }
 
 func (e *interactiveExplorer) click(item *types.HTMLElement) error {

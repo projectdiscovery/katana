@@ -52,4 +52,11 @@ func TestIsDestructiveSubmitTarget(t *testing.T) {
 		require.NoError(t, err, id)
 		require.Equal(t, want, isDestructiveSubmitTarget(el), id)
 	}
+
+	// a control that is gone cannot be judged: the gate stays closed
+	el, err := page.Page.Element("#save")
+	require.NoError(t, err)
+	require.NoError(t, page.Navigate(server.URL+"/other"))
+	require.NoError(t, page.WaitLoad())
+	require.True(t, isDestructiveSubmitTarget(el), "detached control")
 }
