@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -910,7 +911,10 @@ func buildDOMFromNode(node *proto.DOMNode, builder *strings.Builder) {
 			builder.WriteString(node.Attributes[i])
 			builder.WriteRune('=')
 			builder.WriteString("\"")
-			builder.WriteString(node.Attributes[i+1])
+			// the value is written into markup: escape it so a quote or tag
+			// inside an attribute cannot break out and inject elements into
+			// the document the parsers then read
+			builder.WriteString(html.EscapeString(node.Attributes[i+1]))
 			builder.WriteString("\"")
 			builder.WriteRune(' ')
 		}
