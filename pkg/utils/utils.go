@@ -117,6 +117,11 @@ func refreshTarget(value string) int {
 		i++
 	}
 	hasTime := i > start
+	// the time must be followed by a separator, whitespace or the end, so
+	// "0/x" and "0url=/x" are not refresh values
+	if hasTime && i < len(value) && !isRefreshSpace(value[i]) && value[i] != ';' && value[i] != ',' {
+		return -1
+	}
 	i = skipSpace(i)
 	if i < len(value) && (value[i] == ';' || value[i] == ',') {
 		i = skipSpace(i + 1)
