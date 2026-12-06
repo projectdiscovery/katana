@@ -17,7 +17,7 @@ import (
 // host) keep working.
 func TestRobotsTxtRedirectStaysInScope(t *testing.T) {
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "User-agent: *\nDisallow: /secret-from-evil")
+		_, _ = fmt.Fprintln(w, "User-agent: *\nDisallow: /secret-from-evil")
 	}))
 	defer evil.Close()
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +37,7 @@ func TestRobotsTxtRedirectStaysInScope(t *testing.T) {
 
 func TestSitemapXmlRedirectStaysInScope(t *testing.T) {
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><urlset><url><loc>%s/secret-from-evil</loc></url></urlset>`, evilURL(r))
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><urlset><url><loc>%s/secret-from-evil</loc></url></urlset>`, evilURL(r))
 	}))
 	defer evil.Close()
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
