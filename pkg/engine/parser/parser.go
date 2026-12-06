@@ -57,7 +57,6 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodySvgTagParser},
 		{bodyParser, bodyTableTagParser},
 		{bodyParser, bodyVideoTagParser},
-		{bodyParser, bodyButtonFormactionTagParser},
 		{bodyParser, bodyBlockquoteCiteTagParser},
 		{bodyParser, bodyMapAreaTagParser},
 		{bodyParser, bodyBaseHrefTagParser},
@@ -580,15 +579,225 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
-// bodyButtonFormactionTagParser parses button formaction tag from response
-func bodyButtonFormactionTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
-		src, ok := item.Attr("formaction")
-		if ok && src != "" {
-			navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+// collectFormControls returns the form field suggestions for the controls
+// associated with a form: its descendants plus any controls elsewhere in the
+// document linked via the form attribute
+func collectFormControls(doc, form *goquery.Selection) []interface{} {
+	formFields := []interface{}{}
+	seen := map[*html.Node]bool{}
+	add := func(item *goquery.Selection) {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
+			return
 		}
+		// submit/button/image/reset controls are only successful when
+		// activated, so they never join the data set here
+		if item.Is("input") {
+			switch strings.ToLower(item.AttrOr("type", "")) {
+			case "submit", "button", "image", "reset":
+				return
+			}
+		}
+		seen[item.Nodes[0]] = true
+		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+	}
+	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
+		add(item)
 	})
-	return
+	if id, ok := form.Attr("id"); ok && id != "" {
+		doc.Find("input[form], select[form], textarea[form]").Each(func(index int, item *goquery.Selection) {
+			if fid, _ := item.Attr("form"); fid == id {
+				add(item)
+			}
+		})
+	}
+	return formFields
+}
+
+// formOwner resolves the form owner of a control: the form attribute,
+// matched by literal id (a CSS selector would misbehave on special
+// characters), else the nearest ancestor form. A present form attribute
+// reassociates the control: an empty or unmatched value means there is no
+// form owner at all, reported as nil.
+func formOwner(doc, item *goquery.Selection) *goquery.Selection {
+	var form *goquery.Selection
+	if id, ok := item.Attr("form"); ok {
+		if id != "" {
+			doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
+				if fid, ok := f.Attr("id"); ok && fid == id {
+					form = f
+					return false
+				}
+				return true
+			})
+		}
+	} else {
+		form = item.Closest("form")
+	}
+	if form == nil || form.Length() == 0 {
+		return nil
+	}
+	return form
+}
+
+// isSubmitButton reports whether a control is a submit button: a button
+// whose type is missing or invalid defaults to submit, while button and
+// reset never submit
+func isSubmitButton(item *goquery.Selection) bool {
+	itemType := strings.ToLower(item.AttrOr("type", ""))
+	if item.Is("input") {
+		return itemType == "submit" || itemType == "image"
+	}
+	return item.Is("button") && itemType != "button" && itemType != "reset"
+}
+
+// defaultSubmitter returns the first submit button in tree order whose form
+// owner is form, including buttons outside it linked via the form attribute
+func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
+	var submitter *goquery.Selection
+	doc.Find("button, input").EachWithBreak(func(_ int, item *goquery.Selection) bool {
+		if !isSubmitButton(item) {
+			return true
+		}
+		if owner := formOwner(doc, item); owner != nil && owner.Nodes[0] == form.Nodes[0] {
+			submitter = item
+			return false
+		}
+		return true
+	})
+	return submitter
+}
+
+// bodyButtonFormactionTagParser parses button formaction tags from the
+// response. The formaction URL is always discovered; the form submission
+// itself is only simulated when automatic form filling is enabled, asking d
+// about fields the rules cannot fill
+func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
+	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+		resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
+			src, ok := item.Attr("formaction")
+			if !ok || src == "" {
+				return
+			}
+			actionURL := documentURL(src, resp)
+			if actionURL == "" {
+				return
+			}
+
+			// Without automatic form filling the formaction is only discovered
+			// as a URL, never submitted. The same applies to buttons that cannot
+			// be submitters: a disabled button cannot be activated, and while a
+			// missing or invalid type defaults to submit, button and reset never
+			// submit.
+			buttonType := strings.ToLower(item.AttrOr("type", ""))
+			_, disabled := item.Attr("disabled")
+			if !automaticFormFill || disabled || buttonType == "button" || buttonType == "reset" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+				return
+			}
+
+			// a button without a form owner submits nothing, so its formaction
+			// is only discovered
+			form := formOwner(resp.Reader.Selection, item)
+			if form == nil {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+				return
+			}
+
+			// formmethod overrides the form's method; an absent formmethod
+			// inherits it, an empty or invalid one defaults to GET, and
+			// dialog submits nothing
+			method, hasFormmethod := item.Attr("formmethod")
+			if !hasFormmethod && form != nil && form.Length() > 0 {
+				method, _ = form.Attr("method")
+			}
+			method = strings.ToUpper(method)
+			if method == "DIALOG" {
+				return
+			}
+			if method != http.MethodGet && method != http.MethodPost {
+				method = http.MethodGet
+			}
+
+			req := &navigation.Request{
+				Method:       method,
+				URL:          actionURL,
+				RootHostname: resp.RootHostname,
+				Depth:        resp.Depth,
+				Source:       resp.Resp.Request.URL.String(),
+				Tag:          "button",
+				Attribute:    "formaction",
+			}
+
+			// submit the form's fields with the button, like a real submission
+			if form != nil && form.Length() > 0 {
+				// formenctype overrides the form's enctype for the submission
+				encType, ok := item.Attr("formenctype")
+				if !ok || encType == "" {
+					encType, _ = form.Attr("enctype")
+				}
+				if encType == "" {
+					encType = "application/x-www-form-urlencoded"
+				}
+				isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
+
+				queryValuesWriter := urlutil.NewOrderedParams()
+				queryValuesWriter.IncludeEquals = true
+				var sb strings.Builder
+				var multipartWriter *multipart.Writer
+				if isMultipartForm {
+					multipartWriter = multipart.NewWriter(&sb)
+				}
+				writeField := func(key, value string) {
+					if key == "" {
+						return
+					}
+					if isMultipartForm {
+						_ = multipartWriter.WriteField(key, value)
+					} else {
+						queryValuesWriter.Set(key, value)
+					}
+				}
+
+				formFields := collectFormControls(resp.Reader.Selection, form)
+				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
+				dataMap.Iterate(func(key, value string) bool {
+					writeField(key, value)
+					return true
+				})
+				// the activated submit button contributes its own name/value,
+				// appended to the data set without replacing existing fields
+				if name, ok := item.Attr("name"); ok && name != "" {
+					value, _ := item.Attr("value")
+					if isMultipartForm {
+						_ = multipartWriter.WriteField(name, value)
+					} else {
+						queryValuesWriter.Add(name, value)
+					}
+				}
+
+				switch method {
+				case http.MethodGet:
+					parsed, err := urlutil.Parse(actionURL)
+					if err == nil {
+						parsed.Params.Merge(queryValuesWriter.Encode())
+						req.URL = parsed.String()
+					}
+				case http.MethodPost:
+					req.Headers = make(map[string]string)
+					if multipartWriter != nil {
+						_ = multipartWriter.Close()
+						req.Body = sb.String()
+						req.Headers["Content-Type"] = multipartWriter.FormDataContentType()
+					} else {
+						req.Body = queryValuesWriter.Encode()
+						req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+					}
+				}
+			}
+			navigationRequests = append(navigationRequests, req)
+		})
+		return
+	}
 }
 
 // bodyHtmlManifestTagParser parses body manifest tag from response
@@ -648,7 +857,38 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		if method == "" {
 			method = "GET"
 		}
+
+		// the default submitter makes a plain submission of the form. A
+		// formaction on it is submitted by the formaction parser, so this
+		// request stays the form's own and carries no submitter entry;
+		// without one, its formmethod and formenctype override the form's
+		submitter := defaultSubmitter(resp.Reader.Selection, item)
+		if submitter != nil {
+			if _, disabled := submitter.Attr("disabled"); disabled {
+				submitter = nil
+			}
+		}
+		submitterEntry := submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image")
+		if submitter != nil && submitter.AttrOr("formaction", "") != "" {
+			submitterEntry = false
+		} else if submitter != nil {
+			if formmethod, ok := submitter.Attr("formmethod"); ok {
+				method = formmethod
+			}
+			if formenctype := submitter.AttrOr("formenctype", ""); formenctype != "" {
+				encType = formenctype
+			}
+		}
+
 		method = strings.ToUpper(method)
+		// dialog forms close the dialog without submitting; any invalid
+		// method defaults to GET
+		if method == "DIALOG" {
+			return
+		}
+		if method != http.MethodGet && method != http.MethodPost {
+			method = http.MethodGet
+		}
 
 		var actionURL string
 		if strings.TrimSpace(href) == "" {
@@ -669,7 +909,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := strings.HasPrefix(encType, "multipart/")
+		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
 
 		queryValuesWriter := urlutil.NewOrderedParams()
 		queryValuesWriter.IncludeEquals = true
@@ -680,14 +920,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			multipartWriter = multipart.NewWriter(&sb)
 		}
 
-		// Get the form field suggestions for all elements in the form
-		formFields := []interface{}{}
-		item.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
-			if len(item.Nodes) == 0 {
-				return
-			}
-			formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
-		})
+		// Get the form field suggestions for all controls associated with the form
+		formFields := collectFormControls(resp.Reader.Selection, item)
 
 		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
@@ -701,6 +935,18 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			}
 			return true
 		})
+		// a plain form submission is made by its default submitter, which
+		// contributes its own name/value when it can be activated
+		if submitterEntry {
+			if name, ok := submitter.Attr("name"); ok && name != "" {
+				value, _ := submitter.Attr("value")
+				if isMultipartForm {
+					_ = multipartWriter.WriteField(name, value)
+				} else {
+					queryValuesWriter.Add(name, value)
+				}
+			}
+		}
 
 		// Guess content-type
 		var contentType string
