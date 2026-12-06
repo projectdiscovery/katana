@@ -77,7 +77,7 @@ func matchesRule(rule CookieConsentBlockRequest, url string, resourceType string
 	if len(rule.Condition.InitiatorDomains) > 0 {
 		matched := false
 		for _, domain := range rule.Condition.InitiatorDomains {
-			if strings.Contains(initiatorDomain, domain) {
+			if matchInitiatorDomain(initiatorDomain, domain) {
 				matched = true
 				break
 			}
@@ -89,13 +89,32 @@ func matchesRule(rule CookieConsentBlockRequest, url string, resourceType string
 
 	if len(rule.Condition.ExcludedInitiatorDomains) > 0 {
 		for _, domain := range rule.Condition.ExcludedInitiatorDomains {
-			if strings.Contains(initiatorDomain, domain) {
+			if matchInitiatorDomain(initiatorDomain, domain) {
 				return false
 			}
 		}
 	}
 
 	return true
+}
+
+// matchInitiatorDomain matches a request initiator origin against an
+// adblock-style domain rule. The rule covers the domain itself and its
+// subdomains, not an unrelated name that merely ends with the rule text
+// ("notexample.com" is not "example.com"). A few rules carry a full origin
+// URL instead of a bare domain; those match the exact origin only.
+func matchInitiatorDomain(initiator, domain string) bool {
+	if strings.Contains(domain, "://") {
+		return initiator == strings.TrimSuffix(domain, "/")
+	}
+	host := initiator
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.IndexAny(host, "/:"); i >= 0 {
+		host = host[:i]
+	}
+	return host == domain || strings.HasSuffix(host, "."+domain)
 }
 
 func getResourceType(resourceType proto.NetworkResourceType) string {
