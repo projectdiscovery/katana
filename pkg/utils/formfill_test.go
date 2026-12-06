@@ -541,3 +541,43 @@ func TestFormInputFillSuggestionsCaseInsensitiveTypes(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "yes", agree)
 }
+
+func TestFormInputFillSuggestionsInputTypeASCIIFolding(t *testing.T) {
+	// The html input type keyword match is ASCII case-insensitive: U+0130
+	// (LATIN CAPITAL LETTER I WITH DOT ABOVE) must not fold into 'i' and turn
+	// "radİo" into the radio keyword, the way strings.ToLower would. The
+	// radio path keeps the first value per name; the default path lets the
+	// last value win, so two same-named inputs tell the paths apart.
+	inputs := []FormInput{
+		{Type: "radİo", Name: "opt", Value: "red"},
+		{Type: "radİo", Name: "opt", Value: "blue"},
+	}
+	data := FormInputFillSuggestions(inputs)
+	value, ok := data.Get("opt")
+	require.True(t, ok, "expected a suggestion for the field")
+	require.Equal(t, "blue", value, "a non-ASCII type must follow the default fill path, not the radio path")
+
+	// ASCII case-insensitivity still applies.
+	inputs = []FormInput{{Type: "RADIO", Name: "opt", Value: "yes"}}
+	data = FormInputFillSuggestions(inputs)
+	value, ok = data.Get("opt")
+	require.True(t, ok, "expected a suggestion for the radio field")
+	require.Equal(t, "yes", value, "an uppercase RADIO type must still match the radio path")
+}
+
+func TestFormInputFillSuggestionsNumberOutOfRangeStep(t *testing.T) {
+	// min+step above max must fall back to min, which is always in bounds and
+	// step-aligned, instead of max-step, which can land below min.
+	inputs := []FormInput{{
+		Type:       "number",
+		Name:       "qty",
+		Attributes: mapsutil.NewOrderedMap[string, string](),
+	}}
+	inputs[0].Attributes.Set("min", "5")
+	inputs[0].Attributes.Set("max", "7")
+	inputs[0].Attributes.Set("step", "10")
+	data := FormInputFillSuggestions(inputs)
+	value, ok := data.Get("qty")
+	require.True(t, ok, "expected a suggestion for the number field")
+	require.Equal(t, "5", value, "the fallback must stay within [min, max] and step-aligned")
+}
