@@ -56,3 +56,40 @@ func TestParseFormFields(t *testing.T) {
 	require.Equal(t, 3, len(forms[0].Parameters), "found more or less parameters than where present")
 	require.Equal(t, 7, len(forms), "found more or less forms than where present")
 }
+
+func TestParseFormFieldsBaseHref(t *testing.T) {
+	// a relative action resolves against the first <base href>, not the
+	// request URL, matching how the page's own links are resolved
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<head><base href="https://cdn.example.com/assets/"></head>
+<body>
+	<form method="POST" action="/submit"><input type="text" name="q"></form>
+	<form action="https://abs.example.com/post"></form>
+</body>
+</html>`))
+	require.NoError(t, err, "could not read document")
+
+	document.Url, _ = url.Parse("https://example.com/dir/page")
+	forms := ParseFormFields(document)
+
+	require.Equal(t, 2, len(forms), "found more or less forms than where present")
+	require.Equal(t, "https://cdn.example.com/submit", forms[0].Action)
+	require.Equal(t, "POST", forms[0].Method)
+	require.Contains(t, forms[0].Parameters, "q")
+	require.Equal(t, "https://abs.example.com/post", forms[1].Action)
+}
+
+func TestParseFormFieldsInvalidBaseHref(t *testing.T) {
+	// an unusable base href falls back to the document URL
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<head><base href="javascript:alert(1)"></head>
+<body><form action="/submit"></form></body>
+</html>`))
+	require.NoError(t, err, "could not read document")
+
+	document.Url, _ = url.Parse("https://example.com/dir/page")
+	forms := ParseFormFields(document)
+
+	require.Equal(t, 1, len(forms), "found more or less forms than where present")
+	require.Equal(t, "https://example.com/submit", forms[0].Action)
+}

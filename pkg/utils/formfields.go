@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -9,6 +10,25 @@ import (
 	"github.com/projectdiscovery/utils/generic"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
+
+// formActionBase returns the URL a form's relative action resolves against:
+// the first <base href> in the document when it holds an absolute http(s)
+// URL, else the document URL. Mirrors how the response parsers resolve
+// references against the document base.
+func formActionBase(document *goquery.Document) *url.URL {
+	if document.Url == nil {
+		return nil
+	}
+	href, ok := document.Find("base[href]").First().Attr("href")
+	if !ok || href == "" {
+		return document.Url
+	}
+	base, err := document.Url.Parse(strings.TrimSpace(href))
+	if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
+		return document.Url
+	}
+	return base
+}
 
 // parses form, input, textarea & select elements
 func ParseFormFields(document *goquery.Document) []navigation.Form {
@@ -34,10 +54,10 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 			if actionUrl.IsAbs() || strings.HasPrefix(action, "//") || strings.HasPrefix(action, "\\") {
 				// keep absolute urls as is
 				_ = action
-			} else if document.Url != nil {
+			} else if base := formActionBase(document); base != nil {
 				// concatenate relative urls with base url
 				// clone base url
-				cloned, err := urlutil.ParseURL(document.Url.String(), true)
+				cloned, err := urlutil.ParseURL(base.String(), true)
 				if err != nil {
 					return
 				}
