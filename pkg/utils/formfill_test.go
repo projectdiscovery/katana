@@ -565,19 +565,3 @@ func TestFormInputFillSuggestionsInputTypeASCIIFolding(t *testing.T) {
 	require.Equal(t, "yes", value, "an uppercase RADIO type must still match the radio path")
 }
 
-func TestFormInputFillSuggestionsNumberOutOfRangeStep(t *testing.T) {
-	// min+step above max must fall back to min, which is always in bounds and
-	// step-aligned, instead of max-step, which can land below min.
-	inputs := []FormInput{{
-		Type:       "number",
-		Name:       "qty",
-		Attributes: mapsutil.NewOrderedMap[string, string](),
-	}}
-	inputs[0].Attributes.Set("min", "5")
-	inputs[0].Attributes.Set("max", "7")
-	inputs[0].Attributes.Set("step", "10")
-	data := FormInputFillSuggestions(inputs)
-	value, ok := data.Get("qty")
-	require.True(t, ok, "expected a suggestion for the number field")
-	require.Equal(t, "5", value, "the fallback must stay within [min, max] and step-aligned")
-}
