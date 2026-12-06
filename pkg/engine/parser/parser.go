@@ -667,16 +667,21 @@ func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
 	return submitter
 }
 
-// bodyButtonFormactionTagParser parses button formaction tags from the
-// response. The formaction URL is always discovered; the form submission
-// itself is only simulated when automatic form filling is enabled, asking d
-// about fields the rules cannot fill
-func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
+// bodyFormactionTagParser parses formaction tags from submit buttons,
+// including button elements and submit or image input elements.
+// The formaction URL is always discovered; the form submission itself is only
+// simulated when automatic form filling is enabled, asking d about fields the
+// rules cannot fill.
+func bodyFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
 	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-		resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
+		resp.Reader.Find("button[formaction], input[type='submit' i][formaction], input[type='image' i][formaction]").Each(func(i int, item *goquery.Selection) {
 			src, ok := item.Attr("formaction")
 			if !ok || src == "" {
 				return
+			}
+			tag := "button"
+			if item.Is("input") {
+				tag = "input"
 			}
 			actionURL := documentURL(src, resp)
 			if actionURL == "" {
@@ -684,14 +689,13 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			}
 
 			// Without automatic form filling the formaction is only discovered
-			// as a URL, never submitted. The same applies to buttons that cannot
-			// be submitters: a disabled button cannot be activated, and while a
-			// missing or invalid type defaults to submit, button and reset never
-			// submit.
-			buttonType := strings.ToLower(item.AttrOr("type", ""))
+			// as a URL, never submitted. The same applies to controls that
+			// cannot be activated: disabled controls cannot submit, and while a
+			// missing or invalid button type defaults to submit, button and
+			// reset never submit.
 			_, disabled := item.Attr("disabled")
-			if !automaticFormFill || disabled || buttonType == "button" || buttonType == "reset" {
-				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+			if !automaticFormFill || disabled || !isSubmitButton(item) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
 
@@ -699,7 +703,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			// is only discovered
 			form := formOwner(resp.Reader.Selection, item)
 			if form == nil {
-				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
 
@@ -724,7 +728,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				RootHostname: resp.RootHostname,
 				Depth:        resp.Depth,
 				Source:       resp.Resp.Request.URL.String(),
-				Tag:          "button",
+				Tag:          tag,
 				Attribute:    "formaction",
 			}
 
@@ -764,9 +768,11 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 					writeField(key, value)
 					return true
 				})
-				// the activated submit button contributes its own name/value,
-				// appended to the data set without replacing existing fields
-				if name, ok := item.Attr("name"); ok && name != "" {
+				// The activated submit button contributes its own name/value,
+				// appended to the data set without replacing existing fields.
+				// Image submit inputs do not contribute a regular name/value.
+				isImageSubmit := item.Is("input") && strings.EqualFold(item.AttrOr("type", ""), "image")
+				if name, ok := item.Attr("name"); ok && name != "" && !isImageSubmit {
 					value, _ := item.Attr("value")
 					if isMultipartForm {
 						_ = multipartWriter.WriteField(name, value)
