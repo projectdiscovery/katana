@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
@@ -20,7 +21,9 @@ import (
 // origin's directives into the results. In-scope redirects (here the same
 // host) keep working.
 func TestRobotsTxtRedirectStaysInScope(t *testing.T) {
+	var evilHits atomic.Int32
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
 		_, _ = fmt.Fprintln(w, "User-agent: *\nDisallow: /secret-from-evil")
 	}))
 	defer evil.Close()
@@ -37,6 +40,7 @@ func TestRobotsTxtRedirectStaysInScope(t *testing.T) {
 	for _, r := range reqs {
 		require.NotContains(t, r.URL, "secret-from-evil", "an out-of-scope redirect must not leak another origin's directives")
 	}
+	require.Zero(t, evilHits.Load(), "an out-of-scope redirect target must not receive any request")
 }
 
 // The common example.com to www.example.com handoff on the seed /robots.txt
@@ -94,7 +98,9 @@ func TestRobotsTxtRedirectToSameDomainIsFollowed(t *testing.T) {
 }
 
 func TestSitemapXmlRedirectStaysInScope(t *testing.T) {
+	var evilHits atomic.Int32
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
 		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><urlset><url><loc>%s/secret-from-evil</loc></url></urlset>`, evilURL(r))
 	}))
 	defer evil.Close()
@@ -111,6 +117,7 @@ func TestSitemapXmlRedirectStaysInScope(t *testing.T) {
 	for _, r := range reqs {
 		require.False(t, strings.Contains(r.URL, "secret-from-evil"), "an out-of-scope redirect must not leak another origin's sitemap URLs")
 	}
+	require.Zero(t, evilHits.Load(), "an out-of-scope redirect target must not receive any request")
 }
 
 func evilURL(r *http.Request) string {
