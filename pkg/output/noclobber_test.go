@@ -3,6 +3,7 @@ package output
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,10 @@ func TestCreateDirNameNoClobberPicksNextNumber(t *testing.T) {
 	require.Equal(t, filepath.Join(base, "katana_response2"), createDirNameNoClobber(dir))
 }
 
-func TestCreateDirNameNoClobberUnreadableParent(t *testing.T) {
+func TestCreateDirNameNoClobberUnlistableParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod-based permission setup is not effective on windows")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("root can list any directory")
 	}
@@ -30,7 +34,28 @@ func TestCreateDirNameNoClobberUnreadableParent(t *testing.T) {
 	require.NoError(t, os.Chmod(parent, 0111))
 	defer func() { _ = os.Chmod(parent, 0755) }()
 
-	// the sibling directories cannot be listed, so the store must stay in
-	// the requested directory rather than escaping into the working dir
+	// an execute-only parent cannot be listed, but its entries can still be
+	// probed, so a numbered sibling must be picked instead of clobbering
+	// the existing directory
+	require.Equal(t, filepath.Join(parent, "katana_response1"), createDirNameNoClobber(dir))
+}
+
+func TestCreateDirNameNoClobberInaccessibleParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod-based permission setup is not effective on windows")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root can access any directory")
+	}
+	base := t.TempDir()
+	parent := filepath.Join(base, "parent")
+	dir := filepath.Join(parent, "katana_response")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0644))
+	require.NoError(t, os.Chmod(parent, 0000))
+	defer func() { _ = os.Chmod(parent, 0755) }()
+
+	// neither the parent nor its entries can be inspected; keep the
+	// requested directory rather than escaping into the working dir
 	require.Equal(t, dir, createDirNameNoClobber(dir))
 }
