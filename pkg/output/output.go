@@ -357,7 +357,10 @@ func createDirNameNoClobber(dir string) string {
 	parentDir, dirName := filepath.Dir(dir), filepath.Base(dir)
 	entries, err := os.ReadDir(parentDir)
 	if err != nil {
-		return dirName
+		// the sibling directories cannot be listed, so no numbered variant
+		// can be picked; keep the requested directory, not its bare base
+		// name, which would escape into the working directory
+		return dir
 	}
 
 	highestNum := 0
