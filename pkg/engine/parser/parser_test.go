@@ -69,6 +69,19 @@ func TestBodyParsers(t *testing.T) {
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		navigationRequests = bodyATagParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/a/ping.found", navigationRequests[0].URL, "could not get correct url")
+
+		// ping holds a space-separated set of URLs: each one is discovered
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<a ping="/test/html/body/a/ping1.found /test/html/body/a/ping2.found">`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyATagParser(resp)
+		var pings []string
+		for _, req := range navigationRequests {
+			pings = append(pings, req.URL)
+		}
+		require.Equal(t, []string{
+			"https://security-crawl-maze.app/test/html/body/a/ping1.found",
+			"https://security-crawl-maze.app/test/html/body/a/ping2.found",
+		}, pings, "every URL in a ping attribute should be crawled")
 	})
 	t.Run("background", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<body background=\"/test/html/body/background.found\"></body>"))
@@ -95,6 +108,20 @@ func TestBodyParsers(t *testing.T) {
 				got = append(got, req.URL)
 			}
 			require.Contains(t, got, "https://security-crawl-maze.app/test/html/body/map/area/ping.found", "could not get correct url")
+		})
+		t.Run("ping-multiple", func(t *testing.T) {
+			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<map name="map">
+		<area ping="/test/html/body/map/area/ping1.found /test/html/body/map/area/ping2.found" shape="rect" coords="0,0,150,150">
+	  </map>`))
+			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+			var got []string
+			for _, req := range bodyMapAreaTagParser(resp) {
+				got = append(got, req.URL)
+			}
+			require.Equal(t, []string{
+				"https://security-crawl-maze.app/test/html/body/map/area/ping1.found",
+				"https://security-crawl-maze.app/test/html/body/map/area/ping2.found",
+			}, got, "every URL in a ping attribute should be crawled")
 		})
 		t.Run("href", func(t *testing.T) {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<map name="map">
