@@ -59,6 +59,12 @@ func TestParseRefreshTag(t *testing.T) {
 		{header: "0; curl=/x", expected: "curl=/x"},
 		{header: "0; my_url=/x", expected: "my_url=/x"},
 		{header: "5; noturl=/fake and url=/real", expected: "noturl=/fake and url=/real"},
+		// the time needs a separator, whitespace or the end after it
+		{header: "0/x", expected: ""},
+		{header: "0url=/x", expected: ""},
+		{header: "0; /x", expected: "/x"},
+		{header: "0 /x", expected: "/x"},
+		{header: "0,/x", expected: "/x"},
 	}
 	for _, tt := range tests {
 		require.Equal(t, tt.expected, ParseRefreshTag(tt.header), "could not parse refresh header %q", tt.header)
