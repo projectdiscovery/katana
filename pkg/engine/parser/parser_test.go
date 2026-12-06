@@ -1241,3 +1241,27 @@ func TestButtonFormactionResolvesAgainstBaseHref(t *testing.T) {
 		})
 	}
 }
+
+func TestGetFormReplacesActionQuery(t *testing.T) {
+	// A GET form submission replaces the action URL's query with the form
+	// data set; it does not merge them (whatwg form submission algorithm).
+	parsed, err := urlutil.Parse("https://example.com/dir/")
+	require.NoError(t, err)
+	documentReader, err := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/search?sort=asc" method="GET"><input type="text" name="q" value="x"></form>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	navigationRequests := bodyFormTagParser(nil)(resp)
+	require.Len(t, navigationRequests, 1)
+	require.Equal(t, "https://example.com/search?q=x", navigationRequests[0].URL, "GET submission must replace the action query, not merge it")
+}
+
+func TestGetFormactionReplacesActionQuery(t *testing.T) {
+	parsed, err := urlutil.Parse("https://example.com/dir/")
+	require.NoError(t, err)
+	documentReader, err := goquery.NewDocumentFromReader(strings.NewReader(`<form method="GET"><input type="text" name="a" value="1"><button formaction="/act?keep=no" type="submit">GO</button></form>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
+	require.Len(t, navigationRequests, 1)
+	require.Equal(t, "https://example.com/act?a=1", navigationRequests[0].URL, "a GET formaction submission must replace the formaction query, not merge it")
+}
