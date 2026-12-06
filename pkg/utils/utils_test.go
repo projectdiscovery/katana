@@ -54,6 +54,10 @@ func TestParseRefreshTag(t *testing.T) {
 		{header: "0; url=/login?url=/home", expected: "/login?url=/home"},
 		{header: "0; url=", expected: ""},
 		{header: "10", expected: ""},
+		// the url keyword must not continue a longer word: there is no
+		// keyword in curl=..., and the real keyword wins over a decoy
+		{header: "0; curl=/x", expected: ""},
+		{header: "5; noturl=/fake and url=/real", expected: "/real"},
 	}
 	for _, tt := range tests {
 		require.Equal(t, tt.expected, ParseRefreshTag(tt.header), "could not parse refresh header %q", tt.header)

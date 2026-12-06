@@ -100,13 +100,38 @@ func closingQuote(value string, from int) int {
 	return -1
 }
 
+
+// refreshURLKeyword returns the start of the "url" keyword in a refresh
+// value, or -1. The keyword is matched case-insensitively and only where it
+// does not continue a longer word: "curl=/x" or "noturl=/y" carry no url
+// keyword, and a browser does not follow them.
+func refreshURLKeyword(value string) int {
+	lower := strings.ToLower(value)
+	for i := 0; i+len("url") <= len(lower); i++ {
+		if lower[i:i+len("url")] != "url" {
+			continue
+		}
+		if i > 0 && isASCIILetterOrDigit(lower[i-1]) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// isASCIILetterOrDigit reports whether b is an ASCII letter or digit, the
+// characters that would make "url" part of a longer word.
+func isASCIILetterOrDigit(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
 // ParseRefreshTag parses refresh tag values returning found urls
 //
 // The "url" keyword is matched case-insensitively, whitespace around "=" is
 // allowed and the target may be wrapped in single or double quotes, as in
 // "0; URL='/next'".
 func ParseRefreshTag(value string) string {
-	idx := strings.Index(strings.ToLower(value), "url")
+	idx := refreshURLKeyword(value)
 	if idx == -1 {
 		return ""
 	}
