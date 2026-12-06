@@ -948,6 +948,19 @@ func TestFormSubmitterRules(t *testing.T) {
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/form-default-submitter.found?a=1&go=Go", navigationRequests[0].URL, "the default submitter must contribute its name/value, other submitters must not")
 	})
+	t.Run("a button element of type image is an ordinary submit button", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/button-image.found" method="GET"><input type="text" name="a" value="1"><button type="image" name="go" value="Go">GO</button></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/button-image.found?a=1&go=Go", navigationRequests[0].URL, "the button must contribute its name/value")
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/form.found" method="GET"><input type="text" name="a" value="1"><button type="image" name="go" value="Go" formaction="/test/button-image-formaction.found">GO</button></form>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/button-image-formaction.found?a=1&go=Go", navigationRequests[0].URL, "the formaction button must contribute its name/value")
+	})
 	t.Run("an empty form attribute means no form owner", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button form=\"\" formaction=\"/test/no-owner.found\" type=\"submit\">GO</button></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}

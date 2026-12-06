@@ -650,6 +650,13 @@ func isSubmitButton(item *goquery.Selection) bool {
 	return item.Is("button") && itemType != "button" && itemType != "reset"
 }
 
+// isImageInput reports whether a control is an image button, which submits
+// click coordinates instead of a name/value pair. A button element with
+// type="image" has an invalid type, so it is an ordinary submit button.
+func isImageInput(item *goquery.Selection) bool {
+	return item.Is("input") && strings.EqualFold(item.AttrOr("type", ""), "image")
+}
+
 // defaultSubmitter returns the first submit button in tree order whose form
 // owner is form, including buttons outside it linked via the form attribute
 func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
@@ -769,7 +776,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				// the activated submit button contributes its own name/value,
 				// appended to the data set without replacing existing fields
 				// (an image button submits coordinates instead, which are not simulated)
-				if name, ok := item.Attr("name"); ok && name != "" && !strings.EqualFold(item.AttrOr("type", ""), "image") {
+				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
 					if isMultipartForm {
 						_ = multipartWriter.WriteField(name, value)
@@ -871,7 +878,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 				submitter = nil
 			}
 		}
-		submitterEntry := submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image")
+		submitterEntry := submitter != nil && !isImageInput(submitter)
 		if submitter != nil && submitter.AttrOr("formaction", "") != "" {
 			submitterEntry = false
 		} else if submitter != nil {
