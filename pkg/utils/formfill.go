@@ -135,8 +135,9 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 	data := mapsutil.NewOrderedMap[string, string]()
 
 	// Fill checkboxes and radioboxes first or default values first
+	// (the html input type is ASCII case-insensitive, so match it in lowercase)
 	for _, input := range inputs {
-		switch input.Type {
+		switch strings.ToLower(input.Type) {
 		case "radio":
 			// Use a single radio name per value
 			if !data.Has(input.Name) {
@@ -169,7 +170,7 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 		if input.Value != "" {
 			continue
 		}
-		switch input.Type {
+		switch strings.ToLower(input.Type) {
 		case "color":
 			data.Set(input.Name, FormData.Color)
 		case "number", "range":
