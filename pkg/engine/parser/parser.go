@@ -828,7 +828,9 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				case http.MethodGet:
 					parsed, err := urlutil.Parse(actionURL)
 					if err == nil {
-						parsed.Params.Merge(queryValuesWriter.Encode())
+						// a GET submission replaces the action URL's query with
+						// the form data set instead of merging them
+						parsed.Params = queryValuesWriter
 						req.URL = parsed.String()
 					}
 				case http.MethodPost:
@@ -1017,7 +1019,9 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		}
 		switch method {
 		case "GET":
-			parsed.Params.Merge(queryValuesWriter.Encode())
+			// a GET submission replaces the action URL's query with
+			// the form data set instead of merging them
+			parsed.Params = queryValuesWriter
 			req.URL = parsed.String()
 		case "POST":
 			if multipartWriter != nil {
