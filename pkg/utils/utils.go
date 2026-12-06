@@ -100,21 +100,71 @@ func closingQuote(value string, from int) int {
 	return -1
 }
 
+// refreshTarget returns the start of the target in a refresh value, following
+// the WHATWG refresh parsing: an optional time, an optional ";" or "," and an
+// optional "url=" prefix. The keyword is only recognised there, so "0; curl=/x"
+// has the target "curl=/x". Indexes always refer to value itself.
+func refreshTarget(value string) int {
+	skipSpace := func(i int) int {
+		for i < len(value) && isRefreshSpace(value[i]) {
+			i++
+		}
+		return i
+	}
+	i := skipSpace(0)
+	start := i
+	for i < len(value) && (value[i] >= '0' && value[i] <= '9' || value[i] == '.') {
+		i++
+	}
+	hasTime := i > start
+	i = skipSpace(i)
+	if i < len(value) && (value[i] == ';' || value[i] == ',') {
+		i = skipSpace(i + 1)
+	}
+	if i+len("url") <= len(value) && asciiEqualFold(value[i:i+len("url")], "url") {
+		j := skipSpace(i + len("url"))
+		if j < len(value) && value[j] == '=' {
+			return skipSpace(j + 1)
+		}
+	}
+	if !hasTime {
+		return -1
+	}
+	return i
+}
+
+func isRefreshSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+// asciiEqualFold compares s with the lowercase ASCII string lower.
+func asciiEqualFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseRefreshTag parses refresh tag values returning found urls
 //
 // The "url" keyword is matched case-insensitively, whitespace around "=" is
 // allowed and the target may be wrapped in single or double quotes, as in
 // "0; URL='/next'".
 func ParseRefreshTag(value string) string {
-	idx := strings.Index(strings.ToLower(value), "url")
+	idx := refreshTarget(value)
 	if idx == -1 {
 		return ""
 	}
-	chunk := strings.TrimSpace(value[idx+len("url"):])
-	if !strings.HasPrefix(chunk, "=") {
-		return ""
-	}
-	chunk = strings.TrimSpace(chunk[1:])
+	chunk := value[idx:]
 	if chunk != "" && (chunk[0] == '"' || chunk[0] == '\'') {
 		quote := chunk[0]
 		chunk = chunk[1:]
