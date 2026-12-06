@@ -29,10 +29,11 @@ func formActionBase(document *goquery.Document) (*url.URL, bool) {
 		href, found = s.Attr("href")
 		return false
 	})
+	href = strings.TrimSpace(href)
 	if !found || href == "" {
 		return document.Url, false
 	}
-	base, err := document.Url.Parse(strings.TrimSpace(href))
+	base, err := document.Url.Parse(href)
 	if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
 		return document.Url, false
 	}
@@ -71,7 +72,11 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 					return
 				}
 
-				if strings.HasPrefix(action, "/") {
+				if rel, err := url.Parse(action); hasBase && strings.HasPrefix(action, "/") && err == nil {
+					// a root-relative action keeps the base's scheme and host but not
+					// its query or fragment, like a browser
+					action = base.ResolveReference(rel).String()
+				} else if strings.HasPrefix(action, "/") {
 					// relative path
 					// 	<form action=/root_rel></form> => https://example.com/root_rel
 					_ = cloned.UpdateRelPath(action, true)
