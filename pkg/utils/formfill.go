@@ -178,7 +178,9 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 			step := getIntWithdefault(&input, "step", 1)
 			val := min + step
 			if val > max {
-				val = max - step
+				// min is the step base: it is always in bounds and
+				// step-aligned, while max-step can fall below min.
+				val = min
 			}
 			data.Set(input.Name, strconv.Itoa(val))
 		default:
