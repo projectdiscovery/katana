@@ -657,6 +657,27 @@ func isImageInput(item *goquery.Selection) bool {
 	return item.Is("input") && strings.EqualFold(item.AttrOr("type", ""), "image")
 }
 
+// isDisabledControl reports whether a control is disabled: it has the disabled
+// attribute itself, or sits inside a disabled fieldset, except in that
+// fieldset's first legend child
+func isDisabledControl(item *goquery.Selection) bool {
+	if _, disabled := item.Attr("disabled"); disabled {
+		return true
+	}
+	disabled := false
+	item.ParentsFiltered("fieldset").EachWithBreak(func(_ int, fieldset *goquery.Selection) bool {
+		if _, ok := fieldset.Attr("disabled"); !ok {
+			return true
+		}
+		if legend := fieldset.ChildrenFiltered("legend").First(); legend.Length() > 0 && legend.HasSelection(item).Length() > 0 {
+			return true
+		}
+		disabled = true
+		return false
+	})
+	return disabled
+}
+
 // defaultSubmitter returns the first submit button in tree order whose form
 // owner is form, including buttons outside it linked via the form attribute
 func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
@@ -698,8 +719,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			// missing or invalid type defaults to submit, button and reset never
 			// submit.
 			buttonType := strings.ToLower(item.AttrOr("type", ""))
-			_, disabled := item.Attr("disabled")
-			if !automaticFormFill || disabled || buttonType == "button" || buttonType == "reset" {
+			if !automaticFormFill || isDisabledControl(item) || buttonType == "button" || buttonType == "reset" {
 				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
@@ -874,7 +894,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// without one, its formmethod and formenctype override the form's
 		submitter := defaultSubmitter(resp.Reader.Selection, item)
 		if submitter != nil {
-			if _, disabled := submitter.Attr("disabled"); disabled {
+			if isDisabledControl(submitter) {
 				submitter = nil
 			}
 		}
