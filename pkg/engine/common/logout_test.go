@@ -23,6 +23,10 @@ func TestIsLogoutURL(t *testing.T) {
 		"https://example.com/de/abmelden",
 		"https://example.com/%6Cogout",
 		"https://example.com/index.php?action=%6Cogout",
+		"https://example.com/doLogout",
+		"https://example.com/userlogout.php",
+		"https://example.com/adminLogout",
+		"https://example.com/memberSignOut.do",
 	}
 	for _, u := range logout {
 		require.True(t, isLogoutURL(u), u)
@@ -33,7 +37,6 @@ func TestIsLogoutURL(t *testing.T) {
 		"https://example.com/blog/%256Cogout",
 		"https://example.com/blog-out-of-office",
 		"https://example.com/catalog_outlet",
-		"https://example.com/dialogout",
 		"https://example.com/disconnected-states",
 		"https://example.com/docs/terminate-contract",
 		"https://example.com/ukraine-sairam",

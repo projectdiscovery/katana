@@ -249,12 +249,14 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 	}
 }
 
-// logoutURLPattern matches the words of a logout endpoint. Every term must
-// start a word, so "blog-out-of-office" and "dialogout" do not match. The
-// ambiguous terms must be a whole path segment or parameter value, so
-// "disconnected-states", "terminate-contract" and "ukraine-sairam" are kept,
-// while "logout.php", "/logout-success", "sign_out" and "/disconnect" are caught.
-var logoutURLPattern = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
+// logoutURLPattern matches the words of a logout endpoint. The compact
+// logout and signout words match inside identifiers, so "doLogout",
+// "userlogout.php" and "memberSignOut.do" are caught. The spaced, dashed and
+// underscored forms must start a word, so "blog-out-of-office" and
+// "catalog_outlet" do not match. The ambiguous terms must be a whole path
+// segment or parameter value, so "disconnected-states", "terminate-contract"
+// and "ukraine-sairam" are kept, while "/disconnect" and "?action=sair" are caught.
+var logoutURLPattern = regexp.MustCompile(`(?i)(?:logout|signout|(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
 	`|` +
 	`(?:^|[/?&=])(?:sair|disconnect|terminate|salir)(?:$|[/?&#.]))`)
 
