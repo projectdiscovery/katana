@@ -31,7 +31,7 @@ func TestMakeRequestHostHeaderCaseInsensitive(t *testing.T) {
 			var gotHost string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotHost = r.Host
-				fmt.Fprintln(w, "ok")
+				_, _ = fmt.Fprintln(w, "ok")
 			}))
 			defer srv.Close()
 
@@ -40,8 +40,8 @@ func TestMakeRequestHostHeaderCaseInsensitive(t *testing.T) {
 				Headers: tc.crawlerHeaders,
 				Options: &types.CrawlerOptions{Options: &types.Options{BodyReadSize: 1 << 20, DisableUniqueFilter: true}},
 			}}
-			if c.Shared.Headers == nil {
-				c.Shared.Headers = map[string]string{}
+			if c.Headers == nil {
+				c.Headers = map[string]string{}
 			}
 			session := &common.CrawlSession{Ctx: context.Background(), HttpClient: client}
 			_, err := c.makeRequest(session, &navigation.Request{Method: "GET", URL: srv.URL, Headers: tc.requestHeaders})
