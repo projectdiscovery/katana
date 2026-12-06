@@ -27,6 +27,14 @@ func TestIsLogoutURL(t *testing.T) {
 		"https://example.com/userlogout.php",
 		"https://example.com/adminLogout",
 		"https://example.com/memberSignOut.do",
+		"https://example.com/api/doLogout",
+		// camel case wins over the ordinary word dialog
+		"https://example.com/diaLogout",
+		"https://example.com/page?logout",
+		"https://example.com/page?logout=1",
+		"https://example.com/page?doLogout=1",
+		"https://example.com/index.php?action=user_logout",
+		"https://example.com/index.php?action=SignOut",
 	}
 	for _, u := range logout {
 		require.True(t, isLogoutURL(u), u)
@@ -36,6 +44,12 @@ func TestIsLogoutURL(t *testing.T) {
 		// a path is decoded once: %256C is a literal %6C, not an "l"
 		"https://example.com/blog/%256Cogout",
 		"https://example.com/blog-out-of-office",
+		"https://example.com/dialogout",
+		// pages that only mention the word
+		"https://example.com/blog/logout-best-practices",
+		"https://example.com/docs/api/logout",
+		"https://example.com/page?ref=logout-banner",
+		"https://example.com/page?utm_campaign=sign-out-offer",
 		"https://example.com/catalog_outlet",
 		"https://example.com/disconnected-states",
 		"https://example.com/docs/terminate-contract",

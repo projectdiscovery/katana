@@ -29,6 +29,8 @@ func TestAuthCrawlSkipsLogoutEndpoints(t *testing.T) {
 				<a href="/userlogout.php">out</a>
 				<a href="/memberSignOut.do">out</a>
 				<a href="/profile">profile</a>
+				<a href="/blog/logout-best-practices">article</a>
+				<a href="/settings?ref=logout-banner">settings</a>
 			</body></html>`)
 			return
 		}
@@ -61,6 +63,8 @@ func TestAuthCrawlSkipsLogoutEndpoints(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.True(t, requested["/profile"], "ordinary links are still crawled")
+	require.True(t, requested["/blog/logout-best-practices"], "an article about logout is still crawled")
+	require.True(t, requested["/settings"], "a page that only mentions logout in a parameter is still crawled")
 	require.False(t, requested["/doLogout"], "doLogout must not be requested")
 	require.False(t, requested["/userlogout.php"], "userlogout.php must not be requested")
 	require.False(t, requested["/memberSignOut.do"], "memberSignOut.do must not be requested")

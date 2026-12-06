@@ -249,35 +249,127 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 	}
 }
 
-// logoutURLPattern matches the words of a logout endpoint. The compact
-// logout and signout words match inside identifiers, so "doLogout",
-// "userlogout.php" and "memberSignOut.do" are caught. The spaced, dashed and
-// underscored forms must start a word, so "blog-out-of-office" and
+// logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
+// and underscored forms must start a word, so "blog-out-of-office" and
 // "catalog_outlet" do not match. The ambiguous terms must be a whole path
 // segment or parameter value, so "disconnected-states", "terminate-contract"
 // and "ukraine-sairam" are kept, while "/disconnect" and "?action=sair" are caught.
-var logoutURLPattern = regexp.MustCompile(`(?i)(?:logout|signout|(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
+var logoutURLPattern = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:log[\s_-]?out|sign[\s_-]?out|signout|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sign[\s_-]?off)` +
 	`|` +
 	`(?:^|[/?&=])(?:sair|disconnect|terminate|salir)(?:$|[/?&#.]))`)
 
+// logoutValuePattern matches a parameter value that is a logout word on its
+// own, such as action=logout.
+var logoutValuePattern = regexp.MustCompile(`(?i)^(?:log[\s_-]?out|sign[\s_-]?out|sign[\s_-]?off|deconnexion|cerrar[\s_-]?sesion|abmelden|uitloggen|ausloggen|end[\s_-]?session|desconectar|afmelden|wyloguj|sair|disconnect|terminate|salir)$`)
+
+var (
+	compactLogoutPattern = regexp.MustCompile(`(?i)logout|signout`)
+	singleTokenPattern   = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+)
+
+// logoutWordPrefixes are the beginnings of ordinary words that end in "log",
+// so "dialogout" is the word dialog and not a logout.
+var logoutWordPrefixes = []string{"dia", "cata", "ana", "mono", "epi", "travel"}
+
+// contentSections are the first-level path segments of pages about a topic.
+// A logout word below one of them names an article, such as
+// /blog/logout-best-practices, and not an endpoint.
+var contentSections = map[string]struct{}{
+	"blog": {}, "blogs": {}, "docs": {}, "documentation": {}, "articles": {},
+	"article": {}, "news": {}, "posts": {}, "guides": {}, "tutorials": {},
+	"wiki": {}, "learn": {},
+}
+
+func isAlnumByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// hasCompactLogout reports whether s holds the compact logout or signout word
+// inside an identifier, such as doLogout, userlogout.php or memberSignOut.do.
+func hasCompactLogout(s string) bool {
+	for _, loc := range compactLogoutPattern.FindAllStringIndex(s, -1) {
+		if loc[0] == 0 || !isAlnumByte(s[loc[0]-1]) {
+			return true
+		}
+		prev, first := s[loc[0]-1], s[loc[0]]
+		// camel case: the word starts with a capital after a lower case letter
+		if prev >= 'a' && prev <= 'z' && first >= 'A' && first <= 'Z' {
+			return true
+		}
+		if !strings.EqualFold(s[loc[0]:loc[1]], "logout") {
+			return true
+		}
+		prefix := strings.ToLower(s[:loc[0]])
+		ordinary := false
+		for _, p := range logoutWordPrefixes {
+			if strings.HasSuffix(prefix, p) {
+				ordinary = true
+				break
+			}
+		}
+		if !ordinary {
+			return true
+		}
+	}
+	return false
+}
+
+func isLogoutSegment(segment string) bool {
+	return hasCompactLogout(segment) || logoutURLPattern.MatchString(segment)
+}
+
+func isLogoutPath(path string) bool {
+	for i, segment := range strings.Split(strings.Trim(path, "/"), "/") {
+		if i == 0 {
+			if _, ok := contentSections[strings.ToLower(segment)]; ok {
+				return false
+			}
+		}
+		if isLogoutSegment(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLogoutQuery(rawQuery string) bool {
+	unescape := func(v string) string {
+		if u, err := url.QueryUnescape(v); err == nil {
+			return u
+		}
+		return v
+	}
+	for _, pair := range strings.Split(rawQuery, "&") {
+		name, value, hasValue := strings.Cut(pair, "=")
+		if isLogoutSegment(unescape(name)) {
+			return true
+		}
+		if !hasValue {
+			continue
+		}
+		// a value counts when it is a logout word or an identifier such as
+		// do_logout, and not when it only mentions the word, as in
+		// ref=logout-banner
+		value = unescape(value)
+		if logoutValuePattern.MatchString(value) || (singleTokenPattern.MatchString(value) && hasCompactLogout(value)) {
+			return true
+		}
+	}
+	return false
+}
+
 // isLogoutURL reports whether the path or query of rawURL names a logout
 // endpoint. The host is not checked, since a name such as logout.example.com
-// says nothing about the page being requested.
+// says nothing about the page being requested. Pages that only mention the
+// word, such as /blog/logout-best-practices or ?ref=logout-banner, are kept.
 func isLogoutURL(rawURL string) bool {
-	target := rawURL
+	path, query, _ := strings.Cut(rawURL, "?")
 	if u, err := url.Parse(rawURL); err == nil {
 		// u.Path is already decoded: decoding it again would turn a literal
 		// "%2F" or "%25" of the path into something it never was
-		target = u.Path
-		if u.RawQuery != "" {
-			query := u.RawQuery
-			if unescaped, err := url.QueryUnescape(query); err == nil {
-				query = unescaped
-			}
-			target += "?" + query
-		}
+		path, query = u.Path, u.RawQuery
 	}
-	return logoutURLPattern.MatchString(target)
+	return isLogoutPath(path) || isLogoutQuery(query)
 }
 
 func (s *Shared) DomainCounter(domain string) *atomic.Int64 {
