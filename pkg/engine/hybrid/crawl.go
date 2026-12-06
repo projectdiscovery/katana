@@ -230,6 +230,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 		if parse && !c.StopForBlock(httpresp, e.Request.URL) {
 			navigationRequests := c.Options.Parser.ParseResponse(resp)
+			if !matchOriginalURL {
+				// the main document is observed once the visit is over
+				c.ObserveDiscoveries(s, navigationRequests)
+			}
 			c.Enqueue(s.Queue, navigationRequests...)
 		}
 

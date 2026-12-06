@@ -161,6 +161,7 @@ CONFIGURATION:
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
    -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
 DEBUG:
    -health-check, -hc        run diagnostic check up
@@ -875,6 +876,7 @@ CONFIGURATION:
    -fsu, -filter-similar         filter crawling of similar looking URLs (e.g., /users/123 and /users/456)
    -fst, -filter-similar-threshold int  number of distinct values before a path position is treated as parameter (default 10)
    -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 ```
 
 ### Connecting to Active Browser Session
