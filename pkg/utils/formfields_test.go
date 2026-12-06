@@ -93,3 +93,37 @@ func TestParseFormFieldsInvalidBaseHref(t *testing.T) {
 	require.Equal(t, 1, len(forms), "found more or less forms than where present")
 	require.Equal(t, "https://example.com/submit", forms[0].Action)
 }
+
+func TestParseFormFieldsBaseHrefInTemplate(t *testing.T) {
+	// a <base> inside <template> is inert and must not be used
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<head><template><base href="https://inert.example.com/"></template></head>
+<body><form action="/submit"></form></body>
+</html>`))
+	require.NoError(t, err, "could not read document")
+
+	document.Url, _ = url.Parse("https://example.com/dir/page")
+	forms := ParseFormFields(document)
+
+	require.Equal(t, 1, len(forms), "found more or less forms than where present")
+	require.Equal(t, "https://example.com/submit", forms[0].Action)
+}
+
+func TestParseFormFieldsBaseHrefFilename(t *testing.T) {
+	// a relative action resolves against a filename base like a browser
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<head><base href="https://x.test/assets/index.html"></head>
+<body>
+	<form action="submit"></form>
+	<form action="../up"></form>
+</body>
+</html>`))
+	require.NoError(t, err, "could not read document")
+
+	document.Url, _ = url.Parse("https://example.com/dir/page")
+	forms := ParseFormFields(document)
+
+	require.Equal(t, 2, len(forms), "found more or less forms than where present")
+	require.Equal(t, "https://x.test/assets/submit", forms[0].Action)
+	require.Equal(t, "https://x.test/up", forms[1].Action)
+}
