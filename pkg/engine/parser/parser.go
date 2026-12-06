@@ -282,9 +282,8 @@ func bodyATagParser(resp *navigation.Response) (navigationRequests []*navigation
 		if ok && href != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(href, "a", "href", resp))
 		}
-		ping, ok := item.Attr("ping")
-		if ok && ping != "" {
-			navigationRequests = append(navigationRequests, newDocumentRequest(ping, "a", "ping", resp))
+		if ping, ok := item.Attr("ping"); ok {
+			navigationRequests = append(navigationRequests, pingRequests(ping, "a", resp)...)
 		}
 	})
 	return
@@ -542,6 +541,28 @@ func bodyBlockquoteCiteTagParser(resp *navigation.Response) (navigationRequests 
 	return
 }
 
+
+// pingRequests returns one request per URL in a ping attribute. Per the HTML
+// standard ping holds an unordered set of space-separated URLs, so the value
+// is split on ASCII whitespace rather than resolved as a single URL.
+func pingRequests(ping, tag string, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	for _, value := range strings.FieldsFunc(ping, isASCIIWhitespace) {
+		navigationRequests = append(navigationRequests, newDocumentRequest(value, tag, "ping", resp))
+	}
+	return
+}
+
+// isASCIIWhitespace reports whether r is one of the HTML space characters
+// (tab, line feed, form feed, carriage return, space) that separate URLs in
+// a ping attribute.
+func isASCIIWhitespace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\f', '\r', ' ':
+		return true
+	}
+	return false
+}
+
 // bodyMapAreaTagParser parses map area href and ping attributes from response
 func bodyMapAreaTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("area").Each(func(i int, item *goquery.Selection) {
@@ -549,9 +570,8 @@ func bodyMapAreaTagParser(resp *navigation.Response) (navigationRequests []*navi
 		if ok && href != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(href, "area", "href", resp))
 		}
-		ping, ok := item.Attr("ping")
-		if ok && ping != "" {
-			navigationRequests = append(navigationRequests, newDocumentRequest(ping, "area", "ping", resp))
+		if ping, ok := item.Attr("ping"); ok {
+			navigationRequests = append(navigationRequests, pingRequests(ping, "area", resp)...)
 		}
 	})
 	return
