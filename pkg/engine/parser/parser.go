@@ -541,7 +541,6 @@ func bodyBlockquoteCiteTagParser(resp *navigation.Response) (navigationRequests 
 	return
 }
 
-
 // pingRequests returns one request per URL in a ping attribute. Per the HTML
 // standard ping holds an unordered set of space-separated URLs, so the value
 // is split on ASCII whitespace rather than resolved as a single URL.
