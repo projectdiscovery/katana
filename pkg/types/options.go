@@ -132,6 +132,9 @@ type Options struct {
 	HeadlessHybrid bool
 	// AutomaticFormFill enables optional automatic form filling and submission
 	AutomaticFormFill bool
+	// AllowDestructiveActions lets headless crawling click controls and submit
+	// forms that look irreversible, such as delete, pay or log out
+	AllowDestructiveActions bool
 	// FormExtraction enables extraction of form, input, textarea & select elements
 	FormExtraction bool
 	// UseInstalledChrome skips chrome install and use local instance
@@ -269,6 +272,9 @@ type Options struct {
 	RecordedFlow string
 	// MaxDomainPages is the maximum number of pages to crawl per domain (0 = unlimited)
 	MaxDomainPages int
+	// StalePages stops a crawl once this many consecutive pages added no new
+	// path, query parameter or form (0 = never stop early)
+	StalePages int
 }
 
 func (options *Options) ParseCustomHeaders() map[string]string {

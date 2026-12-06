@@ -135,3 +135,24 @@ func TestRobotsTxtSitemapDirectiveOutOfScope(t *testing.T) {
 		require.Equal(t, "127.0.0.1", root)
 	}
 }
+
+// Fields that are not directives are ignored even when their name starts
+// with a directive name, as in "Allowance" (RFC 9309: unmatched fields
+// must be ignored).
+func TestRobotsTxtParseReaderIgnoresUnknownAllowPrefix(t *testing.T) {
+	crawler := &robotsTxtCrawler{}
+
+	content := `User-agent: *
+Allowance: /test/not-a-directive.found
+Allow: /test/real.found`
+	parsed, err := urlutil.Parse("http://localhost/robots.txt")
+	require.Nil(t, err)
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	require.Nil(t, err)
+
+	requests := []string{}
+	for _, navReq := range navigationRequests {
+		requests = append(requests, navReq.URL)
+	}
+	require.Equal(t, []string{"http://localhost/test/real.found"}, requests, "an unknown field is not an allow directive")
+}

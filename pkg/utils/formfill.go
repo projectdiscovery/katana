@@ -97,6 +97,26 @@ func (f *FormFillData) Resolve() {
 }
 
 // FormInput is an input for a form field
+
+// lowerASCII folds ASCII letters only. The html input type keyword match is
+// ASCII case-insensitive, so Unicode case folding must not turn a non-ASCII
+// type into a keyword match (strings.ToLower folds U+0130 İ to 'i', which
+// would match "radİo" as radio while a browser treats it as text).
+func lowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] >= 'A' && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 type FormInput struct {
 	Type       string
 	Name       string
@@ -135,8 +155,9 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 	data := mapsutil.NewOrderedMap[string, string]()
 
 	// Fill checkboxes and radioboxes first or default values first
+	// (the html input type is ASCII case-insensitive, so match it in lowercase)
 	for _, input := range inputs {
-		switch input.Type {
+		switch lowerASCII(input.Type) {
 		case "radio":
 			// Use a single radio name per value
 			if !data.Has(input.Name) {
@@ -169,7 +190,7 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 		if input.Value != "" {
 			continue
 		}
-		switch input.Type {
+		switch lowerASCII(input.Type) {
 		case "color":
 			data.Set(input.Name, FormData.Color)
 		case "number", "range":

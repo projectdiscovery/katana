@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/projectdiscovery/gologger"
@@ -25,6 +26,15 @@ type robotsTxtCrawler struct {
 // Visit visits the provided URL with file crawlers
 func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	URL = strings.TrimSuffix(URL, "/")
+	// the seed fetch must stay in scope across redirects, the same way
+	// referenced sitemaps are scoped: otherwise a cross-origin redirect on
+	// /robots.txt feeds an attacker's directives into the results
+	if r.scope != nil {
+		root := rootHostname(URL)
+		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
+			return r.scope(u, root)
+		})
+	}
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
@@ -101,7 +111,9 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			continue
 		}
 		directive := strings.ToLower(strings.TrimSpace(splitted[0]))
-		if strings.HasPrefix(directive, "allow") || strings.EqualFold(directive, "disallow") {
+		// an unknown field whose name merely starts with allow, such as
+		// "allowance", is not a directive and must be ignored (RFC 9309)
+		if directive == "allow" || directive == "disallow" {
 			value := strings.TrimSpace(splitted[1])
 			if value == "" {
 				continue
