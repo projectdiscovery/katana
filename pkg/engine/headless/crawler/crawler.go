@@ -69,6 +69,10 @@ type Options struct {
 	MaxScrollSteps      int
 	UserDataDir         string
 
+	// AllowDestructiveActions lets the crawler click controls and submit forms
+	// that look irreversible (delete, pay, log out). They are skipped by default.
+	AllowDestructiveActions bool
+
 	// EnableDiagnostics enables the diagnostics mode
 	// which writes diagnostic information to a directory
 	// specified by the DiagnosticsDir optionally.
@@ -614,10 +618,24 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return err
 		}
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+		if !c.options.AllowDestructiveActions && isDestructiveElement(action.Element) {
+			c.logger.Debug("Skipping click on element that looks destructive",
+				slog.String("element", action.Element.String()),
+			)
+			return nil
+		}
 		pTimeout := page.Timeout(c.options.PageMaxTimeout)
 		element, err := pTimeout.ElementX(action.Element.XPath)
 		if err != nil {
 			return err
+		}
+		// a neutral submit control can still post to a destructive target, which
+		// only the browser resolves
+		if !c.options.AllowDestructiveActions && isDestructiveSubmitTarget(element) {
+			c.logger.Debug("Skipping click on control whose submit target looks destructive",
+				slog.String("element", action.Element.String()),
+			)
+			return nil
 		}
 
 		// checked before scrolling, since ScrollIntoView waits for a

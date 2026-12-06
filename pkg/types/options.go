@@ -132,6 +132,9 @@ type Options struct {
 	HeadlessHybrid bool
 	// AutomaticFormFill enables optional automatic form filling and submission
 	AutomaticFormFill bool
+	// AllowDestructiveActions lets headless crawling click controls and submit
+	// forms that look irreversible, such as delete, pay or log out
+	AllowDestructiveActions bool
 	// FormExtraction enables extraction of form, input, textarea & select elements
 	FormExtraction bool
 	// UseInstalledChrome skips chrome install and use local instance
