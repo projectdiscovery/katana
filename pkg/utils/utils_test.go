@@ -54,14 +54,24 @@ func TestParseRefreshTag(t *testing.T) {
 		{header: "0; url=/login?url=/home", expected: "/login?url=/home"},
 		{header: "0; url=", expected: ""},
 		{header: "10", expected: ""},
-		// the url keyword must not continue a longer word: there is no
-		// keyword in curl=..., and the real keyword wins over a decoy
-		{header: "0; curl=/x", expected: ""},
-		{header: "5; noturl=/fake and url=/real", expected: "/real"},
+		// the keyword is only recognised right after the time, so these
+		// are plain targets, as in the WHATWG refresh parsing
+		{header: "0; curl=/x", expected: "curl=/x"},
+		{header: "0; my_url=/x", expected: "my_url=/x"},
+		{header: "5; noturl=/fake and url=/real", expected: "noturl=/fake and url=/real"},
 	}
 	for _, tt := range tests {
 		require.Equal(t, tt.expected, ParseRefreshTag(tt.header), "could not parse refresh header %q", tt.header)
 	}
+}
+
+func TestParseRefreshTagNonASCII(t *testing.T) {
+	// U+023A is 2 bytes and lowercases to a 3-byte rune
+	for _, header := range []string{"0; \u023aurl", "0; curl \u023a url", "\u023aurl=/x"} {
+		require.NotPanics(t, func() { ParseRefreshTag(header) }, "header %q", header)
+	}
+	require.Equal(t, "\u023aurl=/x", ParseRefreshTag("0; \u023aurl=/x"))
+	require.Equal(t, "/x", ParseRefreshTag("0; \u0055RL=/x"))
 }
 
 func TestExtractParentPaths(t *testing.T) {

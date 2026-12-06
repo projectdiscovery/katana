@@ -100,29 +100,58 @@ func closingQuote(value string, from int) int {
 	return -1
 }
 
-
-// refreshURLKeyword returns the start of the "url" keyword in a refresh
-// value, or -1. The keyword is matched case-insensitively and only where it
-// does not continue a longer word: "curl=/x" or "noturl=/y" carry no url
-// keyword, and a browser does not follow them.
-func refreshURLKeyword(value string) int {
-	lower := strings.ToLower(value)
-	for i := 0; i+len("url") <= len(lower); i++ {
-		if lower[i:i+len("url")] != "url" {
-			continue
-		}
-		if i > 0 && isASCIILetterOrDigit(lower[i-1]) {
-			continue
+// refreshTarget returns the start of the target in a refresh value, following
+// the WHATWG refresh parsing: an optional time, an optional ";" or "," and an
+// optional "url=" prefix. The keyword is only recognised there, so "0; curl=/x"
+// has the target "curl=/x". Indexes always refer to value itself.
+func refreshTarget(value string) int {
+	skipSpace := func(i int) int {
+		for i < len(value) && isRefreshSpace(value[i]) {
+			i++
 		}
 		return i
 	}
-	return -1
+	i := skipSpace(0)
+	start := i
+	for i < len(value) && (value[i] >= '0' && value[i] <= '9' || value[i] == '.') {
+		i++
+	}
+	hasTime := i > start
+	i = skipSpace(i)
+	if i < len(value) && (value[i] == ';' || value[i] == ',') {
+		i = skipSpace(i + 1)
+	}
+	if i+len("url") <= len(value) && asciiEqualFold(value[i:i+len("url")], "url") {
+		j := skipSpace(i + len("url"))
+		if j < len(value) && value[j] == '=' {
+			return skipSpace(j + 1)
+		}
+	}
+	if !hasTime {
+		return -1
+	}
+	return i
 }
 
-// isASCIILetterOrDigit reports whether b is an ASCII letter or digit, the
-// characters that would make "url" part of a longer word.
-func isASCIILetterOrDigit(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+func isRefreshSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+// asciiEqualFold compares s with the lowercase ASCII string lower.
+func asciiEqualFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseRefreshTag parses refresh tag values returning found urls
@@ -131,15 +160,11 @@ func isASCIILetterOrDigit(b byte) bool {
 // allowed and the target may be wrapped in single or double quotes, as in
 // "0; URL='/next'".
 func ParseRefreshTag(value string) string {
-	idx := refreshURLKeyword(value)
+	idx := refreshTarget(value)
 	if idx == -1 {
 		return ""
 	}
-	chunk := strings.TrimSpace(value[idx+len("url"):])
-	if !strings.HasPrefix(chunk, "=") {
-		return ""
-	}
-	chunk = strings.TrimSpace(chunk[1:])
+	chunk := value[idx:]
 	if chunk != "" && (chunk[0] == '"' || chunk[0] == '\'') {
 		quote := chunk[0]
 		chunk = chunk[1:]
