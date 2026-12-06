@@ -514,6 +514,22 @@ placeholder: "static-user"
 	})
 }
 
+func TestFormInputFillSuggestionsNumberOutOfRangeStep(t *testing.T) {
+	// min+step above max must fall back to min, which is always in bounds and
+	// step-aligned, instead of max-step, which can land below min.
+	inputs := []FormInput{{
+		Type:       "number",
+		Name:       "qty",
+		Attributes: mapsutil.NewOrderedMap[string, string](),
+	}}
+	inputs[0].Attributes.Set("min", "5")
+	inputs[0].Attributes.Set("max", "7")
+	inputs[0].Attributes.Set("step", "10")
+	data := FormInputFillSuggestions(inputs)
+	value, ok := data.Get("qty")
+	require.True(t, ok, "expected a suggestion for the number field")
+	require.Equal(t, "5", value, "the fallback must stay within [min, max] and step-aligned")
+}
 func TestFormInputFillSuggestionsCaseInsensitiveTypes(t *testing.T) {
 	// the html input type is ASCII case-insensitive: TYPE="NUMBER" is a
 	// number field, so it must not be filled with placeholder text
