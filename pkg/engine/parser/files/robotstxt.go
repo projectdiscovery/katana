@@ -111,7 +111,9 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			continue
 		}
 		directive := strings.ToLower(strings.TrimSpace(splitted[0]))
-		if strings.HasPrefix(directive, "allow") || strings.EqualFold(directive, "disallow") {
+		// an unknown field whose name merely starts with allow, such as
+		// "allowance", is not a directive and must be ignored (RFC 9309)
+		if directive == "allow" || directive == "disallow" {
 			value := strings.TrimSpace(splitted[1])
 			if value == "" {
 				continue
