@@ -513,3 +513,55 @@ placeholder: "static-user"
 		require.Equal(t, "user", values.Get("role"), "select should pick the selected option")
 	})
 }
+
+func TestFormInputFillSuggestionsCaseInsensitiveTypes(t *testing.T) {
+	// the html input type is ASCII case-insensitive: TYPE="NUMBER" is a
+	// number field, so it must not be filled with placeholder text
+	inputs := []FormInput{
+		{Type: "NUMBER", Name: "age", Attributes: mapsutil.NewOrderedMap[string, string]()},
+		{Type: "Color", Name: "fav", Attributes: mapsutil.NewOrderedMap[string, string]()},
+		{Type: "RADIO", Name: "choice", Value: "a", Attributes: mapsutil.NewOrderedMap[string, string]()},
+		{Type: "CHECKBOX", Name: "agree", Value: "yes", Attributes: mapsutil.NewOrderedMap[string, string]()},
+	}
+	data := FormInputFillSuggestions(inputs)
+
+	age, ok := data.Get("age")
+	require.True(t, ok)
+	require.Regexp(t, `^\d+$`, age, "a number input must be filled with a number")
+
+	fav, ok := data.Get("fav")
+	require.True(t, ok)
+	require.Equal(t, FormData.Color, fav)
+
+	choice, ok := data.Get("choice")
+	require.True(t, ok)
+	require.Equal(t, "a", choice)
+
+	agree, ok := data.Get("agree")
+	require.True(t, ok)
+	require.Equal(t, "yes", agree)
+}
+
+func TestFormInputFillSuggestionsInputTypeASCIIFolding(t *testing.T) {
+	// The html input type keyword match is ASCII case-insensitive: U+0130
+	// (LATIN CAPITAL LETTER I WITH DOT ABOVE) must not fold into 'i' and turn
+	// "radİo" into the radio keyword, the way strings.ToLower would. The
+	// radio path keeps the first value per name; the default path lets the
+	// last value win, so two same-named inputs tell the paths apart.
+	inputs := []FormInput{
+		{Type: "radİo", Name: "opt", Value: "red"},
+		{Type: "radİo", Name: "opt", Value: "blue"},
+	}
+	data := FormInputFillSuggestions(inputs)
+	value, ok := data.Get("opt")
+	require.True(t, ok, "expected a suggestion for the field")
+	require.Equal(t, "blue", value, "a non-ASCII type must follow the default fill path, not the radio path")
+
+	// ASCII case-insensitivity still applies.
+	inputs = []FormInput{{Type: "RADIO", Name: "opt", Value: "yes"}}
+	data = FormInputFillSuggestions(inputs)
+	value, ok = data.Get("opt")
+	require.True(t, ok, "expected a suggestion for the radio field")
+	require.Equal(t, "yes", value, "an uppercase RADIO type must still match the radio path")
+}
+
