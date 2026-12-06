@@ -127,3 +127,39 @@ func TestParseFormFieldsBaseHrefFilename(t *testing.T) {
 	require.Equal(t, "https://x.test/assets/submit", forms[0].Action)
 	require.Equal(t, "https://x.test/up", forms[1].Action)
 }
+
+// a root-relative action takes the base's scheme and host, not its query or
+// fragment; a query or fragment written in the action is kept
+func TestParseFormFieldsBaseHrefRootRelativeDropsBaseQuery(t *testing.T) {
+	for _, tc := range []struct{ action, want string }{
+		{"/root", "https://cdn.example.com/root"},
+		{"/root?z=2", "https://cdn.example.com/root?z=2"},
+		{"/root#g", "https://cdn.example.com/root#g"},
+	} {
+		document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<head><base href="https://cdn.example.com/dir/?q=1#f"></head>
+<body><form action="` + tc.action + `"><input name="a"></form></body>
+</html>`))
+		require.NoError(t, err, "could not read document")
+		document.Url, _ = url.Parse("https://example.com/page")
+
+		forms := ParseFormFields(document)
+		require.Len(t, forms, 1)
+		require.Equal(t, tc.want, forms[0].Action, "action %q", tc.action)
+	}
+}
+
+// a whitespace-only <base href> is no base: the form resolves like a page
+// without one
+func TestParseFormFieldsWhitespaceBaseHrefIsIgnored(t *testing.T) {
+	parse := func(head string) string {
+		document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head>` + head + `</head>
+<body><form action="x"><input name="a"></form></body></html>`))
+		require.NoError(t, err, "could not read document")
+		document.Url, _ = url.Parse("https://example.com/a/b")
+		forms := ParseFormFields(document)
+		require.Len(t, forms, 1)
+		return forms[0].Action
+	}
+	require.Equal(t, parse(""), parse(`<base href="   ">`))
+}
