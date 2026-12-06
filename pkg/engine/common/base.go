@@ -415,8 +415,12 @@ type CrawlSession struct {
 }
 
 // inScopeSurface keeps the requests the crawl would follow: links it would not
-// follow are not surface of the target.
+// follow, such as out of scope links and the logout links of an authenticated
+// crawl, are not surface of the target.
 func (s *Shared) inScopeSurface(nr *navigation.Request) bool {
+	if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
+		return false
+	}
 	return s.ValidateScope(nr.URL, nr.RootHostname)
 }
 
@@ -728,6 +732,11 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 					Error:     err.Error(),
 				}
 				_ = s.Options.OutputWriter.WriteErr(outputError)
+				return
+			}
+			if resp != nil && resp.Resp == nil && err == nil {
+				// a page the content filters dropped was fetched and adds no surface
+				s.ObservePage(crawlSession, nil)
 				return
 			}
 			if resp == nil || resp.Resp == nil || resp.Reader == nil {
