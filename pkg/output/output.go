@@ -358,6 +358,10 @@ func (w *StandardWriter) GetResultCount() int64 {
 // the same directory, and a candidate that appears between the check and the
 // create is not reused. A name taken by anything, including a dangling
 // symlink, fails Mkdir with EEXIST and is skipped.
+// unixNanoNow is the clock behind the unique-name fallback, swapped by tests
+// to force name collisions.
+var unixNanoNow = func() int64 { return time.Now().UnixNano() }
+
 func createDirNameNoClobber(dir string) (string, error) {
 	if !fileutil.FolderExists(dir) {
 		switch err := os.Mkdir(dir, 0755); {
@@ -432,7 +436,7 @@ func createDirNameNoClobber(dir string) (string, error) {
 	// directory would mix this run's responses with an earlier run's and
 	// truncate same-named files, so reserve a unique name instead.
 	for attempt := 0; attempt < 100; attempt++ {
-		candidate = filepath.Join(parentDir, fmt.Sprintf("%s-%d", dirName, time.Now().UnixNano()))
+		candidate = filepath.Join(parentDir, fmt.Sprintf("%s-%d", dirName, unixNanoNow()))
 		switch err := os.Mkdir(candidate, 0755); {
 		case err == nil:
 			return candidate, nil

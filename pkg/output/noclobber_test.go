@@ -132,3 +132,50 @@ func TestCreateDirNameNoClobberConcurrentReservation(t *testing.T) {
 		require.DirExists(t, got)
 	}
 }
+
+func TestCreateDirNameNoClobberTimestampCollisionKeepsEarlierResponse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod-based permission setup is not effective on windows")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	base := t.TempDir()
+	parent := filepath.Join(base, "parent")
+	dir := filepath.Join(parent, "katana_response")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0644))
+	for num := 1; num <= 1000; num++ {
+		require.NoError(t, os.Mkdir(filepath.Join(parent, "katana_response"+strconv.Itoa(num)), 0755))
+	}
+	// The first timestamp name the fallback tries is taken by an earlier
+	// run's responses.
+	const earlier = "earlier response"
+	colliding := filepath.Join(parent, "katana_response-1000")
+	require.NoError(t, os.MkdirAll(colliding, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(colliding, "response.txt"), []byte(earlier), 0644))
+	// A write-execute parent cannot be listed, so the fallback runs, but it
+	// can still take new entries.
+	require.NoError(t, os.Chmod(parent, 0300))
+	defer func() { _ = os.Chmod(parent, 0755) }()
+
+	nanos := []int64{1000, 1001}
+	calls := 0
+	old := unixNanoNow
+	unixNanoNow = func() int64 {
+		n := nanos[calls]
+		if calls < len(nanos)-1 {
+			calls++
+		}
+		return n
+	}
+	defer func() { unixNanoNow = old }()
+
+	got, err := createDirNameNoClobber(dir)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(parent, "katana_response-1001"), got, "a taken timestamp name must be skipped, not reused")
+	require.DirExists(t, got)
+	content, err := os.ReadFile(filepath.Join(colliding, "response.txt"))
+	require.NoError(t, err)
+	require.Equal(t, earlier, string(content), "the earlier run's response must stay unchanged")
+}
