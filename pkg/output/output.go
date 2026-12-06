@@ -362,7 +362,10 @@ func createDirNameNoClobber(dir string) string {
 		// responses do not land in the existing directory.
 		for num := 1; num <= 1000; num++ {
 			candidate := filepath.Join(parentDir, fmt.Sprintf("%s%d", dirName, num))
-			if _, statErr := os.Stat(candidate); os.IsNotExist(statErr) {
+			// Lstat counts a dangling symlink as occupied: Stat follows it
+			// and reports not-exist, but the name is taken and mkdir on it
+			// would fail, leaving the store without a directory.
+			if _, statErr := os.Lstat(candidate); os.IsNotExist(statErr) {
 				return candidate
 			} else if statErr != nil {
 				// The candidates cannot be inspected either; keep the
