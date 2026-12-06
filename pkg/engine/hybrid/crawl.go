@@ -512,13 +512,19 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 	// Create a copy of interpolated shadow DOM elements and parse them separately
 	if domResult != nil && domResult.Root != nil {
-		var builder strings.Builder
-		traverseDOMNode(domResult.Root, &builder)
+		// Traverse twice. The escaped markup goes to the goquery reader so an
+		// attribute value cannot inject elements into the document the link
+		// parsers read. The body keeps the decoded values, because the regex
+		// endpoint parser scans it verbatim and an escaped &amp; would
+		// truncate the extracted endpoint at the semicolon.
+		var htmlBuilder, bodyBuilder strings.Builder
+		traverseDOMNode(domResult.Root, &htmlBuilder, true)
+		traverseDOMNode(domResult.Root, &bodyBuilder, false)
 
 		responseCopy := *response
-		responseCopy.Body = builder.String()
+		responseCopy.Body = bodyBuilder.String()
 
-		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(responseCopy.Body))
+		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(htmlBuilder.String()))
 		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) {
 			navigationRequests := c.Options.Parser.ParseResponse(&responseCopy)
 			c.Enqueue(s.Queue, navigationRequests...)
@@ -869,22 +875,22 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) {
 // TODO: Remove this method when we implement human-like browser navigation
 // which will anyway use browser APIs to find elements instead of goquery
 // where they will have shadow DOM information.
-func traverseDOMNode(node *proto.DOMNode, builder *strings.Builder) {
-	buildDOMFromNode(node, builder)
+func traverseDOMNode(node *proto.DOMNode, builder *strings.Builder, escapeAttr bool) {
+	buildDOMFromNode(node, builder, escapeAttr)
 	if node.TemplateContent != nil {
-		traverseDOMNode(node.TemplateContent, builder)
+		traverseDOMNode(node.TemplateContent, builder, escapeAttr)
 	}
 	if node.ContentDocument != nil {
-		traverseDOMNode(node.ContentDocument, builder)
+		traverseDOMNode(node.ContentDocument, builder, escapeAttr)
 	}
 	for _, children := range node.Children {
-		traverseDOMNode(children, builder)
+		traverseDOMNode(children, builder, escapeAttr)
 	}
 	for _, shadow := range node.ShadowRoots {
-		traverseDOMNode(shadow, builder)
+		traverseDOMNode(shadow, builder, escapeAttr)
 	}
 	for _, pseudo := range node.PseudoElements {
-		traverseDOMNode(pseudo, builder)
+		traverseDOMNode(pseudo, builder, escapeAttr)
 	}
 }
 
@@ -896,7 +902,7 @@ var knownElements = map[string]struct{}{
 	"a": {}, "applet": {}, "area": {}, "audio": {}, "base": {}, "blockquote": {}, "body": {}, "button": {}, "embed": {}, "form": {}, "frame": {}, "html": {}, "iframe": {}, "img": {}, "import": {}, "input": {}, "isindex": {}, "link": {}, "meta": {}, "object": {}, "script": {}, "svg": {}, "table": {}, "video": {},
 }
 
-func buildDOMFromNode(node *proto.DOMNode, builder *strings.Builder) {
+func buildDOMFromNode(node *proto.DOMNode, builder *strings.Builder, escapeAttr bool) {
 	if node.NodeType != elementNode {
 		return
 	}
@@ -911,10 +917,15 @@ func buildDOMFromNode(node *proto.DOMNode, builder *strings.Builder) {
 			builder.WriteString(node.Attributes[i])
 			builder.WriteRune('=')
 			builder.WriteString("\"")
-			// the value is written into markup: escape it so a quote or tag
-			// inside an attribute cannot break out and inject elements into
-			// the document the parsers then read
-			builder.WriteString(html.EscapeString(node.Attributes[i+1]))
+			// Markup that is parsed back into a document must escape the
+			// value so a quote or tag inside it cannot break out and inject
+			// elements. The raw traversal keeps the decoded value for the
+			// regex endpoint parser.
+			if escapeAttr {
+				builder.WriteString(html.EscapeString(node.Attributes[i+1]))
+			} else {
+				builder.WriteString(node.Attributes[i+1])
+			}
 			builder.WriteString("\"")
 			builder.WriteRune(' ')
 		}

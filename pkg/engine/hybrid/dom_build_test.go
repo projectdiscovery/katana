@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +24,7 @@ func TestBuildDOMEscapesAttributeValues(t *testing.T) {
 		},
 	}
 	var b strings.Builder
-	traverseDOMNode(root, &b)
+	traverseDOMNode(root, &b, true)
 
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(b.String()))
 	require.NoError(t, err)
@@ -37,4 +38,23 @@ func TestBuildDOMEscapesAttributeValues(t *testing.T) {
 	title, ok := doc.Find("a").Attr("title")
 	require.True(t, ok)
 	require.Equal(t, `x"><script src="/injected.found"></script><i x="`, title)
+}
+
+// The body fed to the regex endpoint parser must keep decoded attribute
+// values: escaping turns & into &amp;, and the endpoint regex stops at the
+// semicolon, corrupting every endpoint with an entity in its query.
+func TestTraverseDOMRawBodyKeepsDecodedValues(t *testing.T) {
+	root := &proto.DOMNode{
+		NodeType:  1,
+		LocalName: "a",
+		Attributes: []string{
+			"href", "./page?a=1&b=2",
+			"title", `x"><script src="/injected.found"></script>`,
+		},
+	}
+	var raw strings.Builder
+	traverseDOMNode(root, &raw, false)
+
+	endpoints := utils.ExtractBodyEndpoints(raw.String())
+	require.Contains(t, endpoints, "./page?a=1&b=2", "the regex endpoint parser must see the decoded query")
 }
