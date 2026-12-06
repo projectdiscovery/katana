@@ -650,6 +650,34 @@ func isSubmitButton(item *goquery.Selection) bool {
 	return item.Is("button") && itemType != "button" && itemType != "reset"
 }
 
+// isImageInput reports whether a control is an image button, which submits
+// click coordinates instead of a name/value pair. A button element with
+// type="image" has an invalid type, so it is an ordinary submit button.
+func isImageInput(item *goquery.Selection) bool {
+	return item.Is("input") && strings.EqualFold(item.AttrOr("type", ""), "image")
+}
+
+// isDisabledControl reports whether a control is disabled: it has the disabled
+// attribute itself, or sits inside a disabled fieldset, except in that
+// fieldset's first legend child
+func isDisabledControl(item *goquery.Selection) bool {
+	if _, disabled := item.Attr("disabled"); disabled {
+		return true
+	}
+	disabled := false
+	item.ParentsFiltered("fieldset").EachWithBreak(func(_ int, fieldset *goquery.Selection) bool {
+		if _, ok := fieldset.Attr("disabled"); !ok {
+			return true
+		}
+		if legend := fieldset.ChildrenFiltered("legend").First(); legend.Length() > 0 && legend.HasSelection(item).Length() > 0 {
+			return true
+		}
+		disabled = true
+		return false
+	})
+	return disabled
+}
+
 // defaultSubmitter returns the first submit button in tree order whose form
 // owner is form, including buttons outside it linked via the form attribute
 func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
@@ -667,17 +695,19 @@ func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
 	return submitter
 }
 
-// bodyButtonFormactionTagParser parses button formaction tags from the
-// response. The formaction URL is always discovered; the form submission
-// itself is only simulated when automatic form filling is enabled, asking d
-// about fields the rules cannot fill
+// bodyButtonFormactionTagParser parses the formaction attribute of submit
+// buttons from the response: <button>, <input type="submit"> and
+// <input type="image">. The formaction URL is always discovered; the form
+// submission itself is only simulated when automatic form filling is enabled,
+// asking d about fields the rules cannot fill
 func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
 	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-		resp.Reader.Find("button[formaction]").Each(func(i int, item *goquery.Selection) {
+		resp.Reader.Find(`button[formaction], input[type="submit" i][formaction], input[type="image" i][formaction]`).Each(func(i int, item *goquery.Selection) {
 			src, ok := item.Attr("formaction")
 			if !ok || src == "" {
 				return
 			}
+			tag := goquery.NodeName(item)
 			actionURL := documentURL(src, resp)
 			if actionURL == "" {
 				return
@@ -689,9 +719,8 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			// missing or invalid type defaults to submit, button and reset never
 			// submit.
 			buttonType := strings.ToLower(item.AttrOr("type", ""))
-			_, disabled := item.Attr("disabled")
-			if !automaticFormFill || disabled || buttonType == "button" || buttonType == "reset" {
-				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+			if !automaticFormFill || isDisabledControl(item) || buttonType == "button" || buttonType == "reset" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
 
@@ -699,7 +728,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			// is only discovered
 			form := formOwner(resp.Reader.Selection, item)
 			if form == nil {
-				navigationRequests = append(navigationRequests, newDocumentRequest(src, "button", "formaction", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
 
@@ -724,7 +753,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				RootHostname: resp.RootHostname,
 				Depth:        resp.Depth,
 				Source:       resp.Resp.Request.URL.String(),
-				Tag:          "button",
+				Tag:          tag,
 				Attribute:    "formaction",
 			}
 
@@ -766,7 +795,8 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				})
 				// the activated submit button contributes its own name/value,
 				// appended to the data set without replacing existing fields
-				if name, ok := item.Attr("name"); ok && name != "" {
+				// (an image button submits coordinates instead, which are not simulated)
+				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
 					if isMultipartForm {
 						_ = multipartWriter.WriteField(name, value)
@@ -864,11 +894,11 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// without one, its formmethod and formenctype override the form's
 		submitter := defaultSubmitter(resp.Reader.Selection, item)
 		if submitter != nil {
-			if _, disabled := submitter.Attr("disabled"); disabled {
+			if isDisabledControl(submitter) {
 				submitter = nil
 			}
 		}
-		submitterEntry := submitter != nil && !strings.EqualFold(submitter.AttrOr("type", ""), "image")
+		submitterEntry := submitter != nil && !isImageInput(submitter)
 		if submitter != nil && submitter.AttrOr("formaction", "") != "" {
 			submitterEntry = false
 		} else if submitter != nil {

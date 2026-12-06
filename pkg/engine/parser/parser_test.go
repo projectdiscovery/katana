@@ -389,6 +389,34 @@ func TestBodyParsers(t *testing.T) {
 		navigationRequests := bodyButtonFormactionTagParser(false, nil)(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/form/button/formaction.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("input formaction", func(t *testing.T) {
+		html := `<form action="/form-action"><input type="text" name="q"><button type="submit" formaction="/from-button">Go</button><input type="submit" formaction="/from-input-submit" value="Go"><input type="IMAGE" formaction="/from-input-image" src="/go.png"><input type="text" formaction="/not-a-button"><input type="submit" formaction=""></form>`
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(html))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(false, nil)(resp)
+		got := map[string]string{}
+		for _, r := range navigationRequests {
+			got[r.URL] = r.Tag
+		}
+		require.Equal(t, map[string]string{
+			"https://security-crawl-maze.app/from-button":       "button",
+			"https://security-crawl-maze.app/from-input-submit": "input",
+			"https://security-crawl-maze.app/from-input-image":  "input",
+		}, got)
+	})
+	t.Run("input formaction submits the form like a button", func(t *testing.T) {
+		html := `<form action="/form-action" method="GET"><input type="text" name="q" value="1"><input type="submit" name="op" value="save" formaction="/from-input" formmethod="post"><input type="image" name="img" value="x" formaction="/from-image" src="/go.png"></form>`
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(html))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 2)
+		require.Equal(t, "input", navigationRequests[0].Tag)
+		require.Equal(t, http.MethodPost, navigationRequests[0].Method, "formmethod must apply to an input submitter")
+		require.Equal(t, "https://security-crawl-maze.app/from-input", navigationRequests[0].URL)
+		require.Equal(t, "q=1&op=save", navigationRequests[0].Body)
+		require.Equal(t, http.MethodGet, navigationRequests[1].Method)
+		require.Equal(t, "https://security-crawl-maze.app/from-image?q=1", navigationRequests[1].URL, "an image button adds no name/value")
+	})
 	t.Run("form", func(t *testing.T) {
 		t.Run("get", func(t *testing.T) {
 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/html/body/form/action-get.found\" method=\"GET\"><input type=\"text\" name=\"test1\" value=\"test\"><input type=\"text\" name=\"test2\" value=\"test\"></form>"))
@@ -919,6 +947,38 @@ func TestFormSubmitterRules(t *testing.T) {
 		navigationRequests := bodyFormTagParser(nil)(resp)
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/form-default-submitter.found?a=1&go=Go", navigationRequests[0].URL, "the default submitter must contribute its name/value, other submitters must not")
+	})
+	t.Run("a button element of type image is an ordinary submit button", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/button-image.found" method="GET"><input type="text" name="a" value="1"><button type="image" name="go" value="Go">GO</button></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/button-image.found?a=1&go=Go", navigationRequests[0].URL, "the button must contribute its name/value")
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/form.found" method="GET"><input type="text" name="a" value="1"><button type="image" name="go" value="Go" formaction="/test/button-image-formaction.found">GO</button></form>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/button-image-formaction.found?a=1&go=Go", navigationRequests[0].URL, "the formaction button must contribute its name/value")
+	})
+	t.Run("a control in a disabled fieldset is disabled except in its first legend", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/form.found" method="GET"><input type="text" name="a" value="1"><fieldset disabled><button name="go" value="Go" formaction="/test/in-fieldset.found">GO</button></fieldset></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/in-fieldset.found", navigationRequests[0].URL, "a button in a disabled fieldset is only discovered, never submitted")
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/form.found" method="GET"><input type="text" name="a" value="1"><fieldset disabled><legend><button name="go" value="Go" formaction="/test/in-legend.found">GO</button></legend></fieldset></form>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyButtonFormactionTagParser(true, nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/in-legend.found?a=1&go=Go", navigationRequests[0].URL, "the first legend of a disabled fieldset is not disabled")
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<form action="/test/default-submitter.found" method="GET"><input type="text" name="a" value="1"><fieldset disabled><input type="submit" name="go" value="Go"></fieldset></form>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyFormTagParser(nil)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/default-submitter.found?a=1", navigationRequests[0].URL, "a default submitter in a disabled fieldset adds no name/value")
 	})
 	t.Run("an empty form attribute means no form owner", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form method=\"POST\"><input type=\"text\" name=\"a\" value=\"1\"><button form=\"\" formaction=\"/test/no-owner.found\" type=\"submit\">GO</button></form>"))
