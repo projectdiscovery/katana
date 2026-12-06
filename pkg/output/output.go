@@ -141,7 +141,11 @@ func New(options Options) (Writer, error) {
 			writer.storeResponseDir = options.StoreResponseDir
 		}
 		if options.NoClobber {
-			writer.storeResponseDir = createDirNameNoClobber(writer.storeResponseDir)
+			storeDir, err := createDirNameNoClobber(writer.storeResponseDir)
+			if err != nil {
+				return nil, err
+			}
+			writer.storeResponseDir = storeDir
 			_ = os.MkdirAll(writer.storeResponseDir, os.ModePerm)
 		} else if !isCustomDir {
 			removeDirsWithSuffix(writer.storeResponseDir)
@@ -347,57 +351,98 @@ func (w *StandardWriter) GetResultCount() int64 {
 	return atomic.LoadInt64(&w.resultCount)
 }
 
-func createDirNameNoClobber(dir string) string {
+// createDirNameNoClobber reserves and returns a store directory for dir: dir
+// itself when it is free or empty, otherwise the first free numbered sibling,
+// and a unique name when every numbered variant is taken. The reservation is
+// the create: os.Mkdir, never MkdirAll, so a concurrent run cannot be handed
+// the same directory, and a candidate that appears between the check and the
+// create is not reused. A name taken by anything, including a dangling
+// symlink, fails Mkdir with EEXIST and is skipped.
+func createDirNameNoClobber(dir string) (string, error) {
 	if !fileutil.FolderExists(dir) {
-		return dir
-	}
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
-		return dir
+		switch err := os.Mkdir(dir, 0755); {
+		case err == nil:
+			return dir, nil
+		case os.IsNotExist(err):
+			// A parent is missing; reserve the whole path at once.
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return "", errkit.Wrap(err, "could not create store response directory")
+			}
+			return dir, nil
+		case os.IsExist(err):
+			// A concurrent run took dir between the check and the create;
+			// fall through to the numbered variants.
+		default:
+			return "", errkit.Wrap(err, "could not create store response directory")
+		}
+	} else if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
+		// An empty directory holds no responses to clobber.
+		return dir, nil
 	}
 
 	parentDir, dirName := filepath.Dir(dir), filepath.Base(dir)
-	entries, err := os.ReadDir(parentDir)
-	if err != nil {
-		// The sibling directories cannot be listed (for example an
-		// execute-only parent). Probe numbered variants one by one so the
-		// responses do not land in the existing directory.
-		for num := 1; num <= 1000; num++ {
+	tryNumbered := func(startNum int) (string, error) {
+		for num := startNum; num < startNum+1000; num++ {
 			candidate := filepath.Join(parentDir, fmt.Sprintf("%s%d", dirName, num))
-			// Lstat counts a dangling symlink as occupied: Stat follows it
-			// and reports not-exist, but the name is taken and mkdir on it
-			// would fail, leaving the store without a directory.
-			if _, statErr := os.Lstat(candidate); os.IsNotExist(statErr) {
-				return candidate
-			} else if statErr != nil {
-				// The candidates cannot be inspected either; keep the
-				// requested directory, not its bare base name, which
-				// would escape into the working directory.
-				return dir
+			switch err := os.Mkdir(candidate, 0755); {
+			case err == nil:
+				return candidate, nil
+			case os.IsExist(err):
+				continue
+			default:
+				// The candidates cannot be created (for example a read-only
+				// or execute-only parent). Keeping the requested directory
+				// would clobber the responses it holds, so stop loudly.
+				return "", errkit.Wrap(err, "could not reserve a store response directory")
 			}
 		}
-		// Every numbered variant is occupied. Falling back to the requested
-		// directory would mix this run's responses with an earlier run's and
-		// truncate same-named files, so use a unique name instead.
-		return filepath.Join(parentDir, fmt.Sprintf("%s-%d", dirName, time.Now().UnixNano()))
+		return "", nil
 	}
 
-	highestNum := 0
-	regex := regexp.MustCompile(fmt.Sprintf("^%s(\\d+)$", regexp.QuoteMeta(dirName)))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			name := entry.Name()
-			matches := regex.FindStringSubmatch(name)
-			if matches != nil {
-				if num, err := strconv.Atoi(matches[1]); err == nil && num > highestNum {
-					highestNum = num
+	var candidate string
+	if entries, err := os.ReadDir(parentDir); err == nil {
+		highestNum := 0
+		regex := regexp.MustCompile(fmt.Sprintf("^%s(\\d+)$", regexp.QuoteMeta(dirName)))
+		for _, entry := range entries {
+			if entry.IsDir() {
+				if matches := regex.FindStringSubmatch(entry.Name()); matches != nil {
+					if num, err := strconv.Atoi(matches[1]); err == nil && num > highestNum {
+						highestNum = num
+					}
 				}
 			}
 		}
+		candidate, err = tryNumbered(highestNum + 1)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		// The sibling directories cannot be listed (for example an
+		// execute-only parent). Reserve the first free numbered variant.
+		candidate, err = tryNumbered(1)
+		if err != nil {
+			return "", err
+		}
+	}
+	if candidate != "" {
+		return candidate, nil
 	}
 
-	newDirName := fmt.Sprintf("%s%d", dirName, highestNum+1)
-	newFullPath := filepath.Join(parentDir, newDirName)
-	return newFullPath
+	// Every numbered variant is occupied. Falling back to the requested
+	// directory would mix this run's responses with an earlier run's and
+	// truncate same-named files, so reserve a unique name instead.
+	for attempt := 0; attempt < 100; attempt++ {
+		candidate = filepath.Join(parentDir, fmt.Sprintf("%s-%d", dirName, time.Now().UnixNano()))
+		switch err := os.Mkdir(candidate, 0755); {
+		case err == nil:
+			return candidate, nil
+		case os.IsExist(err):
+			continue
+		default:
+			return "", errkit.Wrap(err, "could not reserve a store response directory")
+		}
+	}
+	return "", errkit.New("could not reserve a store response directory: every candidate name is taken")
 }
 
 func removeDirsWithSuffix(dir string) {

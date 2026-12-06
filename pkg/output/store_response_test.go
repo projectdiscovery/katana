@@ -15,14 +15,16 @@ func TestCreateDirNameNoClobber_EmptyDirectory(t *testing.T) {
 	require.NoError(t, err)
 
 	// An empty directory should not increment suffix
-	resultDir := createDirNameNoClobber(emptySubDir)
+	resultDir, err := createDirNameNoClobber(emptySubDir)
+	require.NoError(t, err)
 	require.Equal(t, emptySubDir, resultDir)
 
 	// After adding a file, it should increment suffix to archive1
 	err = os.WriteFile(filepath.Join(emptySubDir, "sample.txt"), []byte("test"), 0644)
 	require.NoError(t, err)
 
-	resultDirWithFile := createDirNameNoClobber(emptySubDir)
+	resultDirWithFile, err := createDirNameNoClobber(emptySubDir)
+	require.NoError(t, err)
 	require.Equal(t, filepath.Join(tempDir, "archive1"), resultDirWithFile)
 }
 
