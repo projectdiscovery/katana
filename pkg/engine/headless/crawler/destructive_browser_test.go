@@ -29,6 +29,7 @@ func TestIsDestructiveSubmitTarget(t *testing.T) {
 				<input id="image" type="image" src="x.png" alt="Go" formaction="?confirm=1">
 			</form>
 			<form action="/payments/purchase" method="post"><button id="purchase">Continue</button></form>
+			<form action="/account/delete" method="post"><input type="hidden" name="action" value="x"><button id="shadowed">Continue</button></form>
 			<form action="/profile" method="post"><button id="save">Continue</button></form>
 			<button id="loose">Continue</button>
 		</body></html>`)
@@ -47,7 +48,7 @@ func TestIsDestructiveSubmitTarget(t *testing.T) {
 	require.NoError(t, page.WaitLoad())
 
 	tests := map[string]bool{
-		"relative": true, "neutral": true, "purchase": true,
+		"relative": true, "neutral": true, "purchase": true, "shadowed": true,
 		"preview": false, "save": false, "loose": false,
 		// a button that does not submit posts nothing
 		"plain": false, "reset": false, "image": true,

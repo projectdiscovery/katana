@@ -195,7 +195,9 @@ func isDestructiveForm(form *types.HTMLForm, submit *types.HTMLElement) bool {
 func isDestructiveSubmitTarget(el *rod.Element) bool {
 	// formAction alone is the url of the page when the control has no
 	// formaction, so the form action is read apart
-	target, err := el.Eval(`() => !this.form || !["submit", "image"].includes(this.type) ? "" : this.hasAttribute("formaction") ? this.formAction : this.form.action`)
+	// the form action is read through the prototype getter: a control named
+	// "action" inside the form shadows form.action
+	target, err := el.Eval(`() => !this.form || !["submit", "image"].includes(this.type) ? "" : this.hasAttribute("formaction") ? this.formAction : Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get.call(this.form)`)
 	if err != nil {
 		return true
 	}
