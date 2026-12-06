@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/logrusorgru/aurora"
@@ -374,7 +375,10 @@ func createDirNameNoClobber(dir string) string {
 				return dir
 			}
 		}
-		return dir
+		// Every numbered variant is occupied. Falling back to the requested
+		// directory would mix this run's responses with an earlier run's and
+		// truncate same-named files, so use a unique name instead.
+		return filepath.Join(parentDir, fmt.Sprintf("%s-%d", dirName, time.Now().UnixNano()))
 	}
 
 	highestNum := 0

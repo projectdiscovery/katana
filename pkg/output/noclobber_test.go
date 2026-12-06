@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,4 +81,27 @@ func TestCreateDirNameNoClobberDanglingSymlinkCandidate(t *testing.T) {
 	defer func() { _ = os.Chmod(parent, 0755) }()
 
 	require.Equal(t, filepath.Join(parent, "katana_response2"), createDirNameNoClobber(dir))
+}
+
+func TestCreateDirNameNoClobberExhaustedNumberedVariants(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod-based permission setup is not effective on windows")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	base := t.TempDir()
+	parent := filepath.Join(base, "parent")
+	dir := filepath.Join(parent, "katana_response")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0644))
+	for num := 1; num <= 1000; num++ {
+		require.NoError(t, os.Mkdir(filepath.Join(parent, "katana_response"+strconv.Itoa(num)), 0755))
+	}
+	require.NoError(t, os.Chmod(parent, 0111))
+	defer func() { _ = os.Chmod(parent, 0755) }()
+
+	got := createDirNameNoClobber(dir)
+	require.NotEqual(t, dir, got, "exhaustion must not fall back to the existing directory, whose responses would be truncated")
+	require.True(t, strings.HasPrefix(filepath.Base(got), "katana_response"), "the fallback must stay next to the requested directory, got %s", got)
 }
