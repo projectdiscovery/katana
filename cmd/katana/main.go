@@ -134,6 +134,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait for request in seconds"),
 		flagSet.IntVar(&options.TimeStable, "time-stable", 1, "time to wait until the page is stable in seconds"),
 		flagSet.BoolVarP(&options.AutomaticFormFill, "automatic-form-fill", "aff", false, "enable automatic form filling (experimental)"),
+		flagSet.BoolVarP(&options.AllowDestructiveActions, "allow-destructive-actions", "ada", false, "let headless crawling click and submit delete, pay, send and log out controls (skipped by default, the target urls are always loaded)"),
 		flagSet.BoolVarP(&options.FormExtraction, "form-extraction", "fx", false, "extract form, input, textarea & select elements in jsonl output"),
 		flagSet.IntVar(&options.Retries, "retry", 1, "number of times to retry the request"),
 		flagSet.StringVar(&options.Proxy, "proxy", "", "http/socks5 proxy to use"),
@@ -154,6 +155,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.BoolVar(&options.ValidateSecrets, "kb-validate-secrets", false, "validate detected secrets against their provider (sends live API calls)"),
 		flagSet.BoolVar(&options.Endpoints, "kb-endpoints", false, "enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)"),
 		flagSet.IntVarP(&options.MaxDomainPages, "max-domain-pages", "mdp", 0, "maximum number of pages to crawl per domain (default unlimited)"),
+		flagSet.IntVarP(&options.StalePages, "stale-pages", "sp", 0, "stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)"),
 	)
 
 	// Debug group

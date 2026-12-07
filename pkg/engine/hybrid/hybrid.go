@@ -300,9 +300,9 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 	agents := c.agents
 	if len(agents) <= 1 {
 		for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
-			if err := crawlSession.Ctx.Err(); err != nil {
+			if crawlSession.Ctx.Err() != nil {
 				crawlSession.Queue.Done()
-				return err
+				return crawlSession.Err()
 			}
 			if req, inScope, ok := c.AcceptRequest(crawlSession, item); ok {
 				c.visit(crawlSession, req, inScope, doRequest)
@@ -321,10 +321,7 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 	c.consume(crawlSession, doRequest, browserCh, &wg)
 	wg.Wait()
 
-	if err := crawlSession.Ctx.Err(); err != nil {
-		return err
-	}
-	return nil
+	return crawlSession.Err()
 }
 
 // consume pops queued requests until the queue goes idle and hands each one to
@@ -444,6 +441,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}
 
 	navigationRequests := c.Options.Parser.ParseResponse(resp)
+	c.ObservePage(crawlSession, navigationRequests)
 	c.Enqueue(crawlSession.Queue, navigationRequests...)
 }
 
