@@ -3,6 +3,7 @@ package headless
 import (
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -244,7 +245,26 @@ func TestAgentDiagnosticsDir(t *testing.T) {
 	d1 := agentDiagnosticsDir("/tmp/diag", 0, "anon")
 	d2 := agentDiagnosticsDir("/tmp/diag", 1, "bob#2")
 	d3 := agentDiagnosticsDir("/tmp/diag", 2, "../evil")
-	require.Equal(t, "/tmp/diag/1-anon", d1)
-	require.Equal(t, "/tmp/diag/2-bob_2", d2)
-	require.Equal(t, "/tmp/diag/3-___evil", d3)
+	require.Equal(t, filepath.Join("/tmp/diag", "1-anon"), d1)
+	require.Equal(t, filepath.Join("/tmp/diag", "2-bob_2"), d2)
+	require.Equal(t, filepath.Join("/tmp/diag", "3-___evil"), d3)
+}
+
+func TestDropCustomHeaders(t *testing.T) {
+	headers := map[string]string{
+		"Accept":        "text/html",
+		"Authorization": "Bearer token",
+		"Cookie":        "session=value; csrf=page",
+		"X-Api-Key":     "key",
+	}
+	dropCustomHeaders(headers, map[string]string{
+		"authorization": "Bearer token",
+		"Cookie":        "session=value",
+		"x-api-key":     "key",
+	})
+	require.Equal(t, map[string]string{"Accept": "text/html", "Cookie": "csrf=page"}, headers)
+
+	onlyCustom := map[string]string{"Cookie": "a=1; b=2"}
+	dropCustomHeaders(onlyCustom, map[string]string{"Cookie": "a=1;b=2"})
+	require.Empty(t, onlyCustom)
 }

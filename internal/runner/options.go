@@ -148,6 +148,10 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps > 0 && !options.Headless && options.ChromeWSUrl == "" {
 		return errkit.New("headless (-hl) mode is required if -max-scroll-steps is set")
 	}
+	// -cwu selects the pure headless engine too, whatever else is set
+	if options.StalePages > 0 && (options.Headless || options.ChromeWSUrl != "") {
+		return errkit.New("-stale-pages is not supported by headless (-hl, -cwu) mode, use the standard or hybrid (-hh) engine")
+	}
 	if (options.HeadlessOptionalArguments != nil || options.HeadlessNoSandbox || options.SystemChromePath != "" || options.UseInstalledChrome) &&
 		!options.Headless && !options.HeadlessHybrid {
 		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos, -sc or -scp are set")
