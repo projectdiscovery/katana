@@ -1,10 +1,13 @@
 package headless
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +29,12 @@ type Headless struct {
 	logger  *slog.Logger
 	options *types.CrawlerOptions
 
-	pathTrie *utils.PathTrie
+	// pathTrie is the similarity trie of a crawl as one identity. With
+	// several identities, each has its own trie in pathTries, so that one
+	// identity does not change what is similar for another.
+	pathTrie   *utils.PathTrie
+	pathTries  map[string]*utils.PathTrie
+	pathTrieMu sync.Mutex
 
 	debugger *CrawlDebugger
 
@@ -168,6 +176,40 @@ func (h *Headless) Crawl(URL string) error {
 		return err
 	}
 
+	agents := buildAgents(h.options.Options)
+	if len(agents) == 1 {
+		return h.crawlAs(URL, agents[0], len(agents), chromeWSHeaders, "")
+	}
+
+	diagBaseDir := ""
+	if h.options.Options.EnableDiagnostics {
+		cwd, _ := os.Getwd()
+		diagBaseDir = filepath.Join(cwd, fmt.Sprintf("katana-diagnostics-%s", time.Now().Format(time.RFC3339)))
+	}
+
+	// Identities run at the same time, so -ct bounds the whole crawl rather
+	// than each identity in turn.
+	errs := make([]error, len(agents))
+	var wg sync.WaitGroup
+	for i, a := range agents {
+		wg.Add(1)
+		diagDir := agentDiagnosticsDir(diagBaseDir, i, a.label)
+		go func() {
+			defer wg.Done()
+			h.logger.Info("headless agent starting", slog.String("agent", a.label))
+			if err := h.crawlAs(URL, a, len(agents), chromeWSHeaders, diagDir); err != nil {
+				gologger.Warning().Msgf("headless agent %s failed to crawl %s: %s", a.label, URL, err)
+				errs[i] = err
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// crawlAs crawls URL as identity a, one of agents identities.
+func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header, diagnosticsDir string) error {
+	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	customHeaders := h.options.Options.ParseCustomHeaders()
 	crawlOpts := crawler.Options{
@@ -203,7 +245,7 @@ func (h *Headless) Crawl(URL string) error {
 		MaxScrollSteps:          h.options.Options.MaxScrollSteps,
 		RewalkSample:            h.options.Options.RewalkSample,
 		LinkIdentityBudget:      h.options.Options.LinkIdentityBudget,
-		URLFingerprint:          h.urlFingerprint(),
+		URLFingerprint:          h.urlFingerprint(dedupScope),
 		AllowDestructiveActions: h.options.Options.AllowDestructiveActions,
 		RequestCallback: func(rr *output.Result) {
 			if rr == nil || rr.Request == nil {
@@ -217,7 +259,7 @@ func (h *Headless) Crawl(URL string) error {
 			// response body for additional discoveries. This ensures that real
 			// results with full response data always take priority over
 			// synthetic Request-only entries produced by performAdditionalAnalysis.
-			isUnique := h.isUniqueURL(rr.Request.URL)
+			isUnique := h.isUniqueURL(dedupScope, rr.Request.URL)
 
 			// Always run additional analysis regardless of uniqueness so we
 			// don't miss URL discoveries embedded in a response body that the
@@ -226,9 +268,12 @@ func (h *Headless) Crawl(URL string) error {
 			if rr.Response != nil && common.DetectBlock(rr.Response.Resp) != "" {
 				h.reportBlock(rr.Response.Resp, rr.Request.URL)
 			} else {
-				navigationRequests = h.performAdditionalAnalysis(rr)
+				navigationRequests = h.performAdditionalAnalysis(rr, dedupScope)
 			}
 			for _, req := range navigationRequests {
+				if agents > 1 {
+					labelAgent(req, a.label)
+				}
 				if err := h.writeResult(req); err != nil {
 					h.logger.Debug("failed to write navigation result",
 						slog.String("url", func() string {
@@ -260,6 +305,10 @@ func (h *Headless) Crawl(URL string) error {
 				}
 			}
 			dropCustomHeaders(rr.Request.Headers, customHeaders)
+			// Name the identity so results of several agents can be told apart.
+			if agents > 1 {
+				labelAgent(rr, a.label)
+			}
 			if err := h.writeResult(rr); err != nil {
 				h.logger.Debug("failed to write result",
 					slog.String("error", err.Error()),
@@ -269,6 +318,7 @@ func (h *Headless) Crawl(URL string) error {
 		Logger:              h.logger,
 		ChromeUser:          h.options.ChromeUser,
 		EnableDiagnostics:   h.options.Options.EnableDiagnostics,
+		DiagnosticsDir:      diagnosticsDir,
 		Trace:               h.options.Options.EnableDiagnostics,
 		CookieConsentBypass: true,
 		UserArguments:       h.options.Options.ParseHeadlessOptionalArguments(),
@@ -277,12 +327,8 @@ func (h *Headless) Crawl(URL string) error {
 		Hooks:               h.hooks,
 	}
 
-	if creds := h.options.Options.AuthCredentials; creds != "" {
-		parts := strings.SplitN(creds, ":", 2)
-		crawlOpts.AuthUsername = parts[0]
-		if len(parts) > 1 {
-			crawlOpts.AuthPassword = parts[1]
-		}
+	if a.credentials != "" {
+		crawlOpts.AuthUsername, crawlOpts.AuthPassword = splitCredentials(a.credentials)
 	}
 
 	if path := h.options.Options.RecordedFlow; path != "" {
@@ -359,31 +405,88 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
 }
 
-// urlFingerprint is the -fsu link filter for the crawler, nil when -fsu is off.
-func (h *Headless) urlFingerprint() func(string) string {
+// urlFingerprint is the -fsu link filter for dedupScope, nil when -fsu is off.
+func (h *Headless) urlFingerprint(dedupScope string) func(string) string {
 	if !h.options.Options.FilterSimilar {
 		return nil
 	}
-	return func(rawURL string) string { return utils.FingerprintURL(rawURL, h.pathTrie) }
+	trie := h.trieFor(dedupScope)
+	return func(rawURL string) string { return utils.FingerprintURL(rawURL, trie) }
 }
 
-func (h *Headless) isUniqueURL(rawURL string) bool {
+func agentDiagnosticsDir(baseDir string, index int, label string) string {
+	if baseDir == "" {
+		return ""
+	}
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, label)
+	if safe == "" {
+		safe = "agent"
+	}
+	return filepath.Join(baseDir, fmt.Sprintf("%d-%s", index+1, safe))
+}
+
+// isUniqueURL reports whether rawURL is new within dedupScope, the prefix that
+// keeps the results of each crawl identity apart.
+func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
 	dedupKey := rawURL
 	if h.options.Options.IgnoreQueryParams {
 		dedupKey = utils.ReplaceAllQueryParam(dedupKey, "")
 	}
 	if h.options.Options.FilterSimilar {
-		dedupKey = utils.FingerprintURL(dedupKey, h.pathTrie)
+		dedupKey = utils.FingerprintURL(dedupKey, h.trieFor(dedupScope))
 	}
-	return h.options.UniqueFilter.UniqueURL(dedupKey)
+	return h.options.UniqueFilter.UniqueURL(dedupScope + dedupKey)
 }
 
-func (h *Headless) performAdditionalAnalysis(rr *output.Result) []*output.Result {
+// trieFor returns the similarity trie of dedupScope. The empty scope, a crawl
+// as one identity, uses h.pathTrie as before.
+func (h *Headless) trieFor(dedupScope string) *utils.PathTrie {
+	if dedupScope == "" || h.pathTrie == nil {
+		return h.pathTrie
+	}
+	h.pathTrieMu.Lock()
+	defer h.pathTrieMu.Unlock()
+	trie, ok := h.pathTries[dedupScope]
+	if !ok {
+		if h.pathTries == nil {
+			h.pathTries = map[string]*utils.PathTrie{}
+		}
+		trie = utils.NewPathTrie(h.options.Options.FilterSimilarThreshold)
+		h.pathTries[dedupScope] = trie
+	}
+	return trie
+}
+
+// labelAgent names identity label on result: in request.agent for every
+// result, and also in response.extra.agent when the result has a response.
+func labelAgent(rr *output.Result, label string) {
+	if rr == nil {
+		return
+	}
+	if rr.Request != nil {
+		rr.Request.Agent = label
+	}
+	if rr.Response != nil {
+		if rr.Response.Extra == nil {
+			rr.Response.Extra = map[string]any{}
+		}
+		rr.Response.Extra["agent"] = label
+	}
+}
+
+func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope string) []*output.Result {
 	newNavigations := h.options.Parser.ParseResponse(rr.Response)
 
 	navigationRequests := make([]*output.Result, 0)
 	for _, resp := range newNavigations {
-		if !h.isUniqueURL(resp.URL) {
+		if !h.isUniqueURL(dedupScope, resp.URL) {
 			continue
 		}
 		navigationRequests = append(navigationRequests, &output.Result{

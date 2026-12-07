@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/user"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/happyhackingspace/dit"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/decider"
@@ -22,7 +24,6 @@ import (
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
 	"github.com/projectdiscovery/ratelimit"
-	"github.com/happyhackingspace/dit"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	wappalyzer "github.com/projectdiscovery/wappalyzergo"
@@ -209,7 +210,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		crawlerOptions.Wappalyzer = wappalyze
 	}
 
-	if len(options.FilterPageType) > 0 || options.AuthCredentials != "" {
+	if len(options.FilterPageType) > 0 || options.AuthCredentials != "" || hasCredentialedAgent(options.HeadlessAgents) {
 		options.KnowledgeBase = true
 	}
 	if options.KnowledgeBase {
@@ -357,4 +358,16 @@ func formDecider(c *decider.Cache) decider.Decider {
 		return nil
 	}
 	return c
+}
+
+// hasCredentialedAgent reports whether any -headless-agent logs in with
+// username:password. Anonymous identities have nothing to log in with, so they
+// do not need the classifier.
+func hasCredentialedAgent(agents []string) bool {
+	for _, agent := range agents {
+		if value := strings.TrimSpace(agent); value != "" && value != "anon" {
+			return true
+		}
+	}
+	return false
 }
