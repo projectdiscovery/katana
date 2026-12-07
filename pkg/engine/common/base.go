@@ -502,8 +502,6 @@ type CrawlSession struct {
 	// surface stops the crawl when new pages stop adding surface, nil when
 	// -stale-pages is not set
 	surface *surfaceTracker
-	// stalled is set when the crawl was stopped because the surface was exhausted
-	stalled atomic.Bool
 }
 
 // inScopeSurface keeps the requests the crawl would follow: links it would not
@@ -526,7 +524,7 @@ func (s *Shared) ObservePage(crawlSession *CrawlSession, found []*navigation.Req
 	exhausted := crawlSession.surface.Observe(found, s.inScopeSurface)
 	// A crawl that a deadline or the caller already ended must report that, not
 	// a stale stop.
-	if exhausted && crawlSession.Ctx.Err() == nil && crawlSession.stalled.CompareAndSwap(false, true) {
+	if exhausted && crawlSession.Ctx.Err() == nil && crawlSession.surface.stalled.CompareAndSwap(false, true) {
 		gologger.Info().Msgf("Stopping the crawl of %s: the last %d pages added no new paths, parameters or forms", crawlSession.URL, s.Options.Options.StalePages)
 		crawlSession.CancelFunc()
 	}
@@ -546,7 +544,7 @@ func (s *Shared) ObserveDiscoveries(crawlSession *CrawlSession, found []*navigat
 // Err returns the error that ended the crawl session. A crawl stopped because
 // it stopped finding anything new finished normally, so that is not an error.
 func (c *CrawlSession) Err() error {
-	if c.stalled.Load() {
+	if c.surface != nil && c.surface.stalled.Load() {
 		return nil
 	}
 	return c.Ctx.Err()

@@ -65,11 +65,11 @@ func TestHybridCrawlStopsWhenSurfaceStopsGrowing(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	count := func(stalePages int) int {
+	count := func(stalePages, agents int) int {
 		mu.Lock()
 		served = map[string]bool{}
 		mu.Unlock()
-		require.NoError(t, crawlHybrid(t, srv, types.Options{StalePages: stalePages}), "stopping on a stale surface is a normal finish")
+		require.NoError(t, crawlHybrid(t, srv, types.Options{StalePages: stalePages, BrowserAgents: agents}), "stopping on a stale surface is a normal finish")
 		mu.Lock()
 		defer mu.Unlock()
 		pages := 0
@@ -81,11 +81,12 @@ func TestHybridCrawlStopsWhenSurfaceStopsGrowing(t *testing.T) {
 		return pages
 	}
 
-	full := count(0)
+	full := count(0, 1)
 	require.Equal(t, 11, full, "without -stale-pages every page is visited")
-	stopped := count(2)
+	stopped := count(2, 1)
 	require.Less(t, stopped, full)
 	require.GreaterOrEqual(t, stopped, 3, "the hub and two stale pages are visited before stopping")
+	require.Less(t, count(2, 2), full, "browser agents stop on a stale surface too")
 }
 
 // an authenticated crawl must not request logout endpoints, but still crawls

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 )
@@ -23,6 +24,11 @@ type surfaceTracker struct {
 	seen       map[string]struct{}
 	pages      int
 	lastGrowth int
+
+	// stalled is set when the crawl was stopped because the surface was
+	// exhausted. It lives here so that the session copies the hybrid browser
+	// agents work on share it.
+	stalled atomic.Bool
 }
 
 func newSurfaceTracker(limit int) *surfaceTracker {
