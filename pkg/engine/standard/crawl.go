@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -41,14 +40,18 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// Set the headers for the request.
 	for k, v := range request.Headers {
 		req.Header.Set(k, v)
-		if k == "Host" {
+		// header names are case-insensitive; net/http only honors a
+		// Host override on req.Host, never from the header map
+		if strings.EqualFold(k, "Host") {
 			req.Host = v
 		}
 	}
 
 	for k, v := range c.Headers {
 		req.Header.Set(k, v)
-		if k == "Host" {
+		// header names are case-insensitive; net/http only honors a
+		// Host override on req.Host, never from the header map
+		if strings.EqualFold(k, "Host") {
 			req.Host = v
 		}
 	}
@@ -143,8 +146,10 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		return response, errkit.Wrap(err, "standard: could not make document from reader")
 	}
 	// Only set the `response.Reader` and its URL after the parsing is successful to avoid accessing a nil pointer.
+	// The document URL is the final URL after redirects: references in the
+	// page, such as relative form actions, resolve against it like a browser.
 	response.Reader = doc
-	response.Reader.Url, _ = url.Parse(request.URL)
+	response.Reader.Url = resp.Request.URL
 
 	response.StatusCode = resp.StatusCode
 	response.Headers = utils.FlattenHeaders(resp.Header)

@@ -14,6 +14,9 @@ type Options struct {
 }
 
 func (p *Parser) InitWithOptions(options *Options) {
+	// formaction buttons are always discovered; the submission simulation
+	// itself is gated on AutomaticFormFill inside the parser
+	*p = append(*p, responseParser{bodyParser, bodyButtonFormactionTagParser(options.AutomaticFormFill, options.FormDecider)})
 	if options.AutomaticFormFill {
 		*p = append(*p, responseParser{bodyParser, bodyFormTagParser(options.FormDecider)})
 	}
