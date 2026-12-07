@@ -118,10 +118,15 @@ func (m *Manager) validateURL(URL string) (bool, error) {
 // is within scope, false if out of scope, and an error if DNS resolution or
 // validation fails.
 func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
+	// a custom regex keeps seeing the hostname as written, trailing dot included
+	originalHostname := hostname
+	// a trailing dot marks the root of the DNS tree: example.com. is example.com
+	hostname = strings.TrimSuffix(hostname, ".")
+	rootHostname = strings.TrimSuffix(rootHostname, ".")
 	parsed := net.ParseIP(hostname)
 	if m.fieldScope == customDNSScopeField {
 		// If we have a custom regex, we need to match it against the full hostname
-		if m.fieldScopePattern.MatchString(hostname) {
+		if m.fieldScopePattern.MatchString(originalHostname) {
 			return true, nil
 		}
 	}
@@ -167,6 +172,9 @@ func getDomainRDNandRDN(domain string) (string, string, error) {
 	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
 		return "", "", fmt.Errorf("publicsuffix: empty label in domain %q", domain)
 	}
+	// the public suffix list is lowercase: with "Example.Co.UK" the suffix comes
+	// out as "UK", and the root domain widens to "Co.UK"
+	domain = strings.ToLower(domain)
 	suffix, _ := publicsuffix.PublicSuffix(domain)
 	if len(domain) <= len(suffix) {
 		return domain, "", nil

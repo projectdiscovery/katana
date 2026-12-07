@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"net/url"
 	"testing"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -185,4 +186,53 @@ func TestNoScopeWithOutOfScope(t *testing.T) {
 		require.NoError(t, err, "could not validate CSS file")
 		require.False(t, validated, "CSS files should be excluded")
 	})
+}
+
+func TestValidateIgnoresTrailingDot(t *testing.T) {
+	tests := []struct {
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"rdn", "https://www.example.com./", "example.com", true},
+		{"rdn", "https://www.example.com/", "example.com.", true},
+		{"rdn", "https://other.com./", "example.com.", false},
+		{"dn", "https://www.example.com/", "example.com.", true},
+		{"fqdn", "https://example.com./", "example.com", true},
+		{"fqdn", "https://example.com/", "example.com.", true},
+		{"fqdn", "https://www.example.com./", "example.com", false},
+		{`^example\.com\.$`, "https://example.com./", "example.com", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, _ := url.Parse(tt.target)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}
+
+func TestValidateRootHostnameCaseInsensitive(t *testing.T) {
+	for _, fieldScope := range []string{"rdn", "dn"} {
+		t.Run(fieldScope, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, fieldScope, false)
+			require.NoError(t, err)
+
+			other, _ := url.Parse("https://other.co.uk/")
+			own, _ := url.Parse("https://sub.example.co.uk/")
+
+			// a root host typed in upper case must scope like the lowercase one
+			inScope, err := manager.Validate(other, "Example.Co.UK")
+			require.NoError(t, err)
+			require.False(t, inScope, "an unrelated .co.uk host must stay out of scope")
+
+			inScope, err = manager.Validate(own, "Example.Co.UK")
+			require.NoError(t, err)
+			require.True(t, inScope)
+		})
+	}
 }

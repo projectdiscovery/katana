@@ -22,6 +22,9 @@ type Options struct {
 }
 
 func (p *Parser) InitWithOptions(options *Options) {
+	// formaction buttons are always discovered; the submission simulation
+	// itself is gated on AutomaticFormFill inside the parser
+	*p = append(*p, responseParser{bodyParser, bodyButtonFormactionTagParser(options.AutomaticFormFill, options.FormDecider)})
 	if options.AutomaticFormFill {
 		*p = append(*p, responseParser{bodyParser, bodyFormTagParser(options.FormDecider)})
 	}
@@ -49,7 +52,7 @@ func scriptContentJsluiceParser(resp *navigation.Response) (navigationRequests [
 
 		endpointItems := utils.ExtractJsluiceEndpoints(text)
 		for _, item := range endpointItems {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item.Endpoint, resp.Resp.Request.URL.String(), "script", fmt.Sprintf("jsluice-%s", item.Type), resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(item.Endpoint, "script", fmt.Sprintf("jsluice-%s", item.Type), resp))
 		}
 	})
 	return

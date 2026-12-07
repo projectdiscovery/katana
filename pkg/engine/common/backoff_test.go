@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -63,4 +64,17 @@ func TestApplyBackoffNoDelayWhenClean(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Less(t, elapsed, 100*time.Millisecond)
+}
+
+func TestApplyBackoffContextCancelled(t *testing.T) {
+	shared := &Shared{hostBackoffs: newTestBackoffCache()}
+	for i := 0; i < 8; i++ {
+		shared.RecordThrottle("slow-host.com", 429)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := shared.ApplyBackoffContext(ctx, "slow-host.com")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
 }
