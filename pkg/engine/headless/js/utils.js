@@ -17,6 +17,7 @@
         id: el.id,
         classes: typeof el.className === 'string' ? el.className : Array.from(el.classList).join(' '),
         attributes: window.getElementAttributes(el),
+        href: typeof el.href === 'string' ? el.href : (el.getAttribute('href') || ''),
         hidden: el.hidden,
         outerHTML: el.outerHTML,
         name: el.name,

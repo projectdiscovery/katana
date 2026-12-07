@@ -19,6 +19,22 @@ func TestCrawlerOptionsPropagation(t *testing.T) {
 	require.Equal(t, "/mock/chrome", c.options.ChromiumPath)
 }
 
+func TestNavigationKey(t *testing.T) {
+	link := func(href string) *types.Action {
+		return &types.Action{Element: &types.HTMLElement{
+			TagName:    "A",
+			Attributes: map[string]string{"href": "next"},
+			Href:       href,
+		}}
+	}
+	first := link("https://x/one/next")
+	require.NotEqual(t, navigationKey(first), navigationKey(link("https://x/two/next")))
+	require.Equal(t, navigationKey(first), navigationKey(link("https://x/one/next")))
+
+	load := &types.Action{Type: types.ActionTypeLoadURL, Input: "https://x/one/next"}
+	require.Equal(t, load.Hash(), navigationKey(load))
+}
+
 func TestResolveHTTPLink(t *testing.T) {
 	const page = "http://example.com/a/index.html"
 	tests := []struct {
