@@ -20,8 +20,8 @@ func TestMakeRequestFormActionResolvesAgainstFinalURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/a/old":
-			http.Redirect(w, r, "/b/new", http.StatusFound)
-		case "/b/new":
+			http.Redirect(w, r, "/b/new/", http.StatusFound)
+		case "/b/new/":
 			_, _ = fmt.Fprint(w, `<html><body><form action="submit"><input name="q"></form></body></html>`)
 		default:
 			http.NotFound(w, r)
