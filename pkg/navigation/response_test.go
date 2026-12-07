@@ -3,8 +3,10 @@ package navigation
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,4 +27,15 @@ func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 	for in, want := range tests {
 		require.Equal(t, want, resp.AbsoluteURL(in), "input %q", in)
 	}
+}
+
+// AbsoluteURL also serves the header parsers, so it resolves against the
+// request URL even when the body declares a <base href>.
+func TestAbsoluteURLResolvesAgainstRequestURL(t *testing.T) {
+	parsed, err := url.Parse("https://example.com/dir/page.html")
+	require.NoError(t, err)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head><base href="https://cdn.example.com/assets/"></head></html>`))
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: parsed}}, Reader: doc}
+	require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"))
 }

@@ -248,3 +248,22 @@ func TestAgentDiagnosticsDir(t *testing.T) {
 	require.Equal(t, "/tmp/diag/2-bob_2", d2)
 	require.Equal(t, "/tmp/diag/3-___evil", d3)
 }
+
+func TestDropCustomHeaders(t *testing.T) {
+	headers := map[string]string{
+		"Accept":        "text/html",
+		"Authorization": "Bearer token",
+		"Cookie":        "session=value; csrf=page",
+		"X-Api-Key":     "key",
+	}
+	dropCustomHeaders(headers, map[string]string{
+		"authorization": "Bearer token",
+		"Cookie":        "session=value",
+		"x-api-key":     "key",
+	})
+	require.Equal(t, map[string]string{"Accept": "text/html", "Cookie": "csrf=page"}, headers)
+
+	onlyCustom := map[string]string{"Cookie": "a=1; b=2"}
+	dropCustomHeaders(onlyCustom, map[string]string{"Cookie": "a=1;b=2"})
+	require.Empty(t, onlyCustom)
+}

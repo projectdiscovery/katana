@@ -78,6 +78,44 @@ func (h *Headless) writeResult(result *output.Result) error {
 	return nil
 }
 
+// dropCustomHeaders removes the -H values Chrome sent from the recorded
+// request headers, matching the standard and hybrid engines, which keep
+// them only in the raw request.
+func dropCustomHeaders(headers, custom map[string]string) {
+	for name, value := range custom {
+		key := http.CanonicalHeaderKey(name)
+		if key == "Cookie" {
+			// Chrome merges the -H cookies with the ones the site set,
+			// so only the -H cookie names are removed.
+			if kept := dropCookies(headers[key], value); kept != "" {
+				headers[key] = kept
+				continue
+			}
+		}
+		delete(headers, key)
+	}
+}
+
+func dropCookies(header, custom string) string {
+	names := make(map[string]struct{})
+	for _, pair := range strings.Split(custom, ";") {
+		names[cookieName(pair)] = struct{}{}
+	}
+	var kept []string
+	for _, pair := range strings.Split(header, ";") {
+		pair = strings.TrimSpace(pair)
+		if _, found := names[cookieName(pair)]; pair != "" && !found {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "; ")
+}
+
+func cookieName(pair string) string {
+	name, _, _ := strings.Cut(pair, "=")
+	return strings.TrimSpace(name)
+}
+
 func newLogger(options *types.CrawlerOptions) *slog.Logger {
 	if options.Logger != nil {
 		return options.Logger
@@ -173,40 +211,42 @@ func (h *Headless) Crawl(URL string) error {
 func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header, diagnosticsDir string) error {
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
+	customHeaders := h.options.Options.ParseCustomHeaders()
 	crawlOpts := crawler.Options{
-		Context:               h.options.Options.Context,
-		UseInstalledChrome:    h.options.Options.UseInstalledChrome,
-		ChromiumPath:          h.options.Options.SystemChromePath,
-		MaxDepth:              h.options.Options.MaxDepth,
-		ShowBrowser:           h.options.Options.ShowBrowser,
-		MaxCrawlDuration:      h.options.Options.CrawlDuration,
-		MaxFailureCount:       h.options.Options.MaxFailureCount,
-		NoSandbox:             h.options.Options.HeadlessNoSandbox,
-		NoIncognito:           h.options.Options.HeadlessNoIncognito,
-		UserDataDir:           h.options.Options.ChromeDataDir,
-		Proxy:                 h.options.Options.Proxy,
-		MaxBrowsers:           1,
-		PageMaxTimeout:        30 * time.Second,
-		ScopeValidator:        scopeValidator,
-		AutomaticFormFill:     h.options.Options.AutomaticFormFill,
-		CustomHeaders:         h.options.Options.ParseCustomHeaders(),
-		RootURL:               URL,
-		Interactive:           h.options.Options.Interactive,
-		InteractionDepth:      h.options.Options.InteractionDepth,
-		InteractionSelector:   h.options.Options.InteractionSelector,
-		InteractionExclude:    h.options.Options.InteractionExclude,
-		InteractionMaxStates:  h.options.Options.InteractionMaxStates,
-		InteractionMaxActions: h.options.Options.InteractionMaxActions,
-		InteractionSettle:     h.options.Options.InteractionSettle,
-		InteractionDuration:   h.options.Options.InteractionDuration,
-		PageLoadStrategy:      h.options.Options.PageLoadStrategy,
-		ChromeWSUrl:           h.options.Options.ChromeWSUrl,
-		ChromeWSHeaders:       chromeWSHeaders,
-		DOMWaitTime:           h.options.Options.DOMWaitTime,
-		MaxScrollSteps:        h.options.Options.MaxScrollSteps,
-		RewalkSample:          h.options.Options.RewalkSample,
-		LinkIdentityBudget:    h.options.Options.LinkIdentityBudget,
-		URLFingerprint:        h.urlFingerprint(dedupScope),
+		Context:                 h.options.Options.Context,
+		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
+		ChromiumPath:            h.options.Options.SystemChromePath,
+		MaxDepth:                h.options.Options.MaxDepth,
+		ShowBrowser:             h.options.Options.ShowBrowser,
+		MaxCrawlDuration:        h.options.Options.CrawlDuration,
+		MaxFailureCount:         h.options.Options.MaxFailureCount,
+		NoSandbox:               h.options.Options.HeadlessNoSandbox,
+		NoIncognito:             h.options.Options.HeadlessNoIncognito,
+		UserDataDir:             h.options.Options.ChromeDataDir,
+		Proxy:                   h.options.Options.Proxy,
+		MaxBrowsers:             1,
+		PageMaxTimeout:          30 * time.Second,
+		ScopeValidator:          scopeValidator,
+		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
+		CustomHeaders:           customHeaders,
+		RootURL:                 URL,
+		Interactive:             h.options.Options.Interactive,
+		InteractionDepth:        h.options.Options.InteractionDepth,
+		InteractionSelector:     h.options.Options.InteractionSelector,
+		InteractionExclude:      h.options.Options.InteractionExclude,
+		InteractionMaxStates:    h.options.Options.InteractionMaxStates,
+		InteractionMaxActions:   h.options.Options.InteractionMaxActions,
+		InteractionSettle:       h.options.Options.InteractionSettle,
+		InteractionDuration:     h.options.Options.InteractionDuration,
+		PageLoadStrategy:        h.options.Options.PageLoadStrategy,
+		ChromeWSUrl:             h.options.Options.ChromeWSUrl,
+		ChromeWSHeaders:         chromeWSHeaders,
+		DOMWaitTime:             h.options.Options.DOMWaitTime,
+		MaxScrollSteps:          h.options.Options.MaxScrollSteps,
+		RewalkSample:            h.options.Options.RewalkSample,
+		LinkIdentityBudget:      h.options.Options.LinkIdentityBudget,
+		URLFingerprint:          h.urlFingerprint(dedupScope),
+		AllowDestructiveActions: h.options.Options.AllowDestructiveActions,
 		RequestCallback: func(rr *output.Result) {
 			if rr == nil || rr.Request == nil {
 				return
@@ -264,6 +304,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 					rr.Response.Body = ""
 				}
 			}
+			dropCustomHeaders(rr.Request.Headers, customHeaders)
 			// Name the identity so results of several agents can be told apart.
 			if agents > 1 {
 				labelAgent(rr, a.label)
