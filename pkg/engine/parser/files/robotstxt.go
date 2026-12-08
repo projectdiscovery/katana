@@ -64,7 +64,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
-	body = dropCutLine(body)
+	body = dropCutLine(normalizeRobotsText(body))
 	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
 	if err != nil {
 		return nil, err
@@ -86,6 +86,16 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		navigationRequests = append(navigationRequests, sitemapRequests...)
 	}
 	return navigationRequests, nil
+}
+
+// normalizeRobotsText reads a robots.txt body the way RFC 9309 does: a leading
+// UTF-8 byte order mark is ignored, and a line ends at CRLF, LF or a lone CR.
+// Without it a BOM hides the first directive of the file, and a file with CR
+// line endings is one long line whose rules run together.
+func normalizeRobotsText(body []byte) []byte {
+	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
 }
 
 // dropCutLine trims a body that was cut by the size cap (it is read one byte
