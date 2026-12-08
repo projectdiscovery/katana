@@ -659,7 +659,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Headers:       utils.FlattenHeaders(resp.Header),
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
-		navigationRequests := s.Options.Parser.ParseResponse(navigationResponse)
+		navigationRequests, target := splitFollowedRedirect(s.Options.Parser.ParseResponse(navigationResponse), resp, scopeValidator)
+		if target != nil && s.Options.UniqueFilter.UniqueURL(target.RequestURL()) {
+			s.Output(target, nil, nil)
+		}
 		// a redirect response is a page of its own: what it links to is surface
 		// the final response may not repeat
 		s.ObservePage(crawlSession, navigationRequests)
@@ -683,6 +686,30 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		HttpClient: httpclient,
 	}
 	return crawlSession, nil
+}
+
+// splitFollowedRedirect separates the Location target of a redirect response
+// from the requests found in it, in the Location header or in the body link most
+// servers add, when the http client is about to follow it. The followed
+// response is the one that gets parsed, so queueing the target as well would
+// request it a second time. The target is returned to be reported instead.
+func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator) (kept []*navigation.Request, target *navigation.Request) {
+	location := resp.Header.Get("Location")
+	if location == "" || resp.Request == nil {
+		return found, nil
+	}
+	next, err := resp.Request.URL.Parse(location)
+	if err != nil || (inScope != nil && !inScope(next)) {
+		return found, nil
+	}
+	for _, nr := range found {
+		if nr.URL != next.String() {
+			kept = append(kept, nr)
+		} else if target == nil || nr.Attribute == "location" {
+			target = nr
+		}
+	}
+	return kept, target
 }
 
 // DoRequestFunc is a function type for executing navigation requests.
