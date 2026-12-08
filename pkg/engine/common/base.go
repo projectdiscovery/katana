@@ -124,13 +124,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		reqUrl := nr.RequestURL()
-		if s.Options.Options.IgnoreQueryParams {
-			reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
-		}
-		if s.Options.Options.FilterSimilar {
-			reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
-		}
+		reqUrl := s.uniqueKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
 			continue
@@ -175,40 +169,58 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 
 		queue.Push(nr, s.priority(nr))
 
-		if s.Options.Options.PathClimb {
-			extractedParentURLs := utils.ExtractParentPaths(nr.URL)
-			for _, extractedParentURL := range extractedParentURLs {
-				if !utils.IsURL(extractedParentURL) {
-					continue
-				}
+		s.enqueueParents(queue, nr)
+	}
+}
 
-				checkURL := extractedParentURL
-				if s.Options.Options.FilterSimilar {
-					checkURL = utils.FingerprintURL(checkURL, s.PathTrie)
-				}
-				if !s.Options.UniqueFilter.UniqueURL(checkURL) {
-					continue
-				}
-				if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
-					continue
-				}
+// uniqueKey is the key a request is deduplicated by, after the query and
+// similarity options are applied.
+func (s *Shared) uniqueKey(nr *navigation.Request) string {
+	reqUrl := nr.RequestURL()
+	if s.Options.Options.IgnoreQueryParams {
+		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
+	}
+	if s.Options.Options.FilterSimilar {
+		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
+	}
+	return reqUrl
+}
 
-				parentDepth := nr.Depth
-				if parentDepth > 0 {
-					parentDepth--
-				}
-
-				parentReq := &navigation.Request{
-					Method:       nr.Method,
-					URL:          extractedParentURL,
-					Depth:        parentDepth,
-					RootHostname: nr.RootHostname,
-					Source:       nr.Source,
-					Tag:          "path-climb",
-				}
-				queue.Push(parentReq, s.priority(parentReq))
-			}
+// enqueueParents queues the parent paths of nr when path climbing is on.
+func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
+	if !s.Options.Options.PathClimb {
+		return
+	}
+	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
+		if !utils.IsURL(extractedParentURL) {
+			continue
 		}
+
+		checkURL := extractedParentURL
+		if s.Options.Options.FilterSimilar {
+			checkURL = utils.FingerprintURL(checkURL, s.PathTrie)
+		}
+		if !s.Options.UniqueFilter.UniqueURL(checkURL) {
+			continue
+		}
+		if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
+			continue
+		}
+
+		parentDepth := nr.Depth
+		if parentDepth > 0 {
+			parentDepth--
+		}
+
+		parentReq := &navigation.Request{
+			Method:       nr.Method,
+			URL:          extractedParentURL,
+			Depth:        parentDepth,
+			RootHostname: nr.RootHostname,
+			Source:       nr.Source,
+			Tag:          "path-climb",
+		}
+		queue.Push(parentReq, s.priority(parentReq))
 	}
 }
 
@@ -502,6 +514,10 @@ type CrawlSession struct {
 	// surface stops the crawl when new pages stop adding surface, nil when
 	// -stale-pages is not set
 	surface *surfaceTracker
+
+	// redirects holds the targets of redirects the http client followed, by
+	// URL, until the response it ended up with is reported for them
+	redirects sync.Map
 }
 
 // inScopeSurface keeps the requests the crawl would follow: links it would not
@@ -659,13 +675,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Headers:       utils.FlattenHeaders(resp.Header),
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
-		navigationRequests, target := splitFollowedRedirect(s.Options.Parser.ParseResponse(navigationResponse), resp, scopeValidator)
-		if target != nil && s.Options.UniqueFilter.UniqueURL(target.RequestURL()) {
-			s.Output(target, nil, nil)
+		found := s.Options.Parser.ParseResponse(navigationResponse)
+		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
+		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
+			// reported with the response the client follows to, see Do
+			crawlSession.redirects.Store(key, target)
+			s.enqueueParents(queue, target)
 		}
 		// a redirect response is a page of its own: what it links to is surface
 		// the final response may not repeat
-		s.ObservePage(crawlSession, navigationRequests)
+		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
 	}, scopeValidator)
 	if err != nil {
@@ -692,24 +711,50 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 // from the requests found in it, in the Location header or in the body link most
 // servers add, when the http client is about to follow it. The followed
 // response is the one that gets parsed, so queueing the target as well would
-// request it a second time. The target is returned to be reported instead.
-func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator) (kept []*navigation.Request, target *navigation.Request) {
+// request it a second time. It also returns the URL the client will request,
+// without its fragment.
+func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator) (kept []*navigation.Request, target *navigation.Request, key string) {
 	location := resp.Header.Get("Location")
 	if location == "" || resp.Request == nil {
-		return found, nil
+		return found, nil, ""
 	}
 	next, err := resp.Request.URL.Parse(location)
 	if err != nil || (inScope != nil && !inScope(next)) {
-		return found, nil
+		return found, nil, ""
 	}
+	next.Fragment = ""
+	key = next.String()
 	for _, nr := range found {
-		if nr.URL != next.String() {
+		if nr.URL != key {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
 		}
 	}
-	return kept, target
+	return kept, target, key
+}
+
+// reportFollowedRedirects reports the targets the http client followed redirects
+// to. The final target carries the response the client ended up with, so its
+// status, headers and body reach the output filters like any other result; a
+// target in the middle of a chain has no response of its own.
+func (s *Shared) reportFollowedRedirects(crawlSession *CrawlSession, resp *navigation.Response) {
+	if resp == nil || resp.Resp == nil {
+		return
+	}
+	for r := resp.Resp; r != nil && r.Request != nil; r = r.Request.Response {
+		u := *r.Request.URL
+		u.Fragment = ""
+		value, ok := crawlSession.redirects.LoadAndDelete(u.String())
+		if !ok {
+			continue
+		}
+		if r == resp.Resp {
+			s.Output(value.(*navigation.Request), resp, nil)
+		} else {
+			s.Output(value.(*navigation.Request), nil, nil)
+		}
+	}
 }
 
 // DoRequestFunc is a function type for executing navigation requests.
@@ -835,6 +880,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 			if inScope {
 				s.Output(req, resp, err)
+				s.reportFollowedRedirects(crawlSession, resp)
 			}
 
 			if resp != nil && s.StopForBlock(resp.Resp, req.URL) {
