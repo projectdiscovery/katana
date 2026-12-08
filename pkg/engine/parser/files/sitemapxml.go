@@ -27,31 +27,46 @@ const maxSitemapDepth = 3
 // errOutOfScope is returned when a referenced sitemap is outside the crawl scope.
 var errOutOfScope = errors.New("sitemapcrawler: sitemap is out of scope")
 
-// fetchedSitemapsKey carries the set of sitemap URLs already fetched for one
-// known files run. A sitemap index can list itself, or sitemaps that list each
-// other, and each reference would otherwise be fetched again at every level.
+// fetchedSitemapsKey carries the sitemaps already fetched for one known files
+// run, shared by every visitor of the run. A sitemap index can list itself, or
+// sitemaps that list each other, and each reference would otherwise be fetched
+// again at every level.
 type fetchedSitemapsKey struct{}
+
+// sitemapEntry is what a fetched sitemap gave. The nested references are kept
+// so a sitemap first reached at a depth that cut its descendants can be
+// expanded again from a shallower one without fetching it twice.
+type sitemapEntry struct {
+	// depth is the shallowest depth the sitemap was expanded from
+	depth    int
+	nested   []string
+	resp     *http.Response
+	reported map[string]struct{}
+}
 
 // withFetchedSitemaps adds an empty set to ctx unless it holds one. The
 // crawlers fetch sequentially, so the set needs no lock.
 func withFetchedSitemaps(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]struct{}); ok {
+	if _, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, fetchedSitemapsKey{}, map[string]struct{}{})
+	return context.WithValue(ctx, fetchedSitemapsKey{}, map[string]*sitemapEntry{})
 }
 
-// firstFetch reports whether requestURL has not been fetched yet, and records it.
-func firstFetch(ctx context.Context, requestURL string) bool {
-	fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]struct{})
-	if !ok {
-		return true
+// fetchedSitemap returns the entry of requestURL when it was fetched before.
+func fetchedSitemap(ctx context.Context, requestURL string) *sitemapEntry {
+	fetched, _ := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry)
+	return fetched[requestURL]
+}
+
+// markFetched records requestURL as fetched from depth, before the request is
+// made so a failed fetch is not repeated either.
+func markFetched(ctx context.Context, requestURL string, depth int) *sitemapEntry {
+	entry := &sitemapEntry{depth: depth, reported: map[string]struct{}{}}
+	if fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
+		fetched[requestURL] = entry
 	}
-	if _, seen := fetched[requestURL]; seen {
-		return false
-	}
-	fetched[requestURL] = struct{}{}
-	return true
+	return entry
 }
 
 type sitemapXmlCrawler struct {
@@ -74,7 +89,9 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 		})
 	}
 	seed := fmt.Sprintf("%s/sitemap.xml", URL)
-	firstFetch(ctx, seed)
+	if entry := fetchedSitemap(ctx, seed); entry != nil {
+		return r.revisit(ctx, entry, root, 0)
+	}
 	return r.crawl(ctx, seed, root, 0)
 }
 
@@ -105,8 +122,8 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 		return nil, nil
 	}
 	// a sitemap that was already fetched has already given its URLs
-	if !firstFetch(ctx, requestURL) {
-		return nil, nil
+	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
+		return r.revisit(ctx, entry, root, depth)
 	}
 	if err := r.limit.wait(ctx, requestURL); err != nil {
 		return nil, err
@@ -121,6 +138,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, depth int) (navigationRequests []*navigation.Request, err error) {
 	if depth > maxSitemapDepth {
 		return nil, nil
+	}
+	entry := fetchedSitemap(ctx, requestURL)
+	if entry == nil {
+		entry = markFetched(ctx, requestURL, depth)
 	}
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
@@ -151,11 +172,32 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		}
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(strings.Trim(url.Loc, " \t\n"), resp.Request.URL.String(), "file", "sitemapxml", navResp))
 	}
+	entry.resp = resp
 	for _, nested := range sitemap.Sitemap {
-		nestedURL := strings.Trim(nested.Loc, " \t\n")
-		if nestedURL == "" {
-			continue
+		if nestedURL := strings.Trim(nested.Loc, " \t\n"); nestedURL != "" {
+			entry.nested = append(entry.nested, nestedURL)
 		}
+	}
+	nestedRequests, err := r.expand(ctx, entry, root, depth)
+	return append(navigationRequests, nestedRequests...), err
+}
+
+// revisit handles a sitemap that was fetched before. Its own URLs were already
+// returned, but when the earlier visit was deeper it may have cut descendants
+// that this shallower one can still reach, so the nested references are
+// followed again from the cached data, without another request.
+func (r *sitemapXmlCrawler) revisit(ctx context.Context, entry *sitemapEntry, root string, depth int) ([]*navigation.Request, error) {
+	if depth >= entry.depth {
+		return nil, nil
+	}
+	entry.depth = depth
+	return r.expand(ctx, entry, root, depth)
+}
+
+// expand follows the nested sitemap references of a fetched sitemap.
+func (r *sitemapXmlCrawler) expand(ctx context.Context, entry *sitemapEntry, root string, depth int) (navigationRequests []*navigation.Request, err error) {
+	resp := entry.resp
+	for _, nestedURL := range entry.nested {
 		if err := ctx.Err(); err != nil {
 			return navigationRequests, err
 		}
@@ -163,6 +205,10 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		if errors.Is(err, errOutOfScope) {
 			// return out of scope entries without visiting them so they
 			// can still be displayed as out of scope results
+			if _, done := entry.reported[nestedURL]; done {
+				continue
+			}
+			entry.reported[nestedURL] = struct{}{}
 			navResp := &navigation.Response{
 				Depth:      2,
 				Resp:       resp,

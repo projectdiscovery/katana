@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -308,4 +309,70 @@ func TestSitemapXmlParseReaderStopsAtTheSizeCap(t *testing.T) {
 	_, err := parseReader(src)
 	require.Error(t, err, "a sitemap over the cap is cut and does not parse")
 	require.LessOrEqual(t, src.read, int64(maxSitemapSize)+64<<10, "bytes read past the cap")
+}
+
+// A sitemap first reached too deep to follow its references, and later reached
+// from a shallower one, still gives its descendants, and is fetched once.
+func TestSitemapXmlDescendantsKeptWhenReachedShallowerLater(t *testing.T) {
+	var hits sync.Map
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := hits.LoadOrStore(r.URL.Path, new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
+		index := func(children ...string) {
+			var b strings.Builder
+			b.WriteString("<sitemapindex>")
+			for _, c := range children {
+				fmt.Fprintf(&b, "<sitemap><loc>%s%s</loc></sitemap>", ts.URL, c)
+			}
+			b.WriteString("</sitemapindex>")
+			_, _ = fmt.Fprint(w, b.String())
+		}
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			index("/a.xml", "/c.xml")
+		case "/a.xml":
+			index("/b.xml")
+		case "/b.xml":
+			index("/c.xml")
+		case "/c.xml":
+			index("/d.xml")
+		case "/d.xml":
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page-d</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.Len(t, requests, 1, "page-d is reachable at depth 2 through the seed's own reference to c")
+	for _, path := range []string{"/c.xml", "/d.xml"} {
+		n, _ := hits.Load(path)
+		require.EqualValues(t, 1, n.(*atomic.Int32).Load(), path)
+	}
+}
+
+// robots.txt and sitemap.xml are visited one after the other in one run and
+// share the record of fetched sitemaps.
+func TestKnownFilesFetchesASitemapOnceAcrossVisitors(t *testing.T) {
+	var sitemapHits atomic.Int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = fmt.Fprintf(w, "User-agent: *\nSitemap: %s/sitemap.xml\n", ts.URL)
+		case "/sitemap.xml":
+			sitemapHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	_, err := New(client, "").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sitemapHits.Load())
 }
