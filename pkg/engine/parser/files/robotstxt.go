@@ -64,7 +64,9 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
-	body = dropCutLine(normalizeRobotsText(body))
+	// cut on the raw bytes: normalizing first can shrink an over-cap body
+	// below the cap and keep a partial last line
+	body = normalizeRobotsText(dropCutLine(body))
 	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
 	if err != nil {
 		return nil, err
@@ -108,7 +110,8 @@ func dropCutLine(body []byte) []byte {
 		return body
 	}
 	body = body[:maxRobotsSize]
-	if i := bytes.LastIndexByte(body, '\n'); i >= 0 {
+	// a line ends at LF, CRLF or a lone CR
+	if i := bytes.LastIndexAny(body, "\r\n"); i >= 0 {
 		return body[:i+1]
 	}
 	return nil
