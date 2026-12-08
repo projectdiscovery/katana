@@ -129,7 +129,7 @@ INPUT:
 CONFIGURATION:
    -r, -resolvers string[]       list of custom resolver (file or comma separated)
    -d, -depth int                maximum depth to crawl (default 3)
-   -jc, -js-crawl                enable endpoint parsing / crawling in javascript file
+   -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -jsl, -jsluice                enable jsluice parsing in javascript file (memory intensive)
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
    -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml), a minimum depth of 3 is required to ensure all known files are properly crawled.
@@ -643,6 +643,8 @@ katana -u https://tesla.com -d 5
 
 Option to enable JavaScript file parsing + crawling the endpoints discovered in JavaScript files, disabled as default.
 
+When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` or `-em` excludes it. Maps larger than `-max-response-size` are cut off and skipped.
+
 ```
 katana -u https://tesla.com -jc
 ```
@@ -880,7 +882,7 @@ Flags:
 CONFIGURATION:
    -r, -resolvers string[]       list of custom resolver (file or comma separated)
    -d, -depth int                maximum depth to crawl (default 3)
-   -jc, -js-crawl                enable endpoint parsing / crawling in javascript file
+   -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -ct, -crawl-duration int      maximum duration to crawl the target for
    -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)

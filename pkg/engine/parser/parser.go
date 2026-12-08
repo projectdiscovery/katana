@@ -1119,6 +1119,60 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 	return
 }
 
+// scriptJSFileSourceMapParser queues the source map a script names in its
+// SourceMap header or sourceMappingURL comment. A data: map is read in place.
+func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !strings.Contains(contentType, "/javascript")) {
+		return
+	}
+	mapURL := utils.SourceMapURL(resp.Resp.Header, resp.Body)
+	if mapURL == "" {
+		return
+	}
+	if data, ok := utils.DecodeSourceMapDataURI(mapURL); ok {
+		return sourceMapEndpoints(data, resp)
+	}
+	return []*navigation.Request{
+		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+	}
+}
+
+// sourceMapParser parses endpoints from the original sources a source map
+// embeds, which minified scripts no longer show.
+func sourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	if !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") &&
+		!(strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)) {
+		return
+	}
+	return sourceMapEndpoints([]byte(body), resp)
+}
+
+// sourceMapEndpoints tags the endpoints "sourcemap" with a "regex" attribute,
+// so that unlike the map request itself they keep the default extension filter.
+func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	contents, err := utils.SourceMapContents(data)
+	if err != nil {
+		gologger.Debug().Msgf("could not parse source map from %s: %v", resp.Resp.Request.URL, err)
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, content := range contents {
+		for _, item := range utils.ExtractRelativeEndpoints(content) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+		}
+	}
+	return
+}
+
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //
