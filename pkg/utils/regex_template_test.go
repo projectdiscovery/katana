@@ -16,12 +16,50 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"backtick absolute url", "const u = `https://example.com/v1/data`", []string{"https://example.com/v1/data"}},
 		{"backtick file", "import(`./chunk-abc.js`)", []string{"./chunk-abc.js"}},
 		{"backtick query stops at the closing backtick", "get(`/api/items?id=1&sort=asc`, opts)", []string{"/api/items?id=1&sort=asc"}},
-		{"static prefix before an interpolation", "get(`/api/users/${id}/posts`)", []string{"/api/users/"}},
 		{"quotes still work", `fetch("/api/users/list")`, []string{"/api/users/list"}},
+		{"dollar sign in a quoted query", `get("/api/items?price=$")`, []string{"/api/items?price=$"}},
+
+		// an interpolation as the last path segment keeps the directory
+		{"trailing path interpolation", "get(`/api/users/${id}`)", []string{"/api/users/"}},
+		{"trailing path interpolation with a query", "get(`/api/users/${id}?full=1`)", []string{"/api/users/"}},
+
+		// in the query the static part up to the value is kept
+		{"query interpolation", "get(`/api/data?x=1&y=${v}`)", []string{"/api/data?x=1&y="}},
+		{"query interpolation with a following parameter", "get(`https://example.com/api/data?id=${id}&k=2`)", []string{"https://example.com/api/data?id="}},
+		{"query interpolated as a whole", "get(`/api/data?x=1&${rest}`)", []string{"/api/data?x=1&"}},
+		{"query interpolation not at a value boundary", "get(`/api/data?x=1&y=a${v}`)", nil},
+
+		// an interpolation in the middle of a path has no static endpoint
+		{"path interpolation in the middle", "get(`/api/${v}/posts`)", nil},
+		{"path interpolation in the middle of a longer path", "get(`/api/${v}/posts/list`)", nil},
+		{"several path interpolations", "get(`/api/${a}/${b}/details`)", nil},
+		{"interpolation inside a path segment", "get(`/api/user${id}/profile`)", nil},
+		{"interpolation at the start", "get(`${base}/api/data`)", nil},
+
+		// an expression can hold braces, quotes and template literals
+		{"nested template in the expression", "get(`/api/data?x=${a ? `/p/q/r` : '/s/t/u'}`)", []string{"/api/data?x="}},
+		{"object literal in the expression", "get(`/api/data?x=${JSON.stringify({a:1})}&y=2`)", []string{"/api/data?x="}},
+
+		// outside backticks "${" is literal text, not an interpolation
+		{"single quotes", "get('/api/${v}/data')", nil},
+		{"double quotes", `get("/api/${v}/data")`, nil},
+		{"single quoted query", "get('/api/data?y=${v}')", nil},
+		{"literal in quotes next to a real endpoint", "a('/x/${y}'); b('/api/real/path')", []string{"/api/real/path"}},
+
+		// a stray backtick is not a template literal
+		{"unclosed backtick", "var s = `unterminated; fetch('/api/users/list')", []string{"/api/users/list"}},
+		{"escaped interpolation is literal text", "get(`/api/users/\\${id}/list`)", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, ExtractRelativeEndpoints(tc.data))
+			require.Equal(t, tc.want, nilIfEmpty(ExtractRelativeEndpoints(tc.data)))
 		})
 	}
+}
+
+func nilIfEmpty(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	return values
 }
