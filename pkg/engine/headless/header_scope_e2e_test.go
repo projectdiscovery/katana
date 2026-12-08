@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -103,10 +102,11 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = crawler.Close() })
 
-	start := time.Now()
+	// A paused request never reaches the server, so the server seeing the
+	// header is the signal that the navigation did not stall. The wall time is
+	// not asserted: it includes the browser start and varies by runner.
 	_ = crawler.Crawl(site.URL)
-	require.Less(t, time.Since(start), 7*time.Second, "navigation stalled")
 	mu.Lock()
 	defer mu.Unlock()
-	require.Contains(t, tokens, "secret", "the other custom headers are still sent")
+	require.Contains(t, tokens, "secret", "the request stalled or the other custom headers were not sent")
 }
