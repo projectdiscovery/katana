@@ -16,6 +16,9 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 	fieldOutputs = append(fieldOutputs, getValueForCustomField(output)...)
 
 	fieldsMap := make(map[string]string)
+	// rdn is empty for a host without a registrable domain, such as an IP.
+	// -f skips it, but a template that names it still renders, with it empty.
+	fieldsMap["rdn"] = ""
 	for _, fo := range fieldOutputs {
 		fieldsMap[fo.field] = fo.value
 	}
