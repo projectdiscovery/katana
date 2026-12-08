@@ -76,6 +76,9 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodyCiteTagParser},
 		{bodyParser, bodySvgReferenceParser},
 		{bodyParser, bodyBgsoundTagParser},
+		{bodyParser, bodyCSSURLParser},
+		{bodyParser, bodyEventHandlerParser},
+		{bodyParser, bodySocialMetaParser},
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
