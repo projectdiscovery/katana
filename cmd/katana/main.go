@@ -92,9 +92,7 @@ func main() {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
 	}
 
-	// Deduplicate lines in each file in the store-field-dir
-	storeFieldDir := "katana_field"
-	_ = folderutil.DedupeLinesInFiles(storeFieldDir)
+	dedupeStoredFields(options)
 
 	// Remove the resume file if it exists
 	if fileutil.FileExists(resumeFilename) {
@@ -105,6 +103,24 @@ func main() {
 }
 
 const defaultBodyReadSize = 4 * 1024 * 1024
+
+// defaultStoreFieldDir is the directory -store-field writes to when
+// -store-field-dir is not set.
+const defaultStoreFieldDir = "katana_field"
+
+// dedupeStoredFields removes duplicate lines from the per-host files written
+// by -store-field. The files are opened in append mode, so repeated runs
+// accumulate duplicates; only the directory the run wrote to is cleaned.
+func dedupeStoredFields(options *types.Options) {
+	if options.StoreFields == "" {
+		return
+	}
+	dir := options.StoreFieldDir
+	if dir == "" {
+		dir = defaultStoreFieldDir
+	}
+	_ = folderutil.DedupeLinesInFiles(dir)
+}
 
 func readFlags() (*goflags.FlagSet, error) {
 	flagSet := goflags.NewFlagSet()
