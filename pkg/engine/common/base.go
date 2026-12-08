@@ -57,9 +57,12 @@ type Shared struct {
 	hostBackoffs      *lru.Cache[string, *hostBackoff]
 	hostRateLimitInit sync.Map
 	blockWarned       sync.Map
-	// depthReported holds the URLs already output as beyond the max depth, so a
-	// URL linked from many pages is reported once. It is separate from the
-	// unique filter, which stays free for a later visit at a valid depth.
+	// depthReported holds only the URLs already output as beyond the max depth
+	// or displayed as out of scope, so such a URL linked from many pages is
+	// reported once. URLs queued for a visit are deduplicated through the
+	// unique filter itself, keeping this map small and the disk-backed filter
+	// the single store of seen URLs. The filter is not consumed for them here,
+	// so they can still be visited if later discovered at a valid depth.
 	depthReported sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
@@ -144,6 +147,12 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// them for visiting. Uniqueness is intentionally not consumed here so that
 		// URLs can still be visited if later discovered at a valid depth via another path.
 		if nr.Depth > s.Options.Options.MaxDepth {
+			// a URL already enqueued or visited at a valid depth gets its real
+			// result, so it needs no beyond-depth line; the unique filter is
+			// the one dedupe path for it
+			if s.Options.UniqueFilter.HasURL(reqUrl) {
+				continue
+			}
 			// out of scope URLs are not reported, unless asked for
 			if !s.ValidateScope(nr.URL, nr.RootHostname) {
 				if s.Options.Options.DisplayOutScope {
@@ -182,15 +191,16 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		inScope := s.ValidateScope(nr.URL, nr.RootHostname)
 		if !inScope {
 			// if the user requested anyway out of scope items
-			// they are sent to output without visiting
+			// they are sent to output without visiting, once even when the
+			// URL is also linked beyond the max depth
 			if s.Options.Options.DisplayOutScope {
-				s.Output(nr, nil, ErrOutOfScope)
+				if _, seen := s.depthReported.LoadOrStore(reqUrl, struct{}{}); !seen {
+					s.Output(nr, nil, ErrOutOfScope)
+				}
 			}
 			continue
 		}
 
-		// a URL that is being visited needs no later "beyond max depth" line
-		s.depthReported.LoadOrStore(reqUrl, struct{}{})
 		queue.Push(nr, s.priority(nr))
 
 		if s.Options.Options.PathClimb {

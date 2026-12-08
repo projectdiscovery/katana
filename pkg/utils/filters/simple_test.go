@@ -68,3 +68,14 @@ func TestSimpleUniqueContentConcurrent(t *testing.T) {
 		require.Equal(t, int32(1), unique[i].Load(), "body %d", i)
 	}
 }
+
+func TestSimpleHasURL(t *testing.T) {
+	filter, err := NewSimple()
+	require.Nil(t, err)
+	defer filter.Close()
+
+	require.False(t, filter.HasURL("https://example.com/a"), "unseen URL reported as seen")
+	require.True(t, filter.UniqueURL("https://example.com/a"))
+	require.True(t, filter.HasURL("https://example.com/a"), "seen URL not reported")
+	require.True(t, filter.HasURL("https://example.com/a"), "HasURL consumed the URL")
+}
