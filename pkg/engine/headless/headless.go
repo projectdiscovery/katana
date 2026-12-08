@@ -245,6 +245,8 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		MaxScrollSteps:          h.options.Options.MaxScrollSteps,
 		RewalkSample:            h.options.Options.RewalkSample,
 		LinkIdentityBudget:      h.options.Options.LinkIdentityBudget,
+		ExplosionBudget:         h.options.Options.ExplosionBudget,
+		ExplosionHamming:        h.options.Options.ExplosionHamming,
 		URLFingerprint:          h.urlFingerprint(dedupScope),
 		AllowDestructiveActions: h.options.Options.AllowDestructiveActions,
 		RequestCallback: func(rr *output.Result) {

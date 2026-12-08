@@ -17,6 +17,16 @@ func TestCrawlerOptionsPropagation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, c.options.UseInstalledChrome)
 	require.Equal(t, "/mock/chrome", c.options.ChromiumPath)
+	require.Nil(t, c.explosionBudget, "zero ExplosionBudget leaves explosion budget off")
+
+	withBudget, err := New(Options{
+		UseInstalledChrome: true,
+		ChromiumPath:       "/mock/chrome",
+		MaxBrowsers:        1,
+		ExplosionBudget:    2,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, withBudget.explosionBudget)
 }
 
 func TestNavigationKey(t *testing.T) {
