@@ -557,6 +557,34 @@ func TestScriptParsers(t *testing.T) {
 	})
 }
 
+func TestOpenAPISpecParser(t *testing.T) {
+	newResp := func(rawURL, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body}
+	}
+
+	t.Run("spec endpoints resolve against the spec", func(t *testing.T) {
+		resp := newResp("https://example.com/docs/openapi.json", `{"openapi":"3.0.0","servers":[{"url":"/api"}],"paths":{"/users":{"get":{}},"/purge":{"delete":{}}}}`)
+		requests := openAPISpecParser(resp)
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://example.com/api/users", requests[0].URL)
+		require.Equal(t, "openapi", requests[0].Tag)
+		require.Equal(t, "path", requests[0].Attribute)
+		require.Equal(t, "https://example.com/docs/openapi.json", requests[0].Source)
+	})
+
+	t.Run("yaml needs a yaml path", func(t *testing.T) {
+		spec := "swagger: \"2.0\"\npaths:\n  /orders:\n    get: {}\n"
+		require.Len(t, openAPISpecParser(newResp("https://example.com/swagger.yaml", spec)), 1)
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/notes", spec)))
+	})
+
+	t.Run("other documents are ignored", func(t *testing.T) {
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/", `<html>swagger paths</html>`)))
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/data.json", `{"paths":["/a"],"note":"openapi"}`)))
+	})
+}
+
 func TestRegexBodyParsers(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
 	t.Run("regexbody", func(t *testing.T) {

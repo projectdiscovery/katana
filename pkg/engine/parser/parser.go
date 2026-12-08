@@ -75,6 +75,9 @@ func NewResponseParser() *Parser {
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
+
+		// API description parsers
+		{contentParser, openAPISpecParser},
 	}
 }
 
@@ -1152,6 +1155,32 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
+	}
+	return
+}
+
+// openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	// cheap checks first, so ordinary pages are never YAML-decoded
+	isYAMLFile := strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+	if !strings.HasPrefix(body, "{") && !isYAMLFile {
+		return
+	}
+	if !strings.Contains(body, "paths") || (!strings.Contains(body, "openapi") && !strings.Contains(body, "swagger")) {
+		return
+	}
+	endpoints, ok := utils.OpenAPIEndpoints([]byte(body))
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range endpoints {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
 	}
 	return
 }
