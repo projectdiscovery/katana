@@ -75,14 +75,28 @@ func bodySvgReferenceParser(resp *navigation.Response) (navigationRequests []*na
 			if name := strings.ToLower(goquery.NodeName(item)); name != "use" && name != "feimage" {
 				return
 			}
-			for _, attribute := range []string{"href", "xlink:href"} {
-				value, ok := item.Attr(attribute)
-				value = strings.TrimSpace(value)
-				// a bare fragment points inside the document
-				if !ok || value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(value, "data:") {
+			// x/net/html stores href and xlink:href with the same key and
+			// different namespaces, and goquery's Attr returns the first of them
+			seen := map[string]struct{}{}
+			for _, attr := range item.Nodes[0].Attr {
+				name := attr.Key
+				switch {
+				case attr.Key == "href" && attr.Namespace == "":
+				case attr.Key == "href" && attr.Namespace == "xlink", attr.Key == "xlink:href":
+					name = "xlink:href"
+				default:
 					continue
 				}
-				navigationRequests = append(navigationRequests, newDocumentRequest(value, "svg", goquery.NodeName(item)+"-"+attribute, resp))
+				value := strings.TrimSpace(attr.Val)
+				// a bare fragment points inside the document
+				if value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(value, "data:") {
+					continue
+				}
+				if _, dup := seen[name+"\x00"+value]; dup {
+					continue
+				}
+				seen[name+"\x00"+value] = struct{}{}
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "svg", goquery.NodeName(item)+"-"+name, resp))
 			}
 		})
 	})

@@ -2,25 +2,35 @@ package parser
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 )
 
 var (
-	// cssURLRegex matches url(...) with an optional quote
-	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]*))\s*\)`)
+	// cssURLRegex matches url(...) with an optional quote. A CSS escape (\20 ,
+	// \2e, \/) can sit inside the value, and the space that ends a hex escape
+	// is part of it, so the value is read as tokens and decoded afterwards.
+	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]))*))\s*\)`)
 	// cssImportRegex matches @import "..." and @import '...'; the url(...)
 	// form is found by cssURLRegex
-	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"([^"]*)"|'([^']*)')`)
+	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')`)
+	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
+	// optional whitespace, or any other character after the backslash
+	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))`)
+	// jsEscapeRegex matches one JavaScript string escape
+	jsEscapeRegex = regexp.MustCompile(`\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([\s\S]))`)
 	// handlerNavigationRegex matches the navigations an inline event handler
 	// makes with a string literal: location = '/x', location.href = '/x',
 	// location.assign('/x'), location.replace('/x') on the global, window,
-	// document, self, top or parent location, and window.open('/x'). The
-	// leading group keeps a name such as user.location or xhr.open, which is
-	// not a navigation, from matching.
-	handlerNavigationRegex = regexp.MustCompile(`(?:^|[^\w$.])(?:(?:(?:window|document|self|top|parent)\.)?location(?:\.href)?\s*=\s*(?:"([^"]+)"|'([^']+)')|(?:(?:window|document|self|top|parent)\.)?location\.(?:assign|replace)\(\s*(?:"([^"]+)"|'([^']+)')|window\.open\(\s*(?:"([^"]+)"|'([^']+)'))`)
+	// document, self, top or parent location, and window.open('/x'). Space is
+	// allowed around the dots, the equals sign and the parenthesis. The
+	// leading group keeps a name such as user.location, reopen or xhr.open,
+	// which is not a navigation, from matching. String literals may hold escapes.
+	handlerNavigationRegex = regexp.MustCompile(`(?:^|[^\w$.])(?:(?:(?:window|document|self|top|parent)\s*\.\s*)?location(?:\s*\.\s*href)?\s*=\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)')|(?:(?:window|document|self|top|parent)\s*\.\s*)?location\s*\.\s*(?:assign|replace)\s*\(\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)')|window\s*\.\s*open\s*\(\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'))`)
 )
 
 // firstSubmatch returns the first non-empty capture group
@@ -33,13 +43,54 @@ func firstSubmatch(match []string) string {
 	return ""
 }
 
+// decodeCSSEscapes replaces the CSS escapes of a token with the characters they stand for
+func decodeCSSEscapes(value string) string {
+	if !strings.Contains(value, "\\") {
+		return value
+	}
+	return cssEscapeRegex.ReplaceAllStringFunc(value, func(escape string) string {
+		match := cssEscapeRegex.FindStringSubmatch(escape)
+		if match[1] != "" {
+			if code, err := strconv.ParseInt(match[1], 16, 32); err == nil && code > 0 && utf8.ValidRune(rune(code)) {
+				return string(rune(code))
+			}
+			return "\uFFFD"
+		}
+		return match[2]
+	})
+}
+
+// decodeJSEscapes replaces the escapes of a JavaScript string literal with the characters they stand for
+func decodeJSEscapes(value string) string {
+	if !strings.Contains(value, "\\") {
+		return value
+	}
+	return jsEscapeRegex.ReplaceAllStringFunc(value, func(escape string) string {
+		match := jsEscapeRegex.FindStringSubmatch(escape)
+		for _, hex := range match[1:4] {
+			if hex != "" {
+				if code, err := strconv.ParseInt(hex, 16, 32); err == nil && utf8.ValidRune(rune(code)) {
+					return string(rune(code))
+				}
+				return escape
+			}
+		}
+		switch match[4] {
+		case "n", "r", "t", "b", "f", "v", "0":
+			// control characters cannot be part of a URL to request
+			return ""
+		}
+		return match[4]
+	})
+}
+
 // cssReferenceURLs returns the url(...) and @import targets of a CSS text,
 // without data: URIs and bare fragments
 func cssReferenceURLs(css string) []string {
 	var urls []string
 	for _, regex := range []*regexp.Regexp{cssURLRegex, cssImportRegex} {
 		for _, match := range regex.FindAllStringSubmatch(css, -1) {
-			if value := firstSubmatch(match); isCrawlableReference(value) {
+			if value := decodeCSSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
 				urls = append(urls, value)
 			}
 		}
@@ -87,7 +138,7 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 				continue
 			}
 			for _, match := range handlerNavigationRegex.FindAllStringSubmatch(attribute.Val, -1) {
-				if value := firstSubmatch(match); isCrawlableReference(value) {
+				if value := decodeJSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, goquery.NodeName(item), attribute.Key, resp))
 				}
 			}
@@ -108,16 +159,21 @@ var socialMetaProperties = map[string]struct{}{
 // tags. Both property and name are used in the wild.
 func bodySocialMetaParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("meta[content]").Each(func(i int, item *goquery.Selection) {
-		key, _ := item.Attr("property")
-		if key == "" {
-			key, _ = item.Attr("name")
+		key := ""
+		for _, attribute := range []string{"property", "name"} {
+			value, _ := item.Attr(attribute)
+			value = strings.ToLower(strings.TrimSpace(value))
+			if _, ok := socialMetaProperties[value]; ok {
+				key = value
+				break
+			}
 		}
-		if _, ok := socialMetaProperties[strings.ToLower(strings.TrimSpace(key))]; !ok {
+		if key == "" {
 			return
 		}
 		content, _ := item.Attr("content")
 		if content = strings.TrimSpace(content); isCrawlableReference(content) {
-			navigationRequests = append(navigationRequests, newDocumentRequest(content, "meta", strings.ToLower(strings.TrimSpace(key)), resp))
+			navigationRequests = append(navigationRequests, newDocumentRequest(content, "meta", key, resp))
 		}
 	})
 	return
