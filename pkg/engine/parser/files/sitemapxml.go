@@ -261,10 +261,11 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 			return nil, errkit.Wrap(err, "sitemapcrawler: could not read gzip sitemap")
 		}
 		defer func() { _ = gz.Close() }()
-		reader = io.LimitReader(gz, maxSitemapSize)
+		// read one byte past the cap to tell a body that ends exactly at it
+		reader = io.LimitReader(gz, maxSitemapSize+1)
 	} else {
 		// the same cap as a decompressed file: a sitemap is at most 50MB
-		reader = io.LimitReader(buffered, maxSitemapSize)
+		reader = io.LimitReader(buffered, maxSitemapSize+1)
 	}
 	counter := &byteCounter{r: reader}
 	buffered2 := bufio.NewReader(counter)
@@ -370,7 +371,7 @@ func readTextSitemap(reader *bufio.Reader, counter *byteCounter) *sitemapStruct 
 		line, tooLong, terminated, err := readLimitedLine(reader, maxSitemapLine)
 		if len(line) > 0 || tooLong || terminated {
 			// an unterminated last line is complete only at a genuine EOF
-			cut := !terminated && (!errors.Is(err, io.EOF) || counter.n >= maxSitemapSize)
+			cut := !terminated && (!errors.Is(err, io.EOF) || counter.n > maxSitemapSize)
 			if !tooLong && !cut {
 				text := strings.TrimSpace(string(line))
 				if first {

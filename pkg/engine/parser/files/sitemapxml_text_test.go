@@ -65,3 +65,19 @@ func TestTextSitemapKeepsCompletedURLsAfterReadFailure(t *testing.T) {
 func TestTextSitemapKeepsFinalLineWithoutNewlineAtEOF(t *testing.T) {
 	require.Equal(t, []string{"http://a.test/one", "http://a.test/two"}, textSitemapLocs(t, []byte("http://a.test/one\nhttp://a.test/two")))
 }
+
+func TestTextSitemapKeepsFinalURLEndingExactlyAtTheCap(t *testing.T) {
+	const last = "http://a.test/last"
+	line := "http://a.test/page\n"
+	prefix := strings.Repeat(line, (maxSitemapSize-len(last))/len(line))
+	// pad with a comment line so the body is exactly the cap
+	pad := maxSitemapSize - len(prefix) - len(last)
+	body := prefix + strings.Repeat("#", pad-1) + "\n" + last
+	require.Len(t, body, maxSitemapSize)
+	locs := textSitemapLocs(t, []byte(body))
+	require.Equal(t, last, locs[len(locs)-1])
+
+	// one more byte means the last line is only part of a URL
+	locs = textSitemapLocs(t, []byte(body+"x"))
+	require.Equal(t, "http://a.test/page", locs[len(locs)-1])
+}
