@@ -278,6 +278,15 @@ func (c *CrawlerOptions) ValidatePath(path string) bool {
 	return true
 }
 
+// ValidateCrawlPath reports whether a URL may be requested while crawling. The
+// -em list limits the output, not the crawl (see Validator.ValidateCrawlPath).
+func (c *CrawlerOptions) ValidateCrawlPath(path string) bool {
+	if c.ExtensionsValidator != nil {
+		return c.ExtensionsValidator.ValidateCrawlPath(path)
+	}
+	return true
+}
+
 // ValidateSourceMapPath is ValidatePath for a source map that a script names.
 func (c *CrawlerOptions) ValidateSourceMapPath(path string) bool {
 	if c.ExtensionsValidator != nil {

@@ -707,7 +707,7 @@ func (s *Shared) AcceptRequest(crawlSession *CrawlSession, item interface{}) (re
 		return nil, false, false
 	}
 
-	validatePath := s.Options.ValidatePath
+	validatePath := s.Options.ValidateCrawlPath
 	if req.Attribute == utils.SourceMapAttribute {
 		validatePath = s.Options.ValidateSourceMapPath
 	}
