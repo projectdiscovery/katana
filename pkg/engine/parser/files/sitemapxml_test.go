@@ -387,3 +387,46 @@ func TestSitemapXmlParseReaderKeepsEntriesBeforeTheCut(t *testing.T) {
 	_, err = parseReader(strings.NewReader(`<urlset><url><loc>https://exa`))
 	require.Error(t, err, "nothing to keep is still an error")
 }
+
+func TestSitemapReferencesDifferingOnlyByFragmentAreFetchedOnce(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml#a</loc></sitemap><sitemap><loc>%[1]s/child.xml#b</loc></sitemap><sitemap><loc>%[1]s/child.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	_, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, childHits.Load(), "the fragment is not sent, so these are one sitemap")
+}
+
+func TestSitemapReferencesDifferingByQueryAreFetchedSeparately(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml?p=1</loc></sitemap><sitemap><loc>%[1]s/child.xml?p=2</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page%s</loc></url></urlset>`, ts.URL, r.URL.Query().Get("p"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, childHits.Load())
+	require.Len(t, requests, 2)
+}

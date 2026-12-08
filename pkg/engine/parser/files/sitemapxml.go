@@ -53,10 +53,19 @@ func withFetchedSitemaps(ctx context.Context) context.Context {
 	return context.WithValue(ctx, fetchedSitemapsKey{}, map[string]*sitemapEntry{})
 }
 
+// sitemapCacheKey drops the fragment, which is not sent to the server, so
+// references that differ only by it share one entry. The query is kept.
+func sitemapCacheKey(requestURL string) string {
+	if i := strings.IndexByte(requestURL, '#'); i >= 0 {
+		return requestURL[:i]
+	}
+	return requestURL
+}
+
 // fetchedSitemap returns the entry of requestURL when it was fetched before.
 func fetchedSitemap(ctx context.Context, requestURL string) *sitemapEntry {
 	fetched, _ := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry)
-	return fetched[requestURL]
+	return fetched[sitemapCacheKey(requestURL)]
 }
 
 // markFetched records requestURL as fetched from depth, before the request is
@@ -64,7 +73,7 @@ func fetchedSitemap(ctx context.Context, requestURL string) *sitemapEntry {
 func markFetched(ctx context.Context, requestURL string, depth int) *sitemapEntry {
 	entry := &sitemapEntry{depth: depth, reported: map[string]struct{}{}}
 	if fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
-		fetched[requestURL] = entry
+		fetched[sitemapCacheKey(requestURL)] = entry
 	}
 	return entry
 }
