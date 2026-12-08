@@ -2,6 +2,9 @@ package runner
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/engine/common"
@@ -35,4 +38,37 @@ func TestRunnerStateRoundTripKeepsSeedStates(t *testing.T) {
 	got := &RunnerState{}
 	require.NoError(t, json.Unmarshal(data, got))
 	require.Equal(t, state.Seeds, got.Seeds)
+}
+
+func TestSaveStateWritesAnOwnerOnlyFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not enforced on windows")
+	}
+	state := &RunnerState{InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}]()}
+	r := &Runner{state: state}
+	for name, existing := range map[string]bool{"new file": false, "existing wider file": true} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "resume.cfg")
+			if existing {
+				require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+				require.NoError(t, os.Chmod(path, 0o644))
+			}
+			require.NoError(t, r.SaveState(path))
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		})
+	}
+}
+
+func TestRunnerStateRoundTripKeepsFinishedVisited(t *testing.T) {
+	state := &RunnerState{
+		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
+		Visited:      []string{"https://a.example/x"},
+	}
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	got := &RunnerState{}
+	require.NoError(t, json.Unmarshal(data, got))
+	require.Equal(t, state.Visited, got.Visited)
 }

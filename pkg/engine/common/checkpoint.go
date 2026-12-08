@@ -20,6 +20,9 @@ type RequestState struct {
 	Source         string            `json:"source,omitempty"`
 	SkipValidation bool              `json:"skip_validation,omitempty"`
 	Agent          string            `json:"agent,omitempty"`
+	// CustomFields are the values extracted for custom fields, which the
+	// resumed request cannot get again if the page has changed.
+	CustomFields map[string][]string `json:"custom_fields,omitempty"`
 }
 
 // SeedState is what a crawl of one seed URL needs to continue where it
@@ -43,6 +46,7 @@ func requestState(r *navigation.Request) RequestState {
 		Source:         r.Source,
 		SkipValidation: r.SkipValidation,
 		Agent:          r.Agent,
+		CustomFields:   r.CustomFields,
 	}
 }
 
@@ -59,6 +63,7 @@ func (r RequestState) request() *navigation.Request {
 		Source:         r.Source,
 		SkipValidation: r.SkipValidation,
 		Agent:          r.Agent,
+		CustomFields:   r.CustomFields,
 	}
 }
 
@@ -67,6 +72,13 @@ type checkpointSession struct {
 	queue   *queue.Queue
 	mu      sync.Mutex
 	visited map[string]struct{}
+	// ready is set once the session holds its root request and known files.
+	// Until then it is not a resumable state: resuming one that stopped half
+	// way would skip the work it never got to queue.
+	ready bool
+	// resumed is the state the session was restored from. It stays the
+	// checkpoint of the seed until the session is ready.
+	resumed *SeedState
 }
 
 func (c *checkpointSession) markVisited(url string) {
@@ -82,6 +94,14 @@ type checkpointer struct {
 	sessions map[string]*checkpointSession
 	resume   map[string]*SeedState
 	byQueue  map[*queue.Queue]*checkpointSession
+	// finished holds the URLs seen by the seeds that completed. The unique
+	// filter is shared by every seed, so they stay seen for the seeds that
+	// are still running.
+	finished map[string]struct{}
+	// capture is held for reading while requests are enqueued and for writing
+	// while a checkpoint is taken, so a checkpoint never holds a URL as seen
+	// whose request it has not captured.
+	capture sync.RWMutex
 }
 
 // EnableCheckpoint makes the crawler record its crawl sessions so Checkpoint
@@ -90,6 +110,7 @@ func (s *Shared) EnableCheckpoint() {
 	s.checkpoint = &checkpointer{
 		sessions: make(map[string]*checkpointSession),
 		byQueue:  make(map[*queue.Queue]*checkpointSession),
+		finished: make(map[string]struct{}),
 	}
 }
 
@@ -129,6 +150,68 @@ func (s *Shared) trackSession(seed string, q *queue.Queue) {
 	s.checkpoint.mu.Unlock()
 }
 
+// setSessionResumed records the state a session is restored from.
+func (s *Shared) setSessionResumed(q *queue.Queue, state *SeedState) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	session := s.checkpoint.byQueue[q]
+	s.checkpoint.mu.Unlock()
+	if session != nil {
+		session.mu.Lock()
+		session.resumed = state
+		session.mu.Unlock()
+	}
+}
+
+// sessionReady marks the session of a queue as complete enough to checkpoint.
+func (s *Shared) sessionReady(q *queue.Queue) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	session := s.checkpoint.byQueue[q]
+	s.checkpoint.mu.Unlock()
+	if session != nil {
+		session.mu.Lock()
+		session.ready = true
+		session.resumed = nil
+		session.mu.Unlock()
+	}
+}
+
+// FinishedVisited returns the URLs seen by the seeds that have completed, so
+// a resumed run does not request them again from the seeds that are left.
+func (s *Shared) FinishedVisited() []string {
+	if s.checkpoint == nil {
+		return nil
+	}
+	s.checkpoint.mu.Lock()
+	defer s.checkpoint.mu.Unlock()
+	urls := make([]string, 0, len(s.checkpoint.finished))
+	for url := range s.checkpoint.finished {
+		urls = append(urls, url)
+	}
+	return urls
+}
+
+// SetResumeVisited marks the URLs seen by the seeds that completed in the run
+// being resumed.
+func (s *Shared) SetResumeVisited(urls []string) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	for _, url := range urls {
+		s.checkpoint.finished[url] = struct{}{}
+	}
+	s.checkpoint.mu.Unlock()
+	for _, url := range urls {
+		s.Options.UniqueFilter.UniqueURL(url)
+	}
+}
+
 // ReleaseCheckpoint forgets the crawl of a seed that has finished.
 func (s *Shared) ReleaseCheckpoint(seed string) {
 	if s.checkpoint == nil {
@@ -137,6 +220,15 @@ func (s *Shared) ReleaseCheckpoint(seed string) {
 	s.checkpoint.mu.Lock()
 	defer s.checkpoint.mu.Unlock()
 	if session, ok := s.checkpoint.sessions[seed]; ok {
+		// a seed that stopped early is not finished: its URLs are only valid
+		// together with the requests it had left, which are gone now
+		if pending, active := session.queue.Snapshot(); len(pending) == 0 && len(active) == 0 {
+			session.mu.Lock()
+			for url := range session.visited {
+				s.checkpoint.finished[url] = struct{}{}
+			}
+			session.mu.Unlock()
+		}
 		delete(s.checkpoint.byQueue, session.queue)
 		delete(s.checkpoint.sessions, seed)
 	}
@@ -155,23 +247,43 @@ func (s *Shared) markVisited(q *queue.Queue, url string) {
 	}
 }
 
-// Checkpoint describes the crawl sessions that are running, by seed URL. A
-// request that was handed to a worker and has not finished is pending: it is
-// requested again on resume, which is safe, where dropping it would lose the
-// links it has not yet been parsed for.
+// Checkpoint describes the crawl sessions that are running, by seed URL, and
+// the seeds of a resumed run that have not started yet. A request that was
+// handed to a worker and has not finished is pending: it is requested again on
+// resume, which is safe, where dropping it would lose the links it has not yet
+// been parsed for. A session that is still setting up is described by the
+// state it was restored from, or left out so that its seed starts over.
 func (s *Shared) Checkpoint() map[string]*SeedState {
 	if s.checkpoint == nil {
 		return nil
 	}
+	// no request is being enqueued while the queues and the seen URLs are read
+	s.checkpoint.capture.Lock()
+	defer s.checkpoint.capture.Unlock()
+
 	s.checkpoint.mu.Lock()
 	sessions := make(map[string]*checkpointSession, len(s.checkpoint.sessions))
 	for seed, session := range s.checkpoint.sessions {
 		sessions[seed] = session
 	}
+	states := make(map[string]*SeedState, len(sessions)+len(s.checkpoint.resume))
+	for seed, state := range s.checkpoint.resume {
+		states[seed] = state
+	}
 	s.checkpoint.mu.Unlock()
 
-	states := make(map[string]*SeedState, len(sessions))
 	for seed, session := range sessions {
+		session.mu.Lock()
+		ready, resumed := session.ready, session.resumed
+		session.mu.Unlock()
+		if !ready {
+			if resumed != nil {
+				states[seed] = resumed
+			} else {
+				delete(states, seed)
+			}
+			continue
+		}
 		pending, active := session.queue.Snapshot()
 		state := &SeedState{}
 		seen := make(map[*navigation.Request]struct{})

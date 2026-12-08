@@ -41,6 +41,8 @@ type RunnerState struct {
 	// stopped. It is empty for engines that cannot checkpoint and in resume
 	// files written before it existed; those seeds are crawled from the start.
 	Seeds map[string]*common.SeedState `json:",omitempty"`
+	// Visited holds the URLs seen by the seeds that already completed.
+	Visited []string `json:",omitempty"`
 }
 
 // checkpointer is implemented by the engines that can describe where a crawl
@@ -48,11 +50,16 @@ type RunnerState struct {
 type checkpointer interface {
 	Checkpoint() map[string]*common.SeedState
 	SetResumeState(map[string]*common.SeedState)
+	FinishedVisited() []string
+	SetResumeVisited([]string)
 }
 
 // New returns a new crawl runner structure
 func New(options *types.Options) (*Runner, error) {
-	var resumeSeeds map[string]*common.SeedState
+	var (
+		resumeSeeds   map[string]*common.SeedState
+		resumeVisited []string
+	)
 	// create the resume configuration structure
 	if options.ShouldResume() {
 		gologger.Info().Msg("Resuming from save checkpoint")
@@ -72,6 +79,7 @@ func New(options *types.Options) (*Runner, error) {
 		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
 		resumeSeeds = runnerState.Seeds
+		resumeVisited = runnerState.Visited
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -162,8 +170,13 @@ func New(options *types.Options) (*Runner, error) {
 		}
 	}
 
-	if cp, ok := crawler.(checkpointer); ok && len(resumeSeeds) > 0 {
-		cp.SetResumeState(resumeSeeds)
+	if cp, ok := crawler.(checkpointer); ok {
+		if len(resumeSeeds) > 0 {
+			cp.SetResumeState(resumeSeeds)
+		}
+		if len(resumeVisited) > 0 {
+			cp.SetResumeVisited(resumeVisited)
+		}
 	}
 
 	np, _ := networkpolicy.New(npOptions)
@@ -197,12 +210,18 @@ func (r *Runner) SaveState(resumeFilename string) error {
 			}
 		}
 		runnerState.Seeds = seeds
+		runnerState.Visited = cp.FinishedVisited()
 	}
 	data, err := json.Marshal(runnerState)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(resumeFilename, data, os.ModePerm)
+	// the file holds request headers and bodies, which can carry credentials
+	if err := os.WriteFile(resumeFilename, data, 0o600); err != nil {
+		return err
+	}
+	// WriteFile keeps the mode of a file that already exists
+	return os.Chmod(resumeFilename, 0o600)
 }
 
 func expandCIDRInputValue(value string) []string {

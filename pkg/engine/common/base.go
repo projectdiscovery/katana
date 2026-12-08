@@ -119,6 +119,12 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 // extracting and enqueuing parent directory paths.
 // Out-of-scope URLs are sent to output if DisplayOutScope is enabled.
 func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.Request) {
+	if s.checkpoint != nil {
+		// a checkpoint is not taken between a URL being marked seen and its
+		// request being queued
+		s.checkpoint.capture.RLock()
+		defer s.checkpoint.capture.RUnlock()
+	}
 	for _, nr := range navigationRequests {
 		if nr.URL == "" || !utils.IsURL(nr.URL) {
 			if s.Options.Options.OnSkipURL != nil {
@@ -127,13 +133,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		reqUrl := nr.RequestURL()
-		if s.Options.Options.IgnoreQueryParams {
-			reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
-		}
-		if s.Options.Options.FilterSimilar {
-			reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
-		}
+		reqUrl := s.dedupeKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
 			continue
@@ -215,6 +215,18 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			}
 		}
 	}
+}
+
+// dedupeKey returns the key the unique filter knows a request by.
+func (s *Shared) dedupeKey(nr *navigation.Request) string {
+	reqUrl := nr.RequestURL()
+	if s.Options.Options.IgnoreQueryParams {
+		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
+	}
+	if s.Options.Options.FilterSimilar {
+		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
+	}
+	return reqUrl
 }
 
 // ValidateScope checks whether a given URL is within the allowed crawling scope
@@ -622,9 +634,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	s.trackSession(URL, queue)
 	resumeState := s.takeResumeState(URL)
 	if resumeState != nil {
+		s.setSessionResumed(queue, resumeState)
 		s.restoreSeed(queue, resumeState)
 	} else {
-		queue.Push(&navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}, 0)
+		root := &navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}
+		queue.Push(root, 0)
+		// the root is crawled: a resumed run must not request it again when a
+		// page links back to it
+		s.markVisited(queue, s.dedupeKey(root))
 	}
 
 	if s.KnownFiles != nil && resumeState == nil {
@@ -639,6 +656,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		s.Enqueue(queue, navigationRequests...)
 	}
+	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
 	if s.Options.ScopeManager != nil {
 		scopeValidator = func(u *url.URL) bool {

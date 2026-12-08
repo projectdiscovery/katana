@@ -122,6 +122,7 @@ func TestCheckpointResumeContinuesWhereTheCrawlStopped(t *testing.T) {
 	require.Equal(t, []string{"/p3"}, pending, "the in-flight request is pending, finished ones are not")
 	require.Contains(t, state.Visited, srv.URL+"/p3")
 	require.Contains(t, state.Visited, srv.URL+"/p0")
+	require.Contains(t, state.Visited, srv.URL, "the seed itself is seen, a page that links back to it is not crawled again")
 
 	// the state survives the resume file
 	data, err := json.Marshal(map[string]*common.SeedState(checkpoint))
@@ -161,5 +162,65 @@ func TestCheckpointWithoutResumeStateCrawlsFromTheStart(t *testing.T) {
 	require.NoError(t, crawler.Crawl(srv.URL))
 	hits := srv.takeHits()
 	require.Len(t, hits, chainLength+1, "root and every page of the chain")
-	require.Empty(t, crawler.Checkpoint(), "a finished seed is released")
+	checkpoint := crawler.Checkpoint()
+	require.NotContains(t, checkpoint, srv.URL, "a finished seed is released")
+	require.Contains(t, checkpoint, "http://other.example", "a seed that has not started keeps its state")
+}
+
+func TestCheckpointKeepsTheURLsOfFinishedSeeds(t *testing.T) {
+	srv := newChainServer(t, "")
+	first := newCheckpointCrawler(t, func(output.Result) {})
+	require.NoError(t, first.Crawl(srv.URL))
+	seen := first.FinishedVisited()
+	require.Contains(t, seen, srv.URL+"/p3")
+	require.Empty(t, first.Checkpoint())
+	srv.takeHits()
+
+	// a resumed run whose other seeds are still crawling does not request
+	// what the finished seed already saw
+	second := newCheckpointCrawler(t, func(output.Result) {})
+	second.SetResumeVisited(seen)
+	require.NoError(t, second.Crawl(srv.URL))
+	require.Equal(t, []string{"/"}, srv.takeHits(), "only the seed is requested, its links are already seen")
+}
+
+func TestCheckpointNeverHoldsASeenURLWithoutItsRequest(t *testing.T) {
+	srv := newChainServer(t, "")
+	crawler := newCheckpointCrawler(t, func(output.Result) {})
+	done := make(chan error, 1)
+	go func() { done <- crawler.Crawl(srv.URL) }()
+
+	pathIndex := func(url string) int {
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(url, srv.URL), "/p%d", &n); err != nil {
+			return -1
+		}
+		return n
+	}
+	for running := true; running; {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			running = false
+		default:
+		}
+		for _, state := range crawler.Checkpoint() {
+			latest := -1
+			for _, url := range state.Visited {
+				if n := pathIndex(url); n > latest {
+					latest = n
+				}
+			}
+			if latest < 0 || latest == chainLength-1 {
+				continue
+			}
+			// the newest page seen is requested again on resume, unless it
+			// was finished, and a finished page has found its successor
+			var pending bool
+			for _, r := range state.Pending {
+				pending = pending || pathIndex(r.URL) == latest
+			}
+			require.True(t, pending, "p%d is seen but neither pending nor finished", latest)
+		}
+	}
 }
