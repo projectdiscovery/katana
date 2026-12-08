@@ -44,9 +44,85 @@ paths:
 		require.True(t, ok)
 		require.Equal(t, []string{"https://api.example.com/v2/ping"}, endpoints)
 
+		endpoints, ok = OpenAPIEndpoints([]byte(`{"openapi":"3.1.0","servers":[{"url":"{scheme}://{host}:{port}/{basePath}","variables":{"scheme":{"default":"https"},"host":{"default":"api.example.com"},"port":{"default":"8443"},"basePath":{"default":"v2/"}}}],"paths":{"/ping":{"get":{}}}}`))
+		require.True(t, ok)
+		require.Equal(t, []string{"https://api.example.com:8443/v2/ping"}, endpoints)
+
 		endpoints, ok = OpenAPIEndpoints([]byte(`{"openapi":"3.1.0","servers":[{"url":"{scheme}://api.example.com"}],"paths":{"/ping":{"get":{}}}}`))
 		require.True(t, ok)
-		require.Equal(t, []string{"/ping"}, endpoints)
+		require.Empty(t, endpoints)
+
+		endpoints, ok = OpenAPIEndpoints([]byte(`{"openapi":"3.1.0","servers":[{"url":"{scheme}://{host}/api","variables":{"scheme":{"default":"https"}}}],"paths":{"/ping":{"get":{}}}}`))
+		require.True(t, ok)
+		require.Empty(t, endpoints)
+	})
+
+	t.Run("parameter refs", func(t *testing.T) {
+		spec3 := `{
+			"openapi": "3.0.3",
+			"components": {
+				"parameters": {
+					"UserId": {"name": "id", "in": "path", "schema": {"example": 7}},
+					"Cyclic": {"$ref": "#/components/parameters/Cyclic"}
+				}
+			},
+			"paths": {
+				"/users/{id}": {
+					"parameters": [{"$ref": "#/components/parameters/UserId"}],
+					"get": {}
+				},
+				"/broken/{id}": {
+					"get": {"parameters": [{"$ref": "#/components/parameters/Cyclic"}]}
+				},
+				"/missing/{id}": {
+					"get": {"parameters": [{"$ref": "#/components/parameters/DoesNotExist"}]}
+				}
+			}
+		}`
+		endpoints, ok := OpenAPIEndpoints([]byte(spec3))
+		require.True(t, ok)
+		require.Equal(t, []string{"/users/7"}, endpoints)
+
+		spec2 := `swagger: "2.0"
+basePath: /v1
+parameters:
+  OrderId:
+    name: orderId
+    in: path
+    type: string
+    default: ord-9
+paths:
+  /orders/{orderId}:
+    get:
+      parameters:
+        - $ref: "#/parameters/OrderId"
+`
+		endpoints, ok = OpenAPIEndpoints([]byte(spec2))
+		require.True(t, ok)
+		require.Equal(t, []string{"/v1/orders/ord-9"}, endpoints)
+	})
+
+	t.Run("operation parameter overrides path parameter", func(t *testing.T) {
+		spec := `{
+			"openapi": "3.0.3",
+			"paths": {
+				"/override-value/{id}": {
+					"parameters": [{"name": "id", "in": "path", "schema": {"example": 1}}],
+					"get": {"parameters": [{"name": "id", "in": "path", "schema": {"example": 2}}]}
+				},
+				"/override-clears-value/{id}": {
+					"parameters": [{"name": "id", "in": "path", "schema": {"example": 1}}],
+					"get": {"parameters": [{"name": "id", "in": "path", "schema": {"type": "string"}}]}
+				},
+				"/different-in-preserved/{id}": {
+					"parameters": [{"name": "id", "in": "path", "schema": {"example": 5}}],
+					"get": {"parameters": [{"name": "id", "in": "query", "schema": {"type": "string"}}]}
+				}
+			}
+		}`
+		endpoints, ok := OpenAPIEndpoints([]byte(spec))
+		require.True(t, ok)
+		require.Equal(t, []string{"/different-in-preserved/5", "/override-value/2"}, endpoints)
 	})
 
 	t.Run("not a spec", func(t *testing.T) {
