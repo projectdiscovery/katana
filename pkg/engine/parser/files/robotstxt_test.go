@@ -232,3 +232,48 @@ func TestRobotsTxtIgnoresErrorResponses(t *testing.T) {
 	})
 	require.Empty(t, urls)
 }
+
+// robotsPadding returns comment lines that are exactly n bytes long.
+func robotsPadding(n int) string {
+	var b strings.Builder
+	for n > 0 {
+		line := n
+		if line > 1000 {
+			line = 1000
+			if n-line < 2 {
+				line = n - 2
+			}
+		}
+		b.WriteString("#" + strings.Repeat("x", line-2) + "\n")
+		n -= line
+	}
+	return b.String()
+}
+
+// A directive cut by the size cap is not a directive: "Disallow: /abcdef" cut
+// to "Disallow: /a" must not report /a.
+func TestRobotsTxtDirectiveCutByCapIsDropped(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, robotsPadding(maxRobotsSize-12)+"Disallow: /abcdef\nDisallow: /later\n")
+	})
+	require.Empty(t, urls)
+}
+
+// A last line without a newline is kept when the body ends before the cap.
+func TestRobotsTxtUnterminatedLastLineKept(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "Disallow: /first\nDisallow: /last")
+	})
+	require.Len(t, urls, 2)
+	require.True(t, strings.HasSuffix(urls[1], "/last"), urls)
+}
+
+// A body that is exactly the cap long is complete: nothing is dropped.
+func TestRobotsTxtBodyExactlyAtCapKeepsLastLine(t *testing.T) {
+	tail := "Disallow: /edge"
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, robotsPadding(maxRobotsSize-len(tail))+tail)
+	})
+	require.Len(t, urls, 1)
+	require.True(t, strings.HasSuffix(urls[0], "/edge"), urls)
+}

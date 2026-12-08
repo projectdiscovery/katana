@@ -60,10 +60,11 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRobotsSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRobotsSize+1))
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
+	body = dropCutLine(body)
 	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
 	if err != nil {
 		return nil, err
@@ -85,6 +86,22 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		navigationRequests = append(navigationRequests, sitemapRequests...)
 	}
 	return navigationRequests, nil
+}
+
+// dropCutLine trims a body that was cut by the size cap (it is read one byte
+// past the cap to tell) back to its last complete line: the end of a cut line
+// is missing, so "Disallow: /abcdef" cut to "Disallow: /a" would report a path
+// the file never listed. A body that ends within the cap is complete and is
+// kept as is, including a last line without a newline.
+func dropCutLine(body []byte) []byte {
+	if len(body) <= maxRobotsSize {
+		return body
+	}
+	body = body[:maxRobotsSize]
+	if i := bytes.LastIndexByte(body, '\n'); i >= 0 {
+		return body[:i+1]
+	}
+	return nil
 }
 
 // parseSitemapDirectives returns the URLs declared via "Sitemap:" directives.
