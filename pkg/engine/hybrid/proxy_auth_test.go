@@ -39,7 +39,7 @@ func newAuthProxy(t *testing.T, username, password string) (*httptest.Server, *a
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		for k, vs := range resp.Header {
 			for _, v := range vs {
 				w.Header().Add(k, v)
@@ -70,7 +70,7 @@ func TestHybridAuthenticatesToUpstreamProxy(t *testing.T) {
 	opts.Proxy = "http://testuser:testpass@" + strings.TrimPrefix(proxy.URL, "http://")
 	options, err := types.NewCrawlerOptions(opts)
 	require.NoError(t, err)
-	defer options.Close()
+	defer func() { _ = options.Close() }()
 
 	crawler, err := New(options)
 	require.NoError(t, err)
