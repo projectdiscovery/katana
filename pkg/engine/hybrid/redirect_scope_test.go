@@ -87,3 +87,49 @@ func TestHybridFollowsInScopeRedirect(t *testing.T) {
 	}
 	require.True(t, found, "in-scope redirect target body was not reported")
 }
+
+// TestHybridListsOutOfScopeRedirectTarget: with -do the out-of-scope redirect
+// target is still listed as out of scope, even though the browser is not
+// allowed to request it. The redirect response is parsed like any other, so the
+// Location header parser runs.
+func TestHybridListsOutOfScopeRedirectTarget(t *testing.T) {
+	var externalHits atomic.Int32
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalHits.Add(1)
+		_, _ = fmt.Fprint(w, "<html><body>EXTERNAL-SECRET-BODY</body></html>")
+	}))
+	defer external.Close()
+	target := external.URL + "/landing"
+
+	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_, _ = fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
+		case "/go":
+			w.Header().Set("Location", target)
+			w.WriteHeader(http.StatusFound)
+		}
+	}))
+	defer seed.Close()
+	seedURL := strings.Replace(seed.URL, "127.0.0.1", "localhost", 1)
+
+	sink := &resultSink{}
+	crawler := newHookTestCrawler(t, sink.add)
+	crawler.Options.Options.MaxDepth = 3
+	crawler.Options.Options.DisplayOutScope = true
+	defer func() {
+		crawler.Options.Options.MaxDepth = 1
+		crawler.Options.Options.DisplayOutScope = false
+	}()
+
+	require.NoError(t, crawler.Crawl(seedURL+"/"))
+
+	listed := false
+	for _, r := range sink.results {
+		if r.Request != nil && r.Request.URL == target && r.Error == "out of scope" {
+			listed = true
+		}
+	}
+	require.True(t, listed, "out-of-scope redirect target was not listed with -do")
+	require.Equal(t, int32(0), externalHits.Load(), "out-of-scope redirect target was requested by the browser")
+}

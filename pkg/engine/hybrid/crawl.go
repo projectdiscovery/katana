@@ -215,8 +215,12 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 								Body:       http.NoBody,
 								Request:    httpreq,
 							}
+							// an empty document, so the header parsers
+							// (Location) run on the redirect response
+							emptyDoc, _ := goquery.NewDocumentFromReader(strings.NewReader(""))
 							oosRedirect.Store(&navigation.Response{
 								Resp:         httpresp,
+								Reader:       emptyDoc,
 								Depth:        depth,
 								RootHostname: s.Hostname,
 								StatusCode:   statusCode,
