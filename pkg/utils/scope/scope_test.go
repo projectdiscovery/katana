@@ -236,3 +236,29 @@ func TestValidateRootHostnameCaseInsensitive(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerValidateHostIgnoresURLPatterns(t *testing.T) {
+	parse := func(s string) *url.URL {
+		u, err := url.Parse(s)
+		require.NoError(t, err)
+		return u
+	}
+	m, err := NewManager(nil, []string{`/private`}, "fqdn", false)
+	require.NoError(t, err)
+
+	ok, err := m.Validate(parse("https://example.com/private"), "example.com")
+	require.NoError(t, err)
+	require.False(t, ok, "the URL pattern rejects the path")
+	ok, err = m.ValidateHost(parse("https://example.com/private"), "example.com")
+	require.NoError(t, err)
+	require.True(t, ok, "the host is in scope whatever the path")
+	ok, err = m.ValidateHost(parse("https://other.com/"), "example.com")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	noScope, err := NewManager(nil, nil, "fqdn", true)
+	require.NoError(t, err)
+	ok, err = noScope.ValidateHost(parse("https://other.com/"), "example.com")
+	require.NoError(t, err)
+	require.True(t, ok, "no-scope accepts every host")
+}

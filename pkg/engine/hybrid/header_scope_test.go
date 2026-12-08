@@ -84,6 +84,7 @@ func TestCustomHeadersStayInScope(t *testing.T) {
 		Headless:          true,
 		HeadlessNoSandbox: true,
 		CustomHeaders:     []string{"X-Api-Key: secret"},
+		OutOfScope:        []string{`/local\.js`},
 		OnResult: func(r output.Result) {
 			if r.Request != nil && strings.TrimSuffix(r.Request.URL, "/") == main.URL {
 				rawMu.Lock()

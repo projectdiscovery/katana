@@ -930,9 +930,9 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 }
 
 // continueWithScopedHeaders resumes a request-stage pause and adds the custom
-// headers only when the request URL is within the crawl scope.
+// headers only when the request host is within the crawl scope. URL pattern rules (-cs, -cos) decide what is crawled, not who receives the credentials.
 func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, root string) error {
-	if !c.ValidateScope(e.Request.URL, root) {
+	if !c.ValidateHostScope(e.Request.URL, root) {
 		return FetchContinueRequest(page, e)
 	}
 	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))
