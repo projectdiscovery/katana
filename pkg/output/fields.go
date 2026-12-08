@@ -123,7 +123,10 @@ func formatField(output *Result, fields string) []fieldOutput {
 		case "rdn":
 			hostname := parsed.Hostname()
 			etld, _ := publicsuffix.EffectiveTLDPlusOne(hostname)
-			svalue = append(svalue, fieldOutput{field: "rdn", value: etld})
+			// an IP or a bare host has no registrable domain
+			if etld != "" {
+				svalue = append(svalue, fieldOutput{field: "rdn", value: etld})
+			}
 		case "path":
 			if parsed.Path != "" {
 				svalue = append(svalue, fieldOutput{field: "path", value: parsed.Path})
@@ -134,7 +137,7 @@ func formatField(output *Result, fields string) []fieldOutput {
 			svalue = append(svalue, fieldOutput{field: "rurl", value: fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)})
 		case "qpath":
 			if len(queryKeys) > 0 {
-				svalue = append(svalue, fieldOutput{field: "qpath", value: fmt.Sprintf("%s?%s", parsed.Path, parsed.Query().Encode())})
+				svalue = append(svalue, fieldOutput{field: "qpath", value: fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())})
 			}
 		case "qurl":
 			if len(queryKeys) > 0 {
@@ -169,7 +172,7 @@ func formatField(output *Result, fields string) []fieldOutput {
 			if parsed.Path != "" && parsed.Path != "/" {
 				basePath := path.Base(parsed.Path)
 				if strings.Contains(basePath, ".") {
-					svalue = append(svalue, fieldOutput{field: "ufile", value: parsed.String()})
+					svalue = append(svalue, fieldOutput{field: "ufile", value: parsed.URL.String()})
 				}
 			}
 		case "udir":
@@ -231,7 +234,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 		}
 	case "qpath":
 		if len(parsed.Query()) > 0 {
-			return fmt.Sprintf("%s?%s", parsed.Path, parsed.Query().Encode())
+			return fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())
 		}
 	case "qurl":
 		if len(parsed.Query()) > 0 {
