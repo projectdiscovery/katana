@@ -25,7 +25,7 @@ type robotsTxtCrawler struct {
 
 // Visit visits the provided URL with file crawlers
 func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	URL = strings.TrimSuffix(URL, "/")
+	URL = originURL(URL)
 	// the seed fetch must stay in scope across redirects, the same way
 	// referenced sitemaps are scoped: otherwise a cross-origin redirect on
 	// /robots.txt feeds an attacker's directives into the results
@@ -114,7 +114,7 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 		// an unknown field whose name merely starts with allow, such as
 		// "allowance", is not a directive and must be ignored (RFC 9309)
 		if directive == "allow" || directive == "disallow" {
-			value := strings.TrimSpace(splitted[1])
+			value := robotsPathValue(splitted[1])
 			if value == "" {
 				continue
 			}
@@ -129,4 +129,21 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 		}
 	}
 	return
+}
+
+// robotsPathValue returns the crawlable path of an Allow or Disallow rule
+// value. robots.txt rules are patterns: a trailing comment is not part of the
+// path, "$" anchors the end of the URL and "*" matches any characters, so
+// none of them can be requested literally. A pattern is reduced to the path
+// before its first wildcard, which is the part that exists on the server.
+// A pattern with no literal prefix, such as "/*.json$", is left as "/".
+func robotsPathValue(value string) string {
+	if i := strings.Index(value, "#"); i >= 0 {
+		value = value[:i]
+	}
+	value = strings.TrimSpace(value)
+	if i := strings.IndexByte(value, '*'); i >= 0 {
+		value = value[:i]
+	}
+	return strings.TrimSuffix(value, "$")
 }

@@ -2,6 +2,8 @@ package utils
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/lukasbob/srcset"
@@ -201,10 +203,19 @@ func ReplaceAllQueryParam(reqUrl, val string) string {
 		return reqUrl
 	}
 	params := u.Query()
+	var keys []string
 	params.Iterate(func(key string, value []string) bool {
-		params.Set(key, "")
+		keys = append(keys, key)
 		return true
 	})
+	// the key must not depend on the order the parameters were written in
+	sort.Strings(keys)
+	for _, key := range keys {
+		params.Del(key)
+	}
+	for _, key := range slices.Compact(keys) {
+		params.Set(key, "")
+	}
 	u.RawQuery = params.Encode()
 	return u.String()
 }

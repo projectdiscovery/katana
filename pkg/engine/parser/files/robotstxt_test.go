@@ -156,3 +156,33 @@ Allow: /test/real.found`
 	}
 	require.Equal(t, []string{"http://localhost/test/real.found"}, requests, "an unknown field is not an allow directive")
 }
+
+func TestRobotsTxtParseReaderPatterns(t *testing.T) {
+	crawler := &robotsTxtCrawler{}
+	content := `User-agent: *
+Disallow: /search*
+Disallow: /admin/*
+Disallow: /*.json$
+Allow: /public$
+Disallow: /tmp # staging only
+Disallow: # nothing
+Disallow: /plain/
+`
+	parsed, err := urlutil.Parse("http://localhost/robots.txt")
+	require.NoError(t, err)
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	require.NoError(t, err)
+
+	var got []string
+	for _, navReq := range navigationRequests {
+		got = append(got, navReq.URL)
+	}
+	require.Equal(t, []string{
+		"http://localhost/search",
+		"http://localhost/admin/",
+		"http://localhost/",
+		"http://localhost/public",
+		"http://localhost/tmp",
+		"http://localhost/plain/",
+	}, got)
+}

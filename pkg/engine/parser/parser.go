@@ -57,6 +57,7 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodySvgTagParser},
 		{bodyParser, bodyTableTagParser},
 		{bodyParser, bodyVideoTagParser},
+		{bodyParser, bodyPictureTagParser},
 		{bodyParser, bodyBlockquoteCiteTagParser},
 		{bodyParser, bodyMapAreaTagParser},
 		{bodyParser, bodyBaseHrefTagParser},
@@ -74,6 +75,9 @@ func NewResponseParser() *Parser {
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
+
+		// API description parsers
+		{contentParser, openAPISpecParser},
 	}
 }
 
@@ -291,10 +295,15 @@ func bodyATagParser(resp *navigation.Response) (navigationRequests []*navigation
 
 // bodyLinkHrefTagParser parses link tag from response
 func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	resp.Reader.Find("link[href]").Each(func(i int, item *goquery.Selection) {
+	resp.Reader.Find("link[href], link[imagesrcset]").Each(func(i int, item *goquery.Selection) {
 		href, ok := item.Attr("href")
 		if ok && href != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(href, "link", "href", resp))
+		}
+		if imageSrcSet, ok := item.Attr("imagesrcset"); ok && imageSrcSet != "" {
+			for _, value := range utils.ParseSRCSetTag(imageSrcSet) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "link", "imagesrcset", resp))
+			}
 		}
 	})
 	return
@@ -401,6 +410,11 @@ func bodyAudioTagParser(resp *navigation.Response) (navigationRequests []*naviga
 				for _, value := range utils.ParseSRCSetTag(srcSet) {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, "audio", "sourcesrcset", resp))
 				}
+			}
+		})
+		item.Find("track").Each(func(i int, s *goquery.Selection) {
+			if src, ok := s.Attr("src"); ok && src != "" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, "audio", "track-src", resp))
 			}
 		})
 	})
@@ -526,6 +540,32 @@ func bodyVideoTagParser(resp *navigation.Response) (navigationRequests []*naviga
 				navigationRequests = append(navigationRequests, newDocumentRequest(srcValue, "video", "track-src", resp))
 			}
 		})
+		navigationRequests = append(navigationRequests, mediaSourceRequests(item, "video", resp)...)
+	})
+	return
+}
+
+// bodyPictureTagParser parses the source elements of a picture tag from
+// response. The img fallback inside the picture is handled by the img parser.
+func bodyPictureTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("picture").Each(func(i int, item *goquery.Selection) {
+		navigationRequests = append(navigationRequests, mediaSourceRequests(item, "picture", resp)...)
+	})
+	return
+}
+
+// mediaSourceRequests returns requests for the source children of a media
+// container (video or picture): their src and srcset attributes.
+func mediaSourceRequests(container *goquery.Selection, tag string, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	container.Find("source").Each(func(i int, s *goquery.Selection) {
+		if src, ok := s.Attr("src"); ok && src != "" {
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "source", resp))
+		}
+		if srcSet, ok := s.Attr("srcset"); ok && srcSet != "" {
+			for _, value := range utils.ParseSRCSetTag(srcSet) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, tag, "sourcesrcset", resp))
+			}
+		}
 	})
 	return
 }
@@ -1173,6 +1213,32 @@ func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationReque
 	return
 }
 
+// openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	// cheap checks first, so ordinary pages are never YAML-decoded
+	isYAMLFile := strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+	if !strings.HasPrefix(body, "{") && !isYAMLFile {
+		return
+	}
+	if !strings.Contains(body, "paths") || (!strings.Contains(body, "openapi") && !strings.Contains(body, "swagger")) {
+		return
+	}
+	endpoints, ok := utils.OpenAPIEndpoints([]byte(body))
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range endpoints {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
+	}
+	return
+}
+
 // isJavaScriptContentType reports whether a Content-Type header identifies JavaScript.
 func isJavaScriptContentType(contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(contentType)
@@ -1187,7 +1253,6 @@ func isJavaScriptContentType(contentType string) bool {
 	}
 	return false
 }
-
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //
