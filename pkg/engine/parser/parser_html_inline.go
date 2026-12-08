@@ -34,10 +34,43 @@ var (
 )
 
 // endsExpression reports whether the text after a string literal ends the
-// expression: nothing, or a ; , ) } that closes the statement or the call
+// expression. Spaces and JavaScript comments are skipped. Then the literal
+// ends the expression when nothing follows, or a ; , ) } does, or when a new
+// line follows and the next token does not continue the expression (a line
+// break ends a statement, so "location = '/x'<newline>return false" is complete
+// and "'/x'<newline>+ id" is not).
 func endsExpression(rest string) bool {
-	rest = strings.TrimLeft(rest, " \t\r\n\f")
-	return rest == "" || strings.ContainsRune(";,)}", rune(rest[0]))
+	newline := false
+	for rest != "" {
+		switch {
+		case rest[0] == '\n' || rest[0] == '\r':
+			newline = true
+			rest = rest[1:]
+		case rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\f':
+			rest = rest[1:]
+		case strings.HasPrefix(rest, "/*"):
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return false
+			}
+			if strings.ContainsAny(rest[2:2+end], "\r\n") {
+				newline = true
+			}
+			rest = rest[end+4:]
+		case strings.HasPrefix(rest, "//"):
+			end := strings.IndexAny(rest, "\r\n")
+			if end < 0 {
+				return true
+			}
+			rest = rest[end:]
+		default:
+			if strings.ContainsRune(";,)}", rune(rest[0])) {
+				return true
+			}
+			return newline && !strings.ContainsRune("+-*/%.[(?:=&|<>^`", rune(rest[0]))
+		}
+	}
+	return true
 }
 
 // firstSubmatch returns the first non-empty capture group
