@@ -149,6 +149,11 @@ func skipNonCode(data string, i int) int {
 		for j := i + 1; j < len(data) && data[j] != '\n'; j++ {
 			switch data[j] {
 			case '\\':
+				// a backslash escapes the next byte; an escaped CRLF is one
+				// line continuation, so both of its bytes are consumed
+				if strings.HasPrefix(data[j+1:], "\r\n") {
+					j++
+				}
 				j++
 			case quote:
 				return j + 1

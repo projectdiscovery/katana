@@ -57,6 +57,8 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"comment with a quote in an expression", "get(`/api/data?x=${id /* ' */}`)", []string{"/api/data?x="}},
 		{"line comment after a colon", "a = b ? c:// `\nfetch('/api/users/list');\nconst s = '${id}';\n// `", []string{"/api/users/list"}},
 		{"url scheme slashes are not a comment", "load(`/api/a/${x}`); u = https://example.com/api/b ; get(`/api/data?x=${id}`)", []string{"/api/a/", "https://example.com/api/b", "/api/data?x="}},
+		{"escaped CRLF continuation in an expression string", "get(`/api/users/${\"foo\\\r\n}bar\"}`)", []string{"/api/users/"}},
+		{"escaped LF continuation in an expression string", "get(`/api/users/${\"foo\\\n}bar\"}`)", []string{"/api/users/"}},
 		{"plain code in an expression is not an endpoint", "get(`/api/data?x=${config.json}`)", []string{"/api/data?x="}},
 	}
 	for _, tc := range tests {
