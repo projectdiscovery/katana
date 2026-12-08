@@ -116,7 +116,13 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 
 	// Skip unique content filtering if disabled
 	if !c.Options.Options.DisableUniqueFilter {
-		if !c.Options.UniqueFilter.UniqueContent(data) {
+		// A redirect that is not followed has little or no body of its own, so
+		// the Location is part of what makes it distinct.
+		content := data
+		if location := resp.Header.Get("Location"); location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+			content = append(append(make([]byte, 0, len(data)+len(location)+1), data...), "\nLocation: "+location...)
+		}
+		if !c.Options.UniqueFilter.UniqueContent(content) {
 			return &navigation.Response{}, nil
 		}
 	}

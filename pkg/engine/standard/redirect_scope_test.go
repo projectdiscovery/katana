@@ -102,3 +102,96 @@ func TestCrawlShowsOutOfScopeRedirectTargetWithDisplayOutScope(t *testing.T) {
 	}
 	require.True(t, found, "the redirect target is listed as out of scope")
 }
+
+// TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope covers pages
+// that redirect to different out-of-scope targets with the same (empty) body.
+// The unique-content filter must not hide the second Location.
+func TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprint(w, `<html><body><a href="/a">a</a><a href="/b">b</a></body></html>`)
+		case "/a":
+			w.Header().Set("Location", "http://localhost:1/first")
+			w.WriteHeader(http.StatusFound)
+		case "/b":
+			w.Header().Set("Location", "http://localhost:1/second")
+			w.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer site.Close()
+
+	var mu sync.Mutex
+	out := map[string]string{}
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:        3,
+		FieldScope:      "rdn",
+		BodyReadSize:    math.MaxInt,
+		Timeout:         5,
+		Concurrency:     1,
+		Parallelism:     1,
+		RateLimit:       150,
+		Strategy:        "breadth-first",
+		Silent:          true,
+		DisplayOutScope: true,
+		OnResult: func(r output.Result) {
+			mu.Lock()
+			defer mu.Unlock()
+			out[r.Request.URL] = r.Error
+		},
+	})
+	require.NoError(t, err)
+	defer func() { _ = options.Close() }()
+	crawler, err := New(options)
+	require.NoError(t, err)
+	defer func() { _ = crawler.Close() }()
+	require.NoError(t, crawler.Crawl(site.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "out of scope", out["http://localhost:1/first"])
+	require.Equal(t, "out of scope", out["http://localhost:1/second"])
+}
+
+// TestCrawlFollowsCrossHostRedirectsWithNoScope pins that -ns still follows a
+// redirect to another host.
+func TestCrawlFollowsCrossHostRedirectsWithNoScope(t *testing.T) {
+	var mu sync.Mutex
+	var hits []string
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits = append(hits, r.URL.Path)
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, `<html><body>external</body></html>`)
+	}))
+	defer external.Close()
+	externalURL := strings.Replace(external.URL, "127.0.0.1", "localhost", 1)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
+			return
+		}
+		http.Redirect(w, r, externalURL+"/landing", http.StatusFound)
+	}))
+	defer site.Close()
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth: 2, FieldScope: "rdn", NoScope: true, BodyReadSize: math.MaxInt, Timeout: 5,
+		Concurrency: 1, Parallelism: 1, RateLimit: 150, Strategy: "breadth-first", Silent: true,
+		OnResult: func(output.Result) {},
+	})
+	require.NoError(t, err)
+	defer func() { _ = options.Close() }()
+	crawler, err := New(options)
+	require.NoError(t, err)
+	defer func() { _ = crawler.Close() }()
+	require.NoError(t, crawler.Crawl(site.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, hits, "/landing")
+}
