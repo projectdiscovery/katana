@@ -3,6 +3,7 @@ package standard
 import (
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,20 +15,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// newExternalServer starts a server on the IPv6 loopback and returns its base
+// URL. The in-scope sites listen on 127.0.0.1, so the two are different hosts
+// to the scope check, and neither needs name resolution, which differs between
+// operating systems.
+func newExternalServer(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback not available: %v", err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
 // crawlWithExternalRedirect crawls a site whose /go page redirects to a second
-// host that is out of scope ("localhost" against the "127.0.0.1" seed) and
+// host that is out of scope (the IPv6 loopback against the 127.0.0.1 seed) and
 // returns the results and the paths the external host was asked for.
 func crawlWithExternalRedirect(t *testing.T, displayOutScope bool) (results map[string]output.Result, externalHits []string) {
 	t.Helper()
 	var mu sync.Mutex
-	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	externalURL := newExternalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		externalHits = append(externalHits, r.URL.Path)
 		mu.Unlock()
 		_, _ = fmt.Fprint(w, `<html><body>external <a href="/more">more</a></body></html>`)
 	}))
-	t.Cleanup(external.Close)
-	externalURL := strings.Replace(external.URL, "127.0.0.1", "localhost", 1)
 
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -107,17 +123,28 @@ func TestCrawlShowsOutOfScopeRedirectTargetWithDisplayOutScope(t *testing.T) {
 // that redirect to different out-of-scope targets with the same (empty) body.
 // The unique-content filter must not hide the second Location.
 func TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope(t *testing.T) {
+	for name, similar := range map[string]bool{"unique filter": false, "page content similarity": true} {
+		t.Run(name, func(t *testing.T) { listsEveryDistinctRedirectTarget(t, similar) })
+	}
+}
+
+const redirectBody = `<html><head><title>Moved</title></head><body><h1>Moved</h1><p>This page has moved to a new location, follow the link to continue to the new page and update any bookmarks you may have saved for it.</p></body></html>`
+
+func listsEveryDistinctRedirectTarget(t *testing.T, pageContentSimilar bool) {
+	t.Helper()
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = fmt.Fprint(w, `<html><body><a href="/a">a</a><a href="/b">b</a></body></html>`)
 		case "/a":
-			w.Header().Set("Location", "http://localhost:1/first")
+			w.Header().Set("Location", "http://[::1]:1/first")
 			w.WriteHeader(http.StatusFound)
+			_, _ = fmt.Fprint(w, redirectBody)
 		case "/b":
-			w.Header().Set("Location", "http://localhost:1/second")
+			w.Header().Set("Location", "http://[::1]:1/second")
 			w.WriteHeader(http.StatusFound)
+			_, _ = fmt.Fprint(w, redirectBody)
 		default:
 			http.NotFound(w, r)
 		}
@@ -127,16 +154,17 @@ func TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope(t *testing.T) 
 	var mu sync.Mutex
 	out := map[string]string{}
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:        3,
-		FieldScope:      "rdn",
-		BodyReadSize:    math.MaxInt,
-		Timeout:         5,
-		Concurrency:     1,
-		Parallelism:     1,
-		RateLimit:       150,
-		Strategy:        "breadth-first",
-		Silent:          true,
-		DisplayOutScope: true,
+		MaxDepth:           3,
+		FieldScope:         "rdn",
+		BodyReadSize:       math.MaxInt,
+		Timeout:            5,
+		Concurrency:        1,
+		Parallelism:        1,
+		RateLimit:          150,
+		Strategy:           "breadth-first",
+		Silent:             true,
+		DisplayOutScope:    true,
+		PageContentSimilar: pageContentSimilar,
 		OnResult: func(r output.Result) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -152,8 +180,8 @@ func TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope(t *testing.T) 
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Equal(t, "out of scope", out["http://localhost:1/first"])
-	require.Equal(t, "out of scope", out["http://localhost:1/second"])
+	require.Equal(t, "out of scope", out["http://[::1]:1/first"])
+	require.Equal(t, "out of scope", out["http://[::1]:1/second"])
 }
 
 // TestCrawlFollowsCrossHostRedirectsWithNoScope pins that -ns still follows a
@@ -161,14 +189,12 @@ func TestCrawlListsEveryDistinctRedirectTargetWithDisplayOutScope(t *testing.T) 
 func TestCrawlFollowsCrossHostRedirectsWithNoScope(t *testing.T) {
 	var mu sync.Mutex
 	var hits []string
-	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	externalURL := newExternalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		hits = append(hits, r.URL.Path)
 		mu.Unlock()
 		_, _ = fmt.Fprint(w, `<html><body>external</body></html>`)
 	}))
-	defer external.Close()
-	externalURL := strings.Replace(external.URL, "127.0.0.1", "localhost", 1)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html")
@@ -179,10 +205,18 @@ func TestCrawlFollowsCrossHostRedirectsWithNoScope(t *testing.T) {
 	}))
 	defer site.Close()
 
+	var resMu sync.Mutex
+	var goResult output.Result
 	options, err := types.NewCrawlerOptions(&types.Options{
 		MaxDepth: 2, FieldScope: "rdn", NoScope: true, BodyReadSize: math.MaxInt, Timeout: 5,
 		Concurrency: 1, Parallelism: 1, RateLimit: 150, Strategy: "breadth-first", Silent: true,
-		OnResult: func(output.Result) {},
+		OnResult: func(r output.Result) {
+			if strings.HasSuffix(r.Request.URL, "/go") {
+				resMu.Lock()
+				goResult = r
+				resMu.Unlock()
+			}
+		},
 	})
 	require.NoError(t, err)
 	defer func() { _ = options.Close() }()
@@ -194,4 +228,9 @@ func TestCrawlFollowsCrossHostRedirectsWithNoScope(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Contains(t, hits, "/landing")
+	resMu.Lock()
+	defer resMu.Unlock()
+	require.NotNil(t, goResult.Response)
+	require.Equal(t, http.StatusOK, goResult.Response.StatusCode)
+	require.Contains(t, goResult.Response.Body, "external")
 }
