@@ -14,7 +14,7 @@ import (
 const SourceMapAttribute = "sourcemap"
 
 // The spec also allows the legacy //@ form, and the last comment wins.
-var sourceMappingURLRegex = regexp.MustCompile(`(?m)^[ \t]*//[#@][ \t]*sourceMappingURL=([^\s'"]+)[ \t]*$`)
+var sourceMappingURLRegex = regexp.MustCompile(`(?m)^[ \t]*//[#@][ \t]*sourceMappingURL=([^\s'"]+)[ \t]*\r?$`)
 
 // SourceMapURL returns the source map location a script declares, from the
 // SourceMap (or older X-SourceMap) header or else from its last

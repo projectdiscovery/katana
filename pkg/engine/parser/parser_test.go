@@ -595,6 +595,34 @@ func TestSourceMapParsers(t *testing.T) {
 		require.Empty(t, scriptJSFileSourceMapParser(jsResp("https://example.com/page", "//# sourceMappingURL=page.map", http.Header{"Content-Type": []string{"text/html"}})))
 	})
 
+	t.Run("extensionless js mime types are accepted", func(t *testing.T) {
+		for _, contentType := range []string{
+			"application/x-javascript",
+			"application/ecmascript; charset=utf-8",
+			"text/ecmascript",
+		} {
+			requests := scriptJSFileSourceMapParser(jsResp("https://example.com/bundle", "//# sourceMappingURL=bundle.map\n", http.Header{"Content-Type": []string{contentType}}))
+			require.Equal(t, []string{"https://example.com/bundle.map"}, urls(requests), contentType)
+			require.Equal(t, "sourcemap", requests[0].Attribute, contentType)
+		}
+	})
+
+	t.Run("sourcemap parser runs before regex parser to preserve sourcemap attribute on dedup", func(t *testing.T) {
+		p := NewResponseParser()
+		p.InitWithOptions(&Options{ScrapeJSResponses: true})
+		body := "const mapUrl = \"/static/app.min.js.map\";\n//# sourceMappingURL=/static/app.min.js.map\n"
+		requests := p.ParseResponse(jsResp("https://example.com/static/app.min.js", body, http.Header{"Content-Type": []string{"application/javascript"}}))
+		var firstMapReq *navigation.Request
+		for _, req := range requests {
+			if req.URL == "https://example.com/static/app.min.js.map" {
+				firstMapReq = req
+				break
+			}
+		}
+		require.NotNil(t, firstMapReq)
+		require.Equal(t, "sourcemap", firstMapReq.Attribute)
+	})
+
 	t.Run("map sources yield endpoints", func(t *testing.T) {
 		body := `{"version":3,"sources":["webpack:///src/api.ts","webpack:///src/admin.ts"],"sourcesContent":["export const users = () => fetch(\"/api/v2/internal/users\");","axios.post('/api/v2/admin/reset', body);"],"mappings":"AAAA"}`
 		requests := sourceMapParser(jsResp("https://example.com/static/app.min.js.map", body, nil))

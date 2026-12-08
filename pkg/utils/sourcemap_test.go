@@ -10,6 +10,8 @@ import (
 
 func TestSourceMapURL(t *testing.T) {
 	require.Equal(t, "app.js.map", SourceMapURL(nil, "var a=1;\n//# sourceMappingURL=app.js.map\n"))
+	require.Equal(t, "app.js.map", SourceMapURL(nil, "var a=1;\r\n//# sourceMappingURL=app.js.map\r\n"))
+	require.Equal(t, "app.js.map", SourceMapURL(nil, "var a=1;\r\n//# sourceMappingURL=app.js.map \r\n"))
 	require.Equal(t, "old.map", SourceMapURL(nil, "var a=1;\n//@ sourceMappingURL=old.map"))
 	require.Equal(t, "second.map", SourceMapURL(nil, "//# sourceMappingURL=first.map\nvar a=1;\n//# sourceMappingURL=second.map\n"))
 	require.Empty(t, SourceMapURL(nil, `var s="//# sourceMappingURL=in-a-string.map";`))

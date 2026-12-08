@@ -1126,8 +1126,7 @@ func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests 
 		return
 	}
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
-	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
-	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !strings.Contains(contentType, "/javascript")) {
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
 		return
 	}
 	mapURL := utils.SourceMapURL(resp.Resp.Header, resp.Body)
@@ -1172,6 +1171,21 @@ func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationReque
 		}
 	}
 	return
+}
+
+// isJavaScriptContentType reports whether a Content-Type header identifies JavaScript.
+func isJavaScriptContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
+	}
+	switch strings.ToLower(mediaType) {
+	case "application/javascript", "text/javascript",
+		"application/x-javascript", "text/x-javascript",
+		"application/ecmascript", "text/ecmascript":
+		return true
+	}
+	return false
 }
 
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
