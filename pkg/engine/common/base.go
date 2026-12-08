@@ -707,7 +707,11 @@ func (s *Shared) AcceptRequest(crawlSession *CrawlSession, item interface{}) (re
 		return nil, false, false
 	}
 
-	if !s.Options.ValidatePath(req.URL) {
+	validatePath := s.Options.ValidatePath
+	if req.Attribute == utils.SourceMapAttribute {
+		validatePath = s.Options.ValidateSourceMapPath
+	}
+	if !validatePath(req.URL) {
 		gologger.Debug().Msgf("`%v` filtered path. skipping", req.URL)
 		return nil, false, false
 	}

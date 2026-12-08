@@ -74,3 +74,15 @@ func TestValidatorExtensionMatchNone(t *testing.T) {
 		require.True(t, validator.ValidatePath("https://example.com/page"))
 	})
 }
+
+func TestValidatorValidateSourceMapPath(t *testing.T) {
+	validator := NewValidator(nil, nil, false)
+	require.False(t, validator.ValidatePath("https://example.com/app.js.map"))
+	require.True(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+
+	validator = NewValidator(nil, []string{"map"}, false)
+	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+
+	validator = NewValidator([]string{"js"}, nil, false)
+	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+}
