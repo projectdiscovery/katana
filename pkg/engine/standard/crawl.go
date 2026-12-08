@@ -117,6 +117,12 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// A redirect that is not followed has little or no body of its own, so
 	// the Location is part of what makes it distinct.
 	location := resp.Header.Get("Location")
+	// a relative Location means a different URL for each page it is sent from
+	if location != "" && resp.Request != nil && resp.Request.URL != nil {
+		if resolved, err := resp.Request.URL.Parse(location); err == nil {
+			location = resolved.String()
+		}
+	}
 	isRedirect := location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399
 
 	// Skip unique content filtering if disabled
