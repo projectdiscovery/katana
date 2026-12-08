@@ -2,6 +2,7 @@ package files
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/xml"
@@ -265,22 +266,11 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 		// the same cap as a decompressed file: a sitemap is at most 50MB
 		reader = io.LimitReader(buffered, maxSitemapSize)
 	}
-	buffered2 := bufio.NewReader(reader)
+	counter := &byteCounter{r: reader}
+	buffered2 := bufio.NewReader(counter)
 	// the sitemap protocol also allows a plain text sitemap with one URL per line
 	if first, ok := firstNonSpaceByte(buffered2); ok && first != '<' {
-		sitemap := sitemapStruct{}
-		scanner := bufio.NewScanner(buffered2)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-		for scanner.Scan() {
-			line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
-			if strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
-				sitemap.URLs = append(sitemap.URLs, parsedURL{Loc: line})
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			return nil, errkit.Wrap(err, "sitemapcrawler: could not read text sitemap")
-		}
-		return &sitemap, nil
+		return readTextSitemap(buffered2, counter), nil
 	}
 	return decodeSitemap(buffered2)
 }
@@ -352,4 +342,80 @@ func firstNonSpaceByte(r *bufio.Reader) (byte, bool) {
 		}
 	}
 	return 0, false
+}
+
+// byteCounter counts the bytes read through it.
+type byteCounter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *byteCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// maxSitemapLine is the longest text sitemap line that is read. A longer line
+// is not a URL worth keeping and is skipped, without losing the other lines.
+const maxSitemapLine = 1 << 20
+
+// readTextSitemap reads a plain text sitemap, one URL per line. Like an XML
+// sitemap cut at the size cap, it keeps the URLs read before an overlong line,
+// and it drops a last line that the cap cut off, which is only part of a URL.
+func readTextSitemap(reader *bufio.Reader, counter *byteCounter) *sitemapStruct {
+	sitemap := &sitemapStruct{}
+	first := true
+	for {
+		line, tooLong, terminated, err := readLimitedLine(reader, maxSitemapLine)
+		if len(line) > 0 || tooLong || terminated {
+			// an unterminated last line is complete only at a genuine EOF
+			cut := !terminated && (!errors.Is(err, io.EOF) || counter.n >= maxSitemapSize)
+			if !tooLong && !cut {
+				text := strings.TrimSpace(string(line))
+				if first {
+					text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+				}
+				if hasHTTPScheme(text) {
+					sitemap.URLs = append(sitemap.URLs, parsedURL{Loc: text})
+				}
+			}
+			first = false
+		}
+		if err != nil {
+			return sitemap
+		}
+	}
+}
+
+// hasHTTPScheme reports whether s starts with http:// or https:// in any case.
+func hasHTTPScheme(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// readLimitedLine reads one line without its newline, keeping at most limit
+// bytes. The rest of a longer line is read and dropped, and tooLong is set.
+func readLimitedLine(r *bufio.Reader, limit int) (line []byte, tooLong, terminated bool, err error) {
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		if !tooLong {
+			line = append(line, chunk...)
+			if len(line) > limit {
+				tooLong = true
+				line = nil
+			}
+		}
+		switch {
+		case rerr == nil:
+			if !tooLong {
+				line = bytes.TrimRight(line, "\r\n")
+			}
+			return line, tooLong, true, nil
+		case errors.Is(rerr, bufio.ErrBufferFull):
+			continue
+		default:
+			return line, tooLong, false, rerr
+		}
+	}
 }
