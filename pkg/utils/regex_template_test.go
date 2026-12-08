@@ -55,6 +55,8 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"backtick in a quoted string", "a(\"`\"); fetch('/api/users/list'); b('${id}'); c(\"`\")", []string{"/api/users/list"}},
 		{"endpoint inside an expression", "fetch(`/api/users/${await fetch('/api/auth/token')}/posts`)", []string{"/api/auth/token"}},
 		{"comment with a quote in an expression", "get(`/api/data?x=${id /* ' */}`)", []string{"/api/data?x="}},
+		{"line comment after a colon", "a = b ? c:// `\nfetch('/api/users/list');\nconst s = '${id}';\n// `", []string{"/api/users/list"}},
+		{"url scheme slashes are not a comment", "load(`/api/a/${x}`); u = https://example.com/api/b ; get(`/api/data?x=${id}`)", []string{"/api/a/", "https://example.com/api/b", "/api/data?x="}},
 		{"plain code in an expression is not an endpoint", "get(`/api/data?x=${config.json}`)", []string{"/api/data?x="}},
 	}
 	for _, tc := range tests {

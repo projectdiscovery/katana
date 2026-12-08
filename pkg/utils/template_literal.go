@@ -140,7 +140,8 @@ func keepTemplatePrefix(static, after string) bool {
 
 // skipNonCode returns the index after the comment or quoted string that starts
 // at i, or i when none starts there. A quoted string ends on its line: an
-// unclosed quote is not a string. "//" after a ":" is part of a URL.
+// unclosed quote is not a string. "//" right after a URL scheme such as
+// "https:" is part of a URL, not a comment.
 func skipNonCode(data string, i int) int {
 	switch data[i] {
 	case '"', '\'':
@@ -159,7 +160,7 @@ func skipNonCode(data string, i int) int {
 		}
 		switch data[i+1] {
 		case '/':
-			if i > 0 && data[i-1] == ':' {
+			if isURLScheme(data[:i]) {
 				return i
 			}
 			if nl := strings.IndexByte(data[i:], '\n'); nl >= 0 {
@@ -204,4 +205,22 @@ func quotedStrings(expr string) string {
 		i++
 	}
 	return out.String()
+}
+
+// isURLScheme reports whether text ends with a web URL scheme and its colon,
+// such as "https:", that is not the end of a longer word.
+func isURLScheme(text string) bool {
+	for _, scheme := range []string{"https:", "http:", "wss:", "ws:"} {
+		if len(text) < len(scheme) || !strings.EqualFold(text[len(text)-len(scheme):], scheme) {
+			continue
+		}
+		if before := len(text) - len(scheme) - 1; before >= 0 {
+			c := text[before]
+			if c == '_' || c == '-' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
