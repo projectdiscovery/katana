@@ -287,8 +287,8 @@ github.com/projectdiscovery/asnmap v1.2.0 h1:xxZxVYJYPyBNbwF7jL/rtpThKBMdjomQBml
 github.com/projectdiscovery/asnmap v1.2.0/go.mod h1:0tNdUGHUE7TFWDaHZtuXcVpQfRTZZ1BKmFfl8gtQbiU=
 github.com/projectdiscovery/blackrock v0.0.4 h1:xFqk3gqbLDfJuqfpTer+rtwz3q7JLnz/a/A2hbFB8rI=
 github.com/projectdiscovery/blackrock v0.0.4/go.mod h1:ANUtjDfaVrqB453bzToU+YB4cUbvBRpLvEwoWIwlTss=
-github.com/projectdiscovery/dsl v0.9.5 h1:EFUQguj0XzmbaHSjVN7KHy5uUvfDw7e76GUsF8Or07o=
-github.com/projectdiscovery/dsl v0.9.5/go.mod h1:xOirf65zTo4LjRxYipJDdo//cyqjuB/R1XjYcIiUDkk=
+github.com/projectdiscovery/dsl v0.9.6 h1:wagMMas3cAwAy3lyNNtQqTjB+ozAXySpUPbAlEqvaIo=
+github.com/projectdiscovery/dsl v0.9.6/go.mod h1:zAX4znp9S7RmYO9/GH/tqsABPCrNJjuzxhOD7wV1nQw=
 github.com/projectdiscovery/fastdialer v0.6.5 h1:XJKZjOkiB7PSlMKMROtWrSvPsWkSHJ78gT6DsY5J3cA=
 github.com/projectdiscovery/fastdialer v0.6.5/go.mod h1:AxciwPFC2Gmc6lQ/5WWmK8vlEvTY1+QwVfSMlG5JPPU=
 github.com/projectdiscovery/goflags v0.2.3 h1:qy86Exd1Ha8ozOfVod1DqDndJk2iMmp0A7cWHpMKyeA=
@@ -299,8 +299,8 @@ github.com/projectdiscovery/gostruct v0.0.2 h1:s8gP8ApugGM4go1pA+sVlPDXaWqNP5BBD
 github.com/projectdiscovery/gostruct v0.0.2/go.mod h1:H86peL4HKwMXcQQtEa6lmC8FuD9XFt6gkNR0B/Mu5PE=
 github.com/projectdiscovery/govaluate v0.0.0-20260504230327-80320480bb6e h1:o+ulEIaC2+9V2Ezr6mI5xEhKWsf0V/+FUQIS723Aj6U=
 github.com/projectdiscovery/govaluate v0.0.0-20260504230327-80320480bb6e/go.mod h1:xH7bPwHxUlz1yx9UlVeTF+UVCUaKhTnZgaxHb5z362E=
-github.com/projectdiscovery/hmap v0.0.106 h1:I/y0GXanBFKgZ4fAQVgxvVu554/laiutLt1wFCIOYiE=
-github.com/projectdiscovery/hmap v0.0.106/go.mod h1:exWCP0QApQdTD5igWWnQOi0JW0sbBKY8cptzluVwi24=
+github.com/projectdiscovery/hmap v0.0.107 h1:LFhLsd8uyI8XUqHPLHSCVTwZTGWeKoyFrV2hi42z434=
+github.com/projectdiscovery/hmap v0.0.107/go.mod h1:8OVHdcHTTZUqD+dFt5Ov32Ry4a0ontHQGDgbwFQcko0=
 github.com/projectdiscovery/jarm-go v0.0.0-20260910160638-430e2bae86f6 h1:GUHQYLllWhoca+C4UAT0+TTB1PrUT05klj39V6/KpK8=
 github.com/projectdiscovery/jarm-go v0.0.0-20260910160638-430e2bae86f6/go.mod h1:f8P5X5+jEkUqK9z3oNWtSH1g23jMfw3nuEqmtA1jXA4=
 github.com/projectdiscovery/jsluice v0.0.0-20261020151924-eaf407744890 h1:xawcAcUDRw5kyCV2GAYWap0nErn2YZh9jb4pdUvAnR8=
@@ -319,10 +319,10 @@ github.com/projectdiscovery/retryablehttp-go v1.3.37 h1:P0ax0BcDMhdgtvjdQyhpgFAz
 github.com/projectdiscovery/retryablehttp-go v1.3.37/go.mod h1:/X4jlfZ6TxUoHxoajjvmbn21vsgtxnhZNzwgl9WGeFI=
 github.com/projectdiscovery/rod v0.117.0 h1:iFauyrfVVr0+qppbMncvgqHFkXHQqWDQ0oV/ois2EQk=
 github.com/projectdiscovery/rod v0.117.0/go.mod h1:FLVLMgXw6OFcOU5nd4Il8cdSWgDfAlDeRZMol3drmGs=
-github.com/projectdiscovery/utils v0.11.16 h1:9rHdzLtBoCPQNtGY7a8WgPi1HV4fcTdbDdGJTajsYHs=
-github.com/projectdiscovery/utils v0.11.16/go.mod h1:xi8KJ+NENlIk4sgfnvihJdcR+4qnEO5Z67fvN5Md33w=
-github.com/projectdiscovery/wappalyzergo v0.3.11 h1:ZICFKxc7vGQL2OnHp8P5njLmfrvjeBshl6SMKcokjdI=
-github.com/projectdiscovery/wappalyzergo v0.3.11/go.mod h1:v6ZGfobwbT6vXOt3Cjq/KZ6rio5CFwacX5o34rnnzQw=
+github.com/projectdiscovery/utils v0.11.17 h1:hqV2VWFQgKpZpiocxaeKSpi1P5Sxe/eWoerjnrylbuE=
+github.com/projectdiscovery/utils v0.11.17/go.mod h1:V7mzVw7HPp6VmF/rlykWsSaW4T2HPBUfn8rdFJIfssY=
+github.com/projectdiscovery/wappalyzergo v0.3.12 h1:XglIbRLkYYEHl8jYokmhJ/WxeaaPKNKu/9zOWJ1IsRc=
+github.com/projectdiscovery/wappalyzergo v0.3.12/go.mod h1:v6ZGfobwbT6vXOt3Cjq/KZ6rio5CFwacX5o34rnnzQw=
 github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEvV+S9iJ2IdQo=
 github.com/refraction-networking/utls v1.8.2/go.mod h1:jkSOEkLqn+S/jtpEHPOsVv/4V4EVnelwbMQl4vCWXAM=
 github.com/remeh/sizedwaitgroup v1.0.0 h1:VNGGFwNo/R5+MJBf6yrsr110p0m4/OX4S3DCy7Kyl5E=

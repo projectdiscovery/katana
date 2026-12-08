@@ -137,6 +137,10 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps > 0 && !options.Headless && options.ChromeWSUrl == "" {
 		return errkit.New("headless (-hl) mode is required if -max-scroll-steps is set")
 	}
+	// -cwu selects the pure headless engine too, whatever else is set
+	if options.StalePages > 0 && (options.Headless || options.ChromeWSUrl != "") {
+		return errkit.New("-stale-pages is not supported by headless (-hl, -cwu) mode, use the standard or hybrid (-hh) engine")
+	}
 
 	// Overlay -crawl-strategy after headless mode is resolved (-al and -rf may enable it).
 	if err := types.ApplyCrawlStrategy(options); err != nil {

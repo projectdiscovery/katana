@@ -136,6 +136,7 @@ CONFIGURATION:
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
+   -ada, -allow-destructive-actions  let headless crawling click and submit delete, pay, send and log out controls (skipped by default, the target urls are always loaded)
    -fx, -form-extraction         extract form, input, textarea & select elements in jsonl output
    -retry int                    number of times to retry the request (default 1)
    -proxy string                 http/socks5 proxy to use
@@ -161,6 +162,7 @@ CONFIGURATION:
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
    -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
 DEBUG:
    -health-check, -hc        run diagnostic check up
@@ -181,6 +183,7 @@ HEADLESS:
    -cwu, -chrome-ws-url string       use chrome browser instance launched elsewhere with the debugger listening at this URL
    -cwh, -chrome-ws-header string[]  header to send when connecting to -cwu, in header:value format (file), e.g. Authorization: Bearer <token>
    -xhr, -xhr-extraction             extract xhr request url,method in jsonl output
+   -ba, -browser-agents int          number of isolated chrome instances for hybrid crawling (max 8) (default 1)
    -pls, -page-load-strategy string  page load strategy (heuristic, load, domcontentloaded, networkidle, none) (default "heuristic")
    -cstr, -crawl-strategy string     crawl intensity preset for headless (fast, balanced, thorough)
    -dwt, -dom-wait-time int          time in seconds to wait after page load when using domcontentloaded strategy (default 5)
@@ -406,6 +409,7 @@ HEADLESS:
    -cwu, -chrome-ws-url string       use chrome browser instance launched elsewhere with the debugger listening at this URL
    -cwh, -chrome-ws-header string[]  header to send when connecting to -cwu, in header:value format (file), e.g. Authorization: Bearer <token>
    -xhr, -xhr-extraction             extract xhr requests
+   -ba, -browser-agents int          number of isolated chrome instances for hybrid crawling (max 8) (default 1)
    -pls, -page-load-strategy string  page load strategy (heuristic, load, domcontentloaded, networkidle, none) (default "heuristic")
    -cstr, -crawl-strategy string     crawl intensity preset for headless (fast, balanced, thorough)
    -dwt, -dom-wait-time int          time in seconds to wait after page load when using domcontentloaded strategy (default 5)
@@ -911,6 +915,7 @@ CONFIGURATION:
    -fsu, -filter-similar         filter crawling of similar looking URLs (e.g., /users/123 and /users/456)
    -fst, -filter-similar-threshold int  number of distinct values before a path position is treated as parameter (default 10)
    -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 ```
 
 ### Connecting to Active Browser Session
