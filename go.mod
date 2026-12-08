@@ -18,19 +18,19 @@ require (
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/titus v1.2.0
-	github.com/projectdiscovery/dsl v0.9.5
+	github.com/projectdiscovery/dsl v0.9.6
 	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/gologger v1.1.77
-	github.com/projectdiscovery/hmap v0.0.106
+	github.com/projectdiscovery/hmap v0.0.107
 	github.com/projectdiscovery/jsluice v0.0.0-20261020151924-eaf407744890
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/networkpolicy v0.1.60
 	github.com/projectdiscovery/ratelimit v0.1.1
 	github.com/projectdiscovery/retryablehttp-go v1.3.37
 	github.com/projectdiscovery/rod v0.117.0
-	github.com/projectdiscovery/utils v0.11.16
-	github.com/projectdiscovery/wappalyzergo v0.3.11
+	github.com/projectdiscovery/utils v0.11.17
+	github.com/projectdiscovery/wappalyzergo v0.3.12
 	github.com/remeh/sizedwaitgroup v1.0.0
 	github.com/rs/xid v1.5.0
 	github.com/stoewer/go-strcase v1.3.0
