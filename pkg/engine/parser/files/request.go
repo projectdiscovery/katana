@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -126,4 +127,14 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 		}
 	}
 	return
+}
+
+// originURL returns the scheme and host of the seed URL. robots.txt and
+// sitemap.xml are looked up at the root of the origin, so a seed such as
+// https://example.com/app/?a=1 must not become /app/?a=1/robots.txt.
+func originURL(URL string) string {
+	if u, err := url.Parse(URL); err == nil && u.Scheme != "" && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return strings.TrimSuffix(URL, "/")
 }

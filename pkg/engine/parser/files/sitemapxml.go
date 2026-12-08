@@ -35,7 +35,7 @@ type sitemapXmlCrawler struct {
 
 // Visit visits the provided URL with file crawlers
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	URL = strings.TrimSuffix(URL, "/")
+	URL = originURL(URL)
 	root := rootHostname(URL)
 	// scope the seed fetch's redirects the same way referenced sitemaps are
 	// scoped: a cross-origin redirect must not feed another origin's sitemap
