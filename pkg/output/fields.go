@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
@@ -82,11 +84,33 @@ func storeFields(output *Result, storeFields []string) {
 	}
 }
 
+var (
+	storedFieldFilesMu sync.Mutex
+	storedFieldFiles   = map[string]struct{}{}
+)
+
+// StoredFieldFiles returns the paths of the files -store-field wrote to in
+// this run, sorted.
+func StoredFieldFiles() []string {
+	storedFieldFilesMu.Lock()
+	defer storedFieldFilesMu.Unlock()
+	paths := make([]string, 0, len(storedFieldFiles))
+	for p := range storedFieldFiles {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 func appendToFileField(parsed *url.URL, field, data string) {
-	file, err := os.OpenFile(path.Join(storeFieldDir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field)), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	filePath := path.Join(storeFieldDir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field))
+	file, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return
 	}
+	storedFieldFilesMu.Lock()
+	storedFieldFiles[filePath] = struct{}{}
+	storedFieldFilesMu.Unlock()
 	defer func() {
 		if err := file.Close(); err != nil {
 			gologger.Error().Msgf("Error closing file: %v\n", err)

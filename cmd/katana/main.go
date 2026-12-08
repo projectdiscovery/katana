@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -92,7 +91,7 @@ func main() {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
 	}
 
-	dedupeStoredFields(options)
+	dedupeStoredFields()
 
 	// Remove the resume file if it exists
 	if fileutil.FileExists(resumeFilename) {
@@ -104,42 +103,14 @@ func main() {
 
 const defaultBodyReadSize = 4 * 1024 * 1024
 
-// defaultStoreFieldDir is the directory -store-field writes to when
-// -store-field-dir is not set.
-const defaultStoreFieldDir = "katana_field"
-
 // dedupeStoredFields removes duplicate lines from the per-host files written
 // by -store-field. The files are opened in append mode, so repeated runs
-// accumulate duplicates. Only the directory the run wrote to is cleaned, and
-// only the files named like the ones -store-field writes
-// (<scheme>_<host>_<field>.txt for a stored field): a custom
-// -store-field-dir can hold other files, which are left as they are.
-func dedupeStoredFields(options *types.Options) {
-	if options.StoreFields == "" {
-		return
-	}
-	dir := options.StoreFieldDir
-	if dir == "" {
-		dir = defaultStoreFieldDir
-	}
-	var fields []string
-	for _, field := range strings.Split(options.StoreFields, ",") {
-		if field = strings.TrimSpace(field); field != "" {
-			fields = append(fields, regexp.QuoteMeta(field))
-		}
-	}
-	if len(fields) == 0 {
-		return
-	}
-	storedFile := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*_.+_(?:` + strings.Join(fields, "|") + `)\.txt$`)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && storedFile.MatchString(entry.Name()) {
-			_ = fileutil.DedupeLines(filepath.Join(dir, entry.Name()))
-		}
+// accumulate duplicates. Only the files this run wrote to are cleaned: a
+// custom -store-field-dir can hold other files, even ones named like the
+// stored ones, and those are left as they are.
+func dedupeStoredFields() {
+	for _, path := range output.StoredFieldFiles() {
+		_ = fileutil.DedupeLines(path)
 	}
 }
 
