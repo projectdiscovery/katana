@@ -224,8 +224,11 @@ type Options struct {
 	ExplosionBudget int
 	// ExplosionHamming is the simhash distance for explosion clustering (0 or less = 3)
 	ExplosionHamming int
-	// CrawlStrategy is fast|balanced|thorough (-crawl-strategy / -cstr); when set it overlays headless cartography knobs
+	// CrawlStrategy is fast|balanced|thorough (-crawl-strategy / -cstr); when set it fills unset headless cartography knobs
 	CrawlStrategy string
+	// ExplicitFlags records CLI flag names explicitly set by the user so
+	// presets like -crawl-strategy do not overwrite explicit flags.
+	ExplicitFlags map[string]bool `json:"-"`
 	// Debug
 	Debug bool
 	// TlsImpersonate enables experimental tls ClientHello randomization for standard crawler

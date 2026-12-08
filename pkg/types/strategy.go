@@ -7,7 +7,8 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/headless/cartography"
 )
 
-// ApplyCrawlStrategy overlays a named -crawl-strategy preset onto options.
+// ApplyCrawlStrategy overlays a named -crawl-strategy preset onto unset fields
+// of options. Any flag present in options.ExplicitFlags is preserved.
 // Empty CrawlStrategy is a no-op. Requires headless, hybrid, or -cwu.
 func ApplyCrawlStrategy(options *Options) error {
 	if options == nil || options.CrawlStrategy == "" {
@@ -21,16 +22,39 @@ func ApplyCrawlStrategy(options *Options) error {
 		return err
 	}
 	cfg := cartography.ConfigFor(s)
+	if !flagExplicit(options.ExplicitFlags, "page-load-strategy", "pls") {
+		options.PageLoadStrategy = cfg.PageLoadStrategy
+	}
+	if !flagExplicit(options.ExplicitFlags, "dom-wait-time", "dwt") {
+		options.DOMWaitTime = cfg.DOMWaitTime
+	}
+	if !flagExplicit(options.ExplicitFlags, "depth", "d") {
+		options.MaxDepth = cfg.MaxDepth
+	}
+	if !flagExplicit(options.ExplicitFlags, "explosion-budget") {
+		options.ExplosionBudget = cfg.ExplosionBudget
+	}
+	if !flagExplicit(options.ExplicitFlags, "explosion-hamming") {
+		options.ExplosionHamming = cfg.ExplosionHamming
+	}
+	if !flagExplicit(options.ExplicitFlags, "rewalk-sample") {
+		options.RewalkSample = cfg.RewalkSample
+	}
+	if !flagExplicit(options.ExplicitFlags, "filter-similar", "fsu") {
+		options.FilterSimilar = cfg.FilterSimilarURLs
+	}
 	gologger.Warning().Msgf(
-		"crawl-strategy %q overlays depth=%d page-load=%s dom-wait=%ds rewalk=%d explosion-budget=%d filter-similar=%t",
-		s, cfg.MaxDepth, cfg.PageLoadStrategy, cfg.DOMWaitTime, cfg.RewalkSample, cfg.ExplosionBudget, cfg.FilterSimilarURLs,
+		"crawl-strategy %q active: depth=%d page-load=%s dom-wait=%ds rewalk=%d explosion-budget=%d filter-similar=%t",
+		s, options.MaxDepth, options.PageLoadStrategy, options.DOMWaitTime, options.RewalkSample, options.ExplosionBudget, options.FilterSimilar,
 	)
-	options.PageLoadStrategy = cfg.PageLoadStrategy
-	options.DOMWaitTime = cfg.DOMWaitTime
-	options.MaxDepth = cfg.MaxDepth
-	options.ExplosionBudget = cfg.ExplosionBudget
-	options.ExplosionHamming = cfg.ExplosionHamming
-	options.RewalkSample = cfg.RewalkSample
-	options.FilterSimilar = cfg.FilterSimilarURLs
 	return nil
+}
+
+func flagExplicit(explicit map[string]bool, names ...string) bool {
+	for _, n := range names {
+		if explicit[n] {
+			return true
+		}
+	}
+	return false
 }

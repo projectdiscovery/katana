@@ -31,3 +31,29 @@ func TestApplyCrawlStrategy(t *testing.T) {
 	require.Error(t, ApplyCrawlStrategy(&Options{CrawlStrategy: "nope", Headless: true}))
 	require.Error(t, ApplyCrawlStrategy(&Options{CrawlStrategy: "fast"}))
 }
+
+func TestApplyCrawlStrategy_PreservesExplicitFlags(t *testing.T) {
+	t.Parallel()
+	opts := &Options{
+		CrawlStrategy:    "thorough",
+		Headless:         true,
+		MaxDepth:         1,
+		PageLoadStrategy: "load",
+		DOMWaitTime:      9,
+		FilterSimilar:    true,
+		ExplicitFlags: map[string]bool{
+			"d":   true,
+			"pls": true,
+			"dwt": true,
+			"fsu": true,
+		},
+	}
+	require.NoError(t, ApplyCrawlStrategy(opts))
+	require.Equal(t, 1, opts.MaxDepth)
+	require.Equal(t, "load", opts.PageLoadStrategy)
+	require.Equal(t, 9, opts.DOMWaitTime)
+	require.True(t, opts.FilterSimilar)
+	// Unset flags still receive preset defaults.
+	require.Equal(t, 3, opts.RewalkSample)
+	require.Equal(t, 3, opts.ExplosionBudget)
+}

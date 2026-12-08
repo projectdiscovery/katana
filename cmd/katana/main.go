@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -294,6 +295,12 @@ func readFlags() (*goflags.FlagSet, error) {
 			return nil, errkit.Wrap(err, "could not read config file")
 		}
 	}
+
+	explicitFlags := make(map[string]bool)
+	flagSet.CommandLine.Visit(func(f *flag.Flag) {
+		explicitFlags[f.Name] = true
+	})
+	options.ExplicitFlags = explicitFlags
 
 	// secrets come from the env after parsing, as flag defaults they would show in -h and the generated config file
 	if options.CaptchaSolverAPIKey == "" {
