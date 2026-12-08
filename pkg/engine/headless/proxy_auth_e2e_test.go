@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
+	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,6 +23,10 @@ import (
 // answer the proxy's challenge or every navigation ends at its 407.
 func TestE2E_Crawl_AuthenticatesToUpstreamProxy(t *testing.T) {
 	skipIfNoBrowser(t)
+	browserPath, found := launcher.LookPath()
+	if !found || browserPath == "" {
+		t.Skip("chrome/chromium not found, skipping proxy auth crawl e2e")
+	}
 
 	var targetSawHits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +82,7 @@ func TestE2E_Crawl_AuthenticatesToUpstreamProxy(t *testing.T) {
 		PageLoadStrategy:   "load",
 		NoSandbox:          true,
 		UseInstalledChrome: true,
-		ChromiumPath:       "/home/sandbox/.cache/rod/browser/chrome-158.0.8127.107/chrome",
+		ChromiumPath:       browserPath,
 		Proxy:              "http://crawluser:crawlsecret@" + strings.TrimPrefix(proxy.URL, "http://"),
 		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, target.URL) },
