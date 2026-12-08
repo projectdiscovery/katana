@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -18,7 +19,6 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	folderutil "github.com/projectdiscovery/utils/folder"
 	pprofutils "github.com/projectdiscovery/utils/pprof"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/projectdiscovery/utils/structs"
@@ -110,7 +110,10 @@ const defaultStoreFieldDir = "katana_field"
 
 // dedupeStoredFields removes duplicate lines from the per-host files written
 // by -store-field. The files are opened in append mode, so repeated runs
-// accumulate duplicates; only the directory the run wrote to is cleaned.
+// accumulate duplicates. Only the directory the run wrote to is cleaned, and
+// only the files named like the ones -store-field writes
+// (<scheme>_<host>_<field>.txt for a stored field): a custom
+// -store-field-dir can hold other files, which are left as they are.
 func dedupeStoredFields(options *types.Options) {
 	if options.StoreFields == "" {
 		return
@@ -119,7 +122,25 @@ func dedupeStoredFields(options *types.Options) {
 	if dir == "" {
 		dir = defaultStoreFieldDir
 	}
-	_ = folderutil.DedupeLinesInFiles(dir)
+	var fields []string
+	for _, field := range strings.Split(options.StoreFields, ",") {
+		if field = strings.TrimSpace(field); field != "" {
+			fields = append(fields, regexp.QuoteMeta(field))
+		}
+	}
+	if len(fields) == 0 {
+		return
+	}
+	storedFile := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*_.+_(?:` + strings.Join(fields, "|") + `)\.txt$`)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && storedFile.MatchString(entry.Name()) {
+			_ = fileutil.DedupeLines(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 func readFlags() (*goflags.FlagSet, error) {

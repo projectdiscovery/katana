@@ -56,6 +56,45 @@ func TestDedupeStoredFieldsSkipsOtherDirs(t *testing.T) {
 	require.Equal(t, "x\nx\n", string(got))
 }
 
+func TestDedupeStoredFieldsLeavesUnrelatedFilesAlone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fields")
+	stored := filepath.Join(dir, "https_example.com_url.txt")
+	otherField := filepath.Join(dir, "https_example.com_path.txt")
+	notes := filepath.Join(dir, "notes.txt")
+	similar := filepath.Join(dir, "report_url.txt")
+	writeLines(t, stored, "https://example.com/a\nhttps://example.com/a\n")
+	writeLines(t, otherField, "/a\n/a\n")
+	writeLines(t, notes, "keep\nkeep\n")
+	writeLines(t, similar, "keep\nkeep\n")
+
+	dedupeStoredFields(&types.Options{StoreFields: "url", StoreFieldDir: dir})
+
+	got, err := os.ReadFile(stored)
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://example.com/a"}, splitLines(string(got)))
+	for _, path := range []string{otherField, notes, similar} {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, 2, len(splitLines(string(got))), "%s was rewritten", filepath.Base(path))
+	}
+}
+
+func TestDedupeStoredFieldsMultipleFields(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fields")
+	urlFile := filepath.Join(dir, "https_example.com_url.txt")
+	pathFile := filepath.Join(dir, "https_example.com_path.txt")
+	writeLines(t, urlFile, "u\nu\n")
+	writeLines(t, pathFile, "p\np\n")
+
+	dedupeStoredFields(&types.Options{StoreFields: "url, path", StoreFieldDir: dir})
+
+	for _, path := range []string{urlFile, pathFile} {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Len(t, splitLines(string(got)), 1)
+	}
+}
+
 func splitLines(s string) []string {
 	var out []string
 	start := 0
