@@ -172,7 +172,7 @@ func formatField(output *Result, fields string) []fieldOutput {
 			if parsed.Path != "" && parsed.Path != "/" {
 				basePath := path.Base(parsed.Path)
 				if strings.Contains(basePath, ".") {
-					svalue = append(svalue, fieldOutput{field: "ufile", value: parsed.URL.String()})
+					svalue = append(svalue, fieldOutput{field: "ufile", value: ufileValue(parsed.URL)})
 				}
 			}
 		case "udir":
@@ -272,4 +272,15 @@ func getValueForCustomField(output *Result) []fieldOutput {
 		}
 	}
 	return svalue
+}
+
+// ufileValue serializes the URL. The parser keeps the fragment as written, so
+// it is decoded first, otherwise String escapes its percent signs again.
+func ufileValue(u *url.URL) string {
+	c := *u
+	if frag, err := url.PathUnescape(c.Fragment); err == nil {
+		c.RawFragment = c.Fragment
+		c.Fragment = frag
+	}
+	return c.String()
 }

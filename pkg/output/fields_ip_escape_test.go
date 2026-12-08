@@ -38,3 +38,11 @@ func TestEscapedPathFieldsStayEscaped(t *testing.T) {
 		t.Errorf("qpath = %q, want /a%%20b.html?x=1", got)
 	}
 }
+
+// An escaped fragment is kept as written, not escaped a second time.
+func TestUfileKeepsEscapedFragment(t *testing.T) {
+	u := "https://example.com/a.html#section%201"
+	if got := fieldValues(u, "ufile"); len(got) != 1 || got[0] != u {
+		t.Errorf("ufile = %q, want %q", got, u)
+	}
+}
