@@ -494,7 +494,7 @@ The `domcontentloaded` strategy is particularly useful for Single Page Applicati
 *`-crawl-strategy`*
 ----
 
-Named intensity preset for headless cartography. Requires `-headless`, `-hh`, or `-cwu`. When set, it overlays depth, page-load wait, rewalk sample, similar-URL filtering, and explosion budget (a warning lists the applied values). Distinct from `-strategy` (visit order: depth-first / breadth-first).
+Named intensity preset for headless cartography. Requires `-headless`, `-hh`, or `-cwu`. When set, it fills unset depth, page-load wait, rewalk sample, similar-URL filtering, and explosion budget (explicit CLI flags and config-file settings are preserved; a warning lists the active values). In hybrid mode (`-hh`), headless-only `rewalk` and `explosion-budget` settings are skipped. On attached or persistent browser profiles (`-cwu`, `-chrome-data-dir`, or `user-data-dir`), rewalk stays off unless `-rewalk-sample` is set explicitly. Distinct from `-strategy` (visit order: depth-first / breadth-first).
 
 | Preset | Description |
 |--------|-------------|

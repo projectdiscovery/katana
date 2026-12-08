@@ -16,20 +16,59 @@ func TestApplyCrawlStrategy(t *testing.T) {
 	require.True(t, opts.FilterSimilar)
 	require.Equal(t, 0, opts.RewalkSample)
 
-	opts = &Options{CrawlStrategy: "thorough", HeadlessHybrid: true, FilterSimilar: true}
+	opts = &Options{CrawlStrategy: "thorough", Headless: true, FilterSimilar: true}
 	require.NoError(t, ApplyCrawlStrategy(opts))
 	require.Equal(t, 5, opts.MaxDepth)
 	require.Equal(t, "heuristic", opts.PageLoadStrategy)
 	require.Equal(t, 3, opts.RewalkSample)
+	require.Equal(t, 3, opts.ExplosionBudget)
+	require.False(t, opts.FilterSimilar)
+
+	// Hybrid mode skips headless-only rewalk and explosion settings.
+	opts = &Options{CrawlStrategy: "thorough", HeadlessHybrid: true, FilterSimilar: true}
+	require.NoError(t, ApplyCrawlStrategy(opts))
+	require.Equal(t, 5, opts.MaxDepth)
+	require.Equal(t, "heuristic", opts.PageLoadStrategy)
+	require.Equal(t, 0, opts.RewalkSample)
+	require.Equal(t, 0, opts.ExplosionBudget)
+	require.Equal(t, 0, opts.ExplosionHamming)
 	require.False(t, opts.FilterSimilar)
 
 	opts = &Options{CrawlStrategy: "balanced", ChromeWSUrl: "ws://localhost:9222"}
 	require.NoError(t, ApplyCrawlStrategy(opts))
 	require.Equal(t, 3, opts.MaxDepth)
+	require.Equal(t, 0, opts.RewalkSample)
 
 	require.NoError(t, ApplyCrawlStrategy(&Options{}))
 	require.Error(t, ApplyCrawlStrategy(&Options{CrawlStrategy: "nope", Headless: true}))
 	require.Error(t, ApplyCrawlStrategy(&Options{CrawlStrategy: "fast"}))
+}
+
+func TestApplyCrawlStrategy_SkipsPresetRewalkOnPersistentProfile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts *Options
+	}{
+		{"cwu", &Options{CrawlStrategy: "thorough", ChromeWSUrl: "ws://localhost:9222"}},
+		{"chrome-data-dir", &Options{CrawlStrategy: "thorough", Headless: true, ChromeDataDir: "/tmp/profile"}},
+		{"headless-options-user-data-dir", &Options{CrawlStrategy: "balanced", Headless: true, HeadlessOptionalArguments: []string{"user-data-dir=/tmp/profile"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, ApplyCrawlStrategy(tc.opts))
+			require.Equal(t, 0, tc.opts.RewalkSample)
+		})
+	}
+
+	// Explicit -rewalk-sample opt-in is preserved on attached/persistent profiles.
+	explicit := &Options{
+		CrawlStrategy: "thorough",
+		ChromeWSUrl:   "ws://localhost:9222",
+		RewalkSample:  2,
+		ExplicitFlags: map[string]bool{"rewalk-sample": true},
+	}
+	require.NoError(t, ApplyCrawlStrategy(explicit))
+	require.Equal(t, 2, explicit.RewalkSample)
 }
 
 func TestApplyCrawlStrategy_PreservesExplicitFlags(t *testing.T) {

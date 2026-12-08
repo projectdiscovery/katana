@@ -24,6 +24,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/projectdiscovery/utils/structs"
 	"github.com/rs/xid"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -297,6 +298,12 @@ func readFlags() (*goflags.FlagSet, error) {
 	}
 
 	explicitFlags := make(map[string]bool)
+	if defaultCfg, err := flagSet.GetConfigFilePath(); err == nil {
+		collectConfigExplicitFlags(explicitFlags, defaultCfg)
+	}
+	if cfgFile != "" {
+		collectConfigExplicitFlags(explicitFlags, cfgFile)
+	}
 	flagSet.CommandLine.Visit(func(f *flag.Flag) {
 		explicitFlags[f.Name] = true
 	})
@@ -312,6 +319,29 @@ func readFlags() (*goflags.FlagSet, error) {
 
 	cleanupOldResumeFiles()
 	return flagSet, nil
+}
+
+// collectConfigExplicitFlags records non-null YAML keys from config files so
+// presets like -crawl-strategy preserve config-file settings just like CLI flags.
+func collectConfigExplicitFlags(explicit map[string]bool, paths ...string) {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var raw map[string]any
+		if err := yaml.Unmarshal(data, &raw); err != nil {
+			continue
+		}
+		for k, v := range raw {
+			if v != nil {
+				explicit[k] = true
+			}
+		}
+	}
 }
 
 func init() {
