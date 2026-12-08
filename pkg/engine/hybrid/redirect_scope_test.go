@@ -20,16 +20,15 @@ func TestHybridDoesNotReportOutOfScopeRedirectBody(t *testing.T) {
 	var externalHits atomic.Int32
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		externalHits.Add(1)
-		fmt.Fprint(w, "<html><body>EXTERNAL-SECRET-BODY</body></html>")
+		_, _ = fmt.Fprint(w, "<html><body>EXTERNAL-SECRET-BODY</body></html>")
 	}))
 	defer external.Close()
 	externalURL := external.URL // http://127.0.0.1:port
 
-	var seed *httptest.Server
-	seed = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
-			fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
+			_, _ = fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
 		case "/go":
 			w.Header().Set("Location", externalURL+"/landing")
 			w.WriteHeader(http.StatusFound)
@@ -42,8 +41,8 @@ func TestHybridDoesNotReportOutOfScopeRedirectBody(t *testing.T) {
 
 	sink := &resultSink{}
 	crawler := newHookTestCrawler(t, sink.add)
-	crawler.Shared.Options.Options.MaxDepth = 3
-	defer func() { crawler.Shared.Options.Options.MaxDepth = 1 }()
+	crawler.Options.Options.MaxDepth = 3
+	defer func() { crawler.Options.Options.MaxDepth = 1 }()
 
 	err := crawler.Crawl(seedURL + "/")
 	require.NoError(t, err)
@@ -62,20 +61,20 @@ func TestHybridFollowsInScopeRedirect(t *testing.T) {
 	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
-			fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
+			_, _ = fmt.Fprint(w, `<html><body><a href="/go">go</a></body></html>`)
 		case "/go":
 			w.Header().Set("Location", "/landing")
 			w.WriteHeader(http.StatusFound)
 		case "/landing":
-			fmt.Fprint(w, "<html><body>IN-SCOPE-LANDING</body></html>")
+			_, _ = fmt.Fprint(w, "<html><body>IN-SCOPE-LANDING</body></html>")
 		}
 	}))
 	defer seed.Close()
 
 	sink := &resultSink{}
 	crawler := newHookTestCrawler(t, sink.add)
-	crawler.Shared.Options.Options.MaxDepth = 3
-	defer func() { crawler.Shared.Options.Options.MaxDepth = 1 }()
+	crawler.Options.Options.MaxDepth = 3
+	defer func() { crawler.Options.Options.MaxDepth = 1 }()
 
 	err := crawler.Crawl(seed.URL + "/")
 	require.NoError(t, err)
