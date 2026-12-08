@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/html/charset"
 )
 
 // maxSitemapDepth limits how deeply nested sitemap references
@@ -264,7 +265,24 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 		// the same cap as a decompressed file: a sitemap is at most 50MB
 		reader = io.LimitReader(buffered, maxSitemapSize)
 	}
-	return decodeSitemap(reader)
+	buffered2 := bufio.NewReader(reader)
+	// the sitemap protocol also allows a plain text sitemap with one URL per line
+	if first, ok := firstNonSpaceByte(buffered2); ok && first != '<' {
+		sitemap := sitemapStruct{}
+		scanner := bufio.NewScanner(buffered2)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		for scanner.Scan() {
+			line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
+			if strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
+				sitemap.URLs = append(sitemap.URLs, parsedURL{Loc: line})
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			return nil, errkit.Wrap(err, "sitemapcrawler: could not read text sitemap")
+		}
+		return &sitemap, nil
+	}
+	return decodeSitemap(buffered2)
 }
 
 // decodeSitemap reads the entries one by one. A sitemap that ends early, as one
@@ -273,6 +291,9 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 func decodeSitemap(reader io.Reader) (*sitemapStruct, error) {
 	sitemap := &sitemapStruct{}
 	decoder := xml.NewDecoder(reader)
+	// sitemaps declared as ISO-8859-1, windows-1252 and similar would
+	// otherwise fail with "Decoder.CharsetReader is nil"
+	decoder.CharsetReader = charset.NewReaderLabel
 	depth := 0
 	for {
 		token, err := decoder.Token()
@@ -309,4 +330,26 @@ func decodeSitemap(reader io.Reader) (*sitemapStruct, error) {
 			depth--
 		}
 	}
+}
+
+// firstNonSpaceByte peeks the first byte that is not whitespace or part of a
+// UTF-8 byte order mark, without consuming anything.
+func firstNonSpaceByte(r *bufio.Reader) (byte, bool) {
+	skip := 0
+	if head, _ := r.Peek(3); len(head) == 3 && head[0] == 0xef && head[1] == 0xbb && head[2] == 0xbf {
+		skip = 3
+	}
+	for n := skip + 1; n <= 4096; n++ {
+		buf, _ := r.Peek(n)
+		if len(buf) < n {
+			return 0, false
+		}
+		switch b := buf[n-1]; b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		default:
+			return b, true
+		}
+	}
+	return 0, false
 }
