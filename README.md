@@ -31,6 +31,7 @@
  - Fast And fully configurable web crawling
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
+ - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
  - **Knowledge base** - ML page-type / form classification (auto-downloaded model)
