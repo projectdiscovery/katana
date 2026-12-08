@@ -33,6 +33,11 @@ func (h *Hijack) SetPattern(pattern *proto.FetchRequestPattern) {
 	}
 }
 
+// SetPatterns sets several patterns, for example one per request stage.
+func (h *Hijack) SetPatterns(patterns ...*proto.FetchRequestPattern) {
+	h.enable = &proto.FetchEnable{Patterns: patterns}
+}
+
 // Start hijack.
 func (h *Hijack) Start(handler HijackHandler) func() error {
 	if h.enable == nil {

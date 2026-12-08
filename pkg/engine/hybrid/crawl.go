@@ -59,7 +59,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			gologger.Error().Msgf("Error closing page: %v\n", err)
 		}
 	}()
-	c.addHeadersToPage(page)
+	extraHeaders := c.addHeadersToPage(page)
 	var (
 		heldMu sync.Mutex
 		held   []*navigation.Request
@@ -103,16 +103,27 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	var blockedDoc atomic.Pointer[navigation.Response]
 
 	pageRouter := NewHijack(page)
-	pageRouter.SetPattern(&proto.FetchRequestPattern{
+	patterns := []*proto.FetchRequestPattern{{
 		URLPattern:   "*",
 		RequestStage: proto.FetchRequestStageResponse,
-	})
+	}}
+	if len(extraHeaders) > 0 {
+		// custom headers are added per request so they only go to hosts in scope
+		patterns = append(patterns, &proto.FetchRequestPattern{
+			URLPattern:   "*",
+			RequestStage: proto.FetchRequestStageRequest,
+		})
+	}
+	pageRouter.SetPatterns(patterns...)
 
 	xhrRequests := []navigation.Request{}
 	// handlerPage is cancelled before waiting on the router, so a body read
 	// stuck on a streaming response does not hold the visit open
 	handlerPage, cancelHandlers := page.WithCancel()
 	waitRouter := pageRouter.Start(func(e *proto.FetchRequestPaused) error {
+		if len(extraHeaders) > 0 && e.ResponseStatusCode == nil && e.ResponseErrorReason == "" {
+			return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s.Hostname)
+		}
 		URL, err := urlutil.Parse(e.Request.URL)
 		if err != nil {
 			return errkit.Wrap(err, "hybrid: could not parse URL")
@@ -893,13 +904,15 @@ func (w *mainDocWatcher) stop() {
 	}
 }
 
-func (c *Crawler) addHeadersToPage(page *rod.Page) {
+// addHeadersToPage applies the user agent override to the page and returns the
+// other custom headers. They are not set page-wide, which would send them to
+// every third-party host the page loads; see continueWithScopedHeaders.
+func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 	if len(c.Headers) == 0 {
-		return
+		return nil
 	}
 
-	var arr []string
-
+	extra := make(map[string]string)
 	for k, v := range c.Headers {
 		switch {
 		case stringsutil.EqualFoldAny(k, "User-Agent"):
@@ -910,16 +923,38 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) {
 				gologger.Error().Msgf("headless: could not set user agent: %v", err)
 			}
 		default:
-			arr = append(arr, k, v)
+			extra[k] = v
 		}
 	}
+	return extra
+}
 
-	if len(arr) > 0 {
-		_, err := page.SetExtraHeaders(arr)
-		if err != nil {
-			gologger.Error().Msgf("headless: could not set extra headers: %v", err)
+// continueWithScopedHeaders resumes a request-stage pause and adds the custom
+// headers only when the request URL is within the crawl scope.
+func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, root string) error {
+	if !c.ValidateScope(e.Request.URL, root) {
+		return FetchContinueRequest(page, e)
+	}
+	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))
+	for k, v := range extra {
+		entries = append(entries, &proto.FetchHeaderEntry{Name: k, Value: v})
+	}
+	for k, v := range e.Request.Headers {
+		if _, overridden := lookupFold(extra, k); overridden {
+			continue
+		}
+		entries = append(entries, &proto.FetchHeaderEntry{Name: k, Value: v.Str()})
+	}
+	return proto.FetchContinueRequest{RequestID: e.RequestID, Headers: entries}.Call(page)
+}
+
+func lookupFold(m map[string]string, key string) (string, bool) {
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			return v, true
 		}
 	}
+	return "", false
 }
 
 // traverseDOMNode performs traversal of node completely building a pseudo-HTML
