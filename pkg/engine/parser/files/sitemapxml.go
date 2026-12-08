@@ -206,7 +206,8 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 		defer func() { _ = gz.Close() }()
 		reader = io.LimitReader(gz, maxSitemapSize)
 	} else {
-		reader = buffered
+		// the same cap as a decompressed file: a sitemap is at most 50MB
+		reader = io.LimitReader(buffered, maxSitemapSize)
 	}
 	sitemap := sitemapStruct{}
 	if err := xml.NewDecoder(reader).Decode(&sitemap); err != nil {

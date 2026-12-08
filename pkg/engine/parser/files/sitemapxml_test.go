@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -271,4 +272,40 @@ func TestSitemapSharedChildIsFetchedOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, childHits.Load())
 	require.Len(t, requests, 1)
+}
+
+// countingReader serves a urlset of about 80MB that is never closed and counts
+// the bytes read from it.
+type countingReader struct {
+	read    int64
+	started bool
+	chunk   []byte
+	left    []byte
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.read >= 80<<20 {
+		return 0, io.EOF
+	}
+	if len(c.left) == 0 {
+		if !c.started {
+			c.started = true
+			c.left = []byte(`<urlset>`)
+		} else {
+			c.left = c.chunk
+		}
+	}
+	n := copy(p, c.left)
+	c.left = c.left[n:]
+	c.read += int64(n)
+	return n, nil
+}
+
+// A plain XML sitemap is read up to the same cap as a gzip one, not without
+// limit.
+func TestSitemapXmlParseReaderStopsAtTheSizeCap(t *testing.T) {
+	src := &countingReader{chunk: []byte(`<url><loc>https://example.com/a/b/c</loc></url>`)}
+	_, err := parseReader(src)
+	require.Error(t, err, "a sitemap over the cap is cut and does not parse")
+	require.LessOrEqual(t, src.read, int64(maxSitemapSize)+64<<10, "bytes read past the cap")
 }
