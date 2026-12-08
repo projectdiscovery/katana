@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/projectdiscovery/utils/structs"
 	"github.com/rs/xid"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -193,6 +195,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.IntVarP(&options.MaxFailureCount, "max-failure-count", "mfc", 10, "maximum number of consecutive action failures before stopping"),
 		flagSet.BoolVarP(&options.EnableDiagnostics, "enable-diagnostics", "ed", false, "enable diagnostics"),
 		flagSet.StringVarP(&options.PageLoadStrategy, "page-load-strategy", "pls", "heuristic", "page load strategy (heuristic, load, domcontentloaded, networkidle, none)"),
+		flagSet.StringVarP(&options.CrawlStrategy, "crawl-strategy", "cstr", "", "crawl intensity preset for headless (fast, balanced, thorough)"),
 		flagSet.IntVarP(&options.DOMWaitTime, "dom-wait-time", "dwt", 5, "time in seconds to wait after page load when using domcontentloaded strategy"),
 		flagSet.IntVar(&options.MaxScrollSteps, "max-scroll-steps", 0, "maximum viewport scrolls to reveal lazy-loaded content (headless only)"),
 		flagSet.IntVar(&options.LinkIdentityBudget, "link-identity-budget", 0, "maximum near-duplicate links (same element and target path shape, other query values or path IDs) to follow per page (headless only, 0 = off)"),
@@ -294,6 +297,18 @@ func readFlags() (*goflags.FlagSet, error) {
 		}
 	}
 
+	explicitFlags := make(map[string]bool)
+	if defaultCfg, err := flagSet.GetConfigFilePath(); err == nil {
+		collectConfigExplicitFlags(explicitFlags, defaultCfg)
+	}
+	if cfgFile != "" {
+		collectConfigExplicitFlags(explicitFlags, cfgFile)
+	}
+	flagSet.CommandLine.Visit(func(f *flag.Flag) {
+		explicitFlags[f.Name] = true
+	})
+	options.ExplicitFlags = explicitFlags
+
 	// secrets come from the env after parsing, as flag defaults they would show in -h and the generated config file
 	if options.CaptchaSolverAPIKey == "" {
 		options.CaptchaSolverAPIKey = os.Getenv("CAPTCHA_SOLVER_KEY")
@@ -304,6 +319,29 @@ func readFlags() (*goflags.FlagSet, error) {
 
 	cleanupOldResumeFiles()
 	return flagSet, nil
+}
+
+// collectConfigExplicitFlags records non-null YAML keys from config files so
+// presets like -crawl-strategy preserve config-file settings just like CLI flags.
+func collectConfigExplicitFlags(explicit map[string]bool, paths ...string) {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var raw map[string]any
+		if err := yaml.Unmarshal(data, &raw); err != nil {
+			continue
+		}
+		for k, v := range raw {
+			if v != nil {
+				explicit[k] = true
+			}
+		}
+	}
 }
 
 func init() {
