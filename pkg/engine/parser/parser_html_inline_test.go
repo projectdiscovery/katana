@@ -37,6 +37,8 @@ func TestHTMLInlineReferenceParsers(t *testing.T) {
 		{"social meta key from name when property is another", `<meta property="og:title" name="twitter:url" content="/share/x">`, []string{base + "/share/x"}},
 		{"social meta emitted once when both match", `<meta property="og:url" name="twitter:url" content="/share/y">`, []string{base + "/share/y"}},
 		{"onload without navigation", `<body onload="init('/not/a/nav')">`, nil},
+		{"concatenated expressions are not emitted as a prefix", `<a onclick="location.href='/api/' + 'users'">x</a><b onclick="location.assign('/b/' + id)">y</b><i onclick="window.open('/c/'.concat(x))">z</i><u onclick="location = '/d' + '/e'">w</u>`, nil},
+		{"complete literal followed by more statements", `<a onclick="location.href='/ok/one'; return false">x</a><b onclick="window.open('/ok/two')">y</b><i onclick="if (a) { location = '/ok/three' }">z</i>`, []string{base + "/ok/one", base + "/ok/three", base + "/ok/two"}},
 		{"javascript url ignored", `<i onclick="location.href='javascript:void(0)'">x</i>`, nil},
 		{"og and twitter meta", `<meta property="og:url" content="/share/page"><meta property="og:image" content="https://cdn.example.net/a.png"><meta name="twitter:image" content="/tw/a.png"><meta property="og:title" content="/not/a/url">`,
 			[]string{"https://cdn.example.net/a.png", base + "/share/page", base + "/tw/a.png"}},

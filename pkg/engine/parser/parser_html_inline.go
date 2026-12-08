@@ -33,6 +33,13 @@ var (
 	handlerNavigationRegex = regexp.MustCompile(`(?:^|[^\w$.])(?:(?:(?:window|document|self|top|parent)\s*\.\s*)?location(?:\s*\.\s*href)?\s*=\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)')|(?:(?:window|document|self|top|parent)\s*\.\s*)?location\s*\.\s*(?:assign|replace)\s*\(\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)')|window\s*\.\s*open\s*\(\s*(?:"((?:[^"\\]|\\.)+)"|'((?:[^'\\]|\\.)+)'))`)
 )
 
+// endsExpression reports whether the text after a string literal ends the
+// expression: nothing, or a ; , ) } that closes the statement or the call
+func endsExpression(rest string) bool {
+	rest = strings.TrimLeft(rest, " \t\r\n\f")
+	return rest == "" || strings.ContainsRune(";,)}", rune(rest[0]))
+}
+
 // firstSubmatch returns the first non-empty capture group
 func firstSubmatch(match []string) string {
 	for _, group := range match[1:] {
@@ -137,7 +144,18 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 			if len(attribute.Key) < 3 || !strings.HasPrefix(attribute.Key, "on") {
 				continue
 			}
-			for _, match := range handlerNavigationRegex.FindAllStringSubmatch(attribute.Val, -1) {
+			for _, loc := range handlerNavigationRegex.FindAllStringSubmatchIndex(attribute.Val, -1) {
+				// a literal followed by + . [ ( or similar is only the start of a
+				// longer expression, and the part captured is not the URL
+				if !endsExpression(attribute.Val[loc[1]:]) {
+					continue
+				}
+				match := make([]string, len(loc)/2)
+				for g := range match {
+					if loc[2*g] >= 0 {
+						match[g] = attribute.Val[loc[2*g]:loc[2*g+1]]
+					}
+				}
 				if value := decodeJSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, goquery.NodeName(item), attribute.Key, resp))
 				}
