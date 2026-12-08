@@ -49,6 +49,13 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		// a stray backtick is not a template literal
 		{"unclosed backtick", "var s = `unterminated; fetch('/api/users/list')", []string{"/api/users/list"}},
 		{"escaped interpolation is literal text", "get(`/api/users/\\${id}/list`)", nil},
+
+		// template openers only count in code, and expressions are scanned
+		{"backticks in comments do not pair", "/* ` */\nfetch('/api/users/list');\nconst s = '${id}';\n/* ` */", []string{"/api/users/list"}},
+		{"backtick in a quoted string", "a(\"`\"); fetch('/api/users/list'); b('${id}'); c(\"`\")", []string{"/api/users/list"}},
+		{"endpoint inside an expression", "fetch(`/api/users/${await fetch('/api/auth/token')}/posts`)", []string{"/api/auth/token"}},
+		{"comment with a quote in an expression", "get(`/api/data?x=${id /* ' */}`)", []string{"/api/data?x="}},
+		{"plain code in an expression is not an endpoint", "get(`/api/data?x=${config.json}`)", []string{"/api/data?x="}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

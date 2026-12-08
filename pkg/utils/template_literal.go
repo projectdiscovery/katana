@@ -29,11 +29,18 @@ func resolveTemplateLiterals(data string) string {
 	var out strings.Builder
 	for i := 0; i < len(data); {
 		if data[i] != '`' {
+			// comments and quoted strings are copied as they are: a backtick
+			// inside them does not open a template literal
+			if next := skipNonCode(data, i); next > i {
+				out.WriteString(data[i:next])
+				i = next
+				continue
+			}
 			out.WriteByte(data[i])
 			i++
 			continue
 		}
-		end, static, after, hasInterpolation := scanTemplate(data, i+1)
+		end, static, after, exprs, hasInterpolation := scanTemplate(data, i+1)
 		if end < 0 {
 			// no closing backtick: this is not a template literal
 			out.WriteString(data[i:])
@@ -47,6 +54,10 @@ func resolveTemplateLiterals(data string) string {
 				out.WriteString(static)
 			}
 			out.WriteByte('`')
+			// endpoints written inside the expressions are real requests
+			for _, expr := range exprs {
+				out.WriteString("\n" + quotedStrings(expr) + "\n")
+			}
 		}
 		i = end + 1
 	}
@@ -56,9 +67,9 @@ func resolveTemplateLiterals(data string) string {
 // scanTemplate scans a template literal whose content starts at from. It
 // returns the index of the closing backtick, the static text before the first
 // interpolation, the literal text right after that interpolation up to the
-// closing backtick, and whether there is an interpolation. The end is -1 when
-// the literal is not closed.
-func scanTemplate(data string, from int) (end int, static, after string, hasInterpolation bool) {
+// closing backtick, the source of every interpolation expression, and whether
+// there is an interpolation. The end is -1 when the literal is not closed.
+func scanTemplate(data string, from int) (end int, static, after string, exprs []string, hasInterpolation bool) {
 	staticEnd, afterStart := -1, -1
 	for i := from; i < len(data); i++ {
 		switch data[i] {
@@ -66,15 +77,16 @@ func scanTemplate(data string, from int) (end int, static, after string, hasInte
 			i++
 		case '`':
 			if staticEnd < 0 {
-				return i, "", "", false
+				return i, "", "", nil, false
 			}
-			return i, data[from:staticEnd], data[afterStart:i], true
+			return i, data[from:staticEnd], data[afterStart:i], exprs, true
 		case '$':
 			if i+1 < len(data) && data[i+1] == '{' {
 				close := skipInterpolation(data, i+2)
 				if close < 0 {
-					return -1, "", "", false
+					return -1, "", "", nil, false
 				}
+				exprs = append(exprs, data[i+2:close])
 				if staticEnd < 0 {
 					staticEnd, afterStart = i, close+1
 				}
@@ -82,7 +94,7 @@ func scanTemplate(data string, from int) (end int, static, after string, hasInte
 			}
 		}
 	}
-	return -1, "", "", false
+	return -1, "", "", nil, false
 }
 
 // skipInterpolation returns the index of the "}" that closes an interpolation
@@ -101,15 +113,12 @@ func skipInterpolation(data string, from int) int {
 			if depth == 0 {
 				return i
 			}
-		case '"', '\'':
-			quote := data[i]
-			for i++; i < len(data) && data[i] != quote; i++ {
-				if data[i] == '\\' {
-					i++
-				}
+		case '"', '\'', '/':
+			if next := skipNonCode(data, i); next > i {
+				i = next - 1
 			}
 		case '`':
-			end, _, _, _ := scanTemplate(data, i+1)
+			end, _, _, _, _ := scanTemplate(data, i+1)
 			if end < 0 {
 				return -1
 			}
@@ -127,4 +136,72 @@ func keepTemplatePrefix(static, after string) bool {
 		return strings.HasSuffix(static, "=") || strings.HasSuffix(static, "&")
 	}
 	return strings.HasSuffix(static, "/") && (after == "" || after[0] == '?' || after[0] == '#')
+}
+
+// skipNonCode returns the index after the comment or quoted string that starts
+// at i, or i when none starts there. A quoted string ends on its line: an
+// unclosed quote is not a string. "//" after a ":" is part of a URL.
+func skipNonCode(data string, i int) int {
+	switch data[i] {
+	case '"', '\'':
+		quote := data[i]
+		for j := i + 1; j < len(data) && data[j] != '\n'; j++ {
+			switch data[j] {
+			case '\\':
+				j++
+			case quote:
+				return j + 1
+			}
+		}
+	case '/':
+		if i+1 >= len(data) {
+			return i
+		}
+		switch data[i+1] {
+		case '/':
+			if i > 0 && data[i-1] == ':' {
+				return i
+			}
+			if nl := strings.IndexByte(data[i:], '\n'); nl >= 0 {
+				return i + nl
+			}
+			return len(data)
+		case '*':
+			if end := strings.Index(data[i+2:], "*/"); end >= 0 {
+				return i + 2 + end + 2
+			}
+		}
+	}
+	return i
+}
+
+// quotedStrings returns the quoted strings and template literals of an
+// interpolation expression, one per line and with their quotes, so that the
+// endpoints written in the expression are found and plain code is not.
+func quotedStrings(expr string) string {
+	expr = resolveTemplateLiterals(expr)
+	var out strings.Builder
+	for i := 0; i < len(expr); {
+		switch expr[i] {
+		case '"', '\'':
+			if next := skipNonCode(expr, i); next > i {
+				out.WriteString(expr[i:next] + "\n")
+				i = next
+				continue
+			}
+		case '`':
+			if end, _, _, _, _ := scanTemplate(expr, i+1); end >= 0 {
+				out.WriteString(expr[i:end+1] + "\n")
+				i = end + 1
+				continue
+			}
+		case '/':
+			if next := skipNonCode(expr, i); next > i {
+				i = next
+				continue
+			}
+		}
+		i++
+	}
+	return out.String()
 }
