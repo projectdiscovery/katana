@@ -186,3 +186,49 @@ Disallow: /plain/
 		"http://localhost/plain/",
 	}, got)
 }
+
+func visitRobots(t *testing.T, handler http.HandlerFunc) []string {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "robotstxt").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	var urls []string
+	for _, r := range requests {
+		urls = append(urls, r.URL)
+	}
+	return urls
+}
+
+// A long line must not end the parsing: the directives after it still count.
+func TestRobotsTxtLongLineKeepsLaterDirectives(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "Disallow: /before\nX-Note: %s\nDisallow: /after\nSitemap: %s/sm.xml\n", strings.Repeat("a", 100<<10), "http://"+r.Host)
+	})
+	require.Contains(t, strings.Join(urls, " "), "/before")
+	require.Contains(t, strings.Join(urls, " "), "/after")
+}
+
+// robots.txt is read up to a size cap, not without limit.
+func TestRobotsTxtBodyIsCapped(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		line := "Disallow: /a\n"
+		for written := 0; written < 8<<20; written += len(line) {
+			if _, err := fmt.Fprint(w, line); err != nil {
+				return
+			}
+		}
+	})
+	require.NotEmpty(t, urls)
+	require.LessOrEqual(t, len(urls), (maxRobotsSize/len("Disallow: /a\n"))+1)
+}
+
+// The body of an error response is not a robots.txt.
+func TestRobotsTxtIgnoresErrorResponses(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, "Disallow: /from-the-error-page\n")
+	})
+	require.Empty(t, urls)
+}

@@ -17,6 +17,10 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 )
 
+// maxRobotsSize caps how much of a robots.txt is read. RFC 9309 asks crawlers
+// to parse at least 500 KiB, and a longer file may be cut.
+const maxRobotsSize = 512 << 10
+
 type robotsTxtCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
@@ -52,7 +56,11 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		}
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	// the body of an error or redirect response is not a robots.txt
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRobotsSize))
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
@@ -83,6 +91,8 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 func parseSitemapDirectives(body []byte) []string {
 	var urls []string
 	scanner := bufio.NewScanner(bytes.NewReader(body))
+	// the default limit of 64KB per line ends the scan at the first longer line
+	scanner.Buffer(nil, maxRobotsSize+1)
 	for scanner.Scan() {
 		splitted := strings.SplitN(scanner.Text(), ":", 2)
 		if len(splitted) < 2 {
@@ -104,6 +114,7 @@ func parseSitemapDirectives(body []byte) []string {
 
 func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, maxRobotsSize+1)
 	for scanner.Scan() {
 		text := scanner.Text()
 		splitted := strings.SplitN(text, ":", 2)
