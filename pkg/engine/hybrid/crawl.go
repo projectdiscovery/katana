@@ -286,7 +286,9 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	routerDone := make(chan struct{})
 	go func() {
 		defer close(routerDone)
-		_ = waitRouter()
+		if err := waitRouter(); err != nil && !errors.Is(err, context.Canceled) {
+			gologger.Debug().Msgf("hybrid: request interception ended with an error: %v", err)
+		}
 	}()
 	defer func() {
 		// Cancel the streaming body read before disabling fetch, then wait
@@ -945,7 +947,26 @@ func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchReques
 		}
 		entries = append(entries, &proto.FetchHeaderEntry{Name: k, Value: v.Str()})
 	}
-	return proto.FetchContinueRequest{RequestID: e.RequestID, Headers: entries}.Call(page)
+	err := proto.FetchContinueRequest{RequestID: e.RequestID, Headers: entries}.Call(page)
+	if err == nil {
+		return nil
+	}
+	// Chrome refuses some overrides, such as Host. A request left paused would
+	// stall the navigation until it times out, so retry without the Host
+	// override, then as the page built it.
+	gologger.Warning().Msgf("hybrid: could not add custom headers to %s, retrying without the Host header: %v", e.Request.URL, err)
+	kept := entries[:0:0]
+	for _, entry := range entries {
+		if !strings.EqualFold(entry.Name, "Host") {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) != len(entries) {
+		if err := (proto.FetchContinueRequest{RequestID: e.RequestID, Headers: kept}).Call(page); err == nil {
+			return nil
+		}
+	}
+	return FetchContinueRequest(page, e)
 }
 
 func lookupFold(m map[string]string, key string) (string, bool) {
