@@ -17,14 +17,14 @@ var (
 	// pageBodyRegex extracts endpoints from page body
 	pageBodyRegex = regexp.MustCompile(BodyA0 + BodyB0 + BodyC0 + BodyC1 + BodyC2 + BodyC3 + BodyB1 + BodyA1)
 
-	JsA0 = `(?:"|'|\s)`
+	JsA0 = `(?:"|'|` + "`" + `|\s)`
 	JsB0 = `(`
-	JsC0 = `((https?://[A-Za-z0-9_\-.]+(?:\:\d{1,5})?)+([\.]{1,2})?/[A-Za-z0-9/\-_\\.%]+(?:[\?|#][^"']+)?)`
-	JsC1 = `|((\.{1,2}/)?[a-zA-Z0-9\-_/\\%]+\.(aspx?|js(?:on|p)?|html|php5?|action|do)(?:[\?|#][^"']+)?)`
-	JsC2 = `|((\.{0,2}/)[a-zA-Z0-9\-_/\\%]+(?:/|\\)[a-zA-Z0-9\-_]{3,}(?:[\?|#][^"']+)?)`
+	JsC0 = `((https?://[A-Za-z0-9_\-.]+(?:\:\d{1,5})?)+([\.]{1,2})?/[A-Za-z0-9/\-_\\.%]+(?:[\?|#][^"'` + "`" + `]+)?)`
+	JsC1 = `|((\.{1,2}/)?[a-zA-Z0-9\-_/\\%]+\.(aspx?|js(?:on|p)?|html|php5?|action|do)(?:[\?|#][^"'` + "`" + `]+)?)`
+	JsC2 = `|((\.{0,2}/)[a-zA-Z0-9\-_/\\%]+(?:/|\\)[a-zA-Z0-9\-_]{3,}(?:[\?|#][^"'` + "`" + `]+)?)`
 	JsC3 = `|((\.{0,2})[a-zA-Z0-9\-_/\\%]{3,}/)`
 	JsB1 = `)`
-	JsA1 = `(?:"|'|\s)`
+	JsA1 = `(?:"|'|` + "`" + `|\$\{|\s)`
 	// relativeEndpointsRegex is the regex to find endpoints in js files.
 	relativeEndpointsRegex = regexp.MustCompile(JsA0 + JsB0 + JsC0 + JsC1 + JsC2 + JsC3 + JsB1 + JsA1)
 )
