@@ -255,9 +255,49 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 		// the same cap as a decompressed file: a sitemap is at most 50MB
 		reader = io.LimitReader(buffered, maxSitemapSize)
 	}
-	sitemap := sitemapStruct{}
-	if err := xml.NewDecoder(reader).Decode(&sitemap); err != nil {
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+	return decodeSitemap(reader)
+}
+
+// decodeSitemap reads the entries one by one. A sitemap that ends early, as one
+// cut at the size cap does, keeps the entries decoded before the cut instead of
+// losing all of them; it is an error only when nothing could be decoded.
+func decodeSitemap(reader io.Reader) (*sitemapStruct, error) {
+	sitemap := &sitemapStruct{}
+	decoder := xml.NewDecoder(reader)
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			if err == io.EOF && depth == 0 {
+				return sitemap, nil
+			}
+			if len(sitemap.URLs)+len(sitemap.Sitemap) > 0 {
+				return sitemap, nil
+			}
+			return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			depth++
+			// entries are the direct children of the root element
+			if depth != 2 || (element.Name.Local != "url" && element.Name.Local != "sitemap") {
+				continue
+			}
+			var entry parsedURL
+			if err := decoder.DecodeElement(&entry, &element); err != nil {
+				if len(sitemap.URLs)+len(sitemap.Sitemap) > 0 {
+					return sitemap, nil
+				}
+				return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+			}
+			depth--
+			if element.Name.Local == "url" {
+				sitemap.URLs = append(sitemap.URLs, entry)
+			} else {
+				sitemap.Sitemap = append(sitemap.Sitemap, entry)
+			}
+		case xml.EndElement:
+			depth--
+		}
 	}
-	return &sitemap, nil
 }

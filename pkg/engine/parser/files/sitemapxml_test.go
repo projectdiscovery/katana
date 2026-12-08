@@ -306,8 +306,9 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // limit.
 func TestSitemapXmlParseReaderStopsAtTheSizeCap(t *testing.T) {
 	src := &countingReader{chunk: []byte(`<url><loc>https://example.com/a/b/c</loc></url>`)}
-	_, err := parseReader(src)
-	require.Error(t, err, "a sitemap over the cap is cut and does not parse")
+	sitemap, err := parseReader(src)
+	require.NoError(t, err, "a sitemap over the cap keeps what was read before the cut")
+	require.NotEmpty(t, sitemap.URLs)
 	require.LessOrEqual(t, src.read, int64(maxSitemapSize)+64<<10, "bytes read past the cap")
 }
 
@@ -375,4 +376,14 @@ func TestKnownFilesFetchesASitemapOnceAcrossVisitors(t *testing.T) {
 	_, err := New(client, "").RequestWithContext(context.Background(), ts.URL)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, sitemapHits.Load())
+}
+
+// A sitemap that ends in the middle of an entry keeps the entries before it.
+func TestSitemapXmlParseReaderKeepsEntriesBeforeTheCut(t *testing.T) {
+	sitemap, err := parseReader(strings.NewReader(`<urlset><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url><url><loc>https://exa`))
+	require.NoError(t, err)
+	require.Equal(t, []parsedURL{{Loc: "https://example.com/a"}, {Loc: "https://example.com/b"}}, sitemap.URLs)
+
+	_, err = parseReader(strings.NewReader(`<urlset><url><loc>https://exa`))
+	require.Error(t, err, "nothing to keep is still an error")
 }
