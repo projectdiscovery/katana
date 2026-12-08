@@ -91,3 +91,52 @@ func TestDepthReportedHoldsOnlyBeyondDepthURLs(t *testing.T) {
 		t.Fatalf("depthReported holds %d URLs queued for visiting, want 0 (only beyond-depth reports belong there)", stored)
 	}
 }
+
+func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+	// the page itself was visited, consuming its URL in the unique filter
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1})
+	// the parser's custom-fields carrier for that page arrives beyond max depth
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c"}}})
+	if len(writer.results) != 1 || writer.results[0].Error != ErrMaxDepthReached.Error() {
+		t.Fatalf("custom-fields carrier beyond max depth was output %d times, want 1 max-depth report", len(writer.results))
+	}
+	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
+		t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
+	}
+	// an identical carrier discovered again is still reported only once
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c"}}})
+	if len(writer.results) != 1 {
+		t.Fatalf("identical carrier reported again: %d results", len(writer.results))
+	}
+}
+
+func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
+	shared, writer := newTestShared(1)
+	sm, _ := scope.NewManager(nil, nil, "rdn", false)
+	shared.Options.ScopeManager = sm
+	q, _ := queue.New("depth-first")
+	// target A's crawl sees the URL out of scope at a valid depth
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://b.com/x", Depth: 1, RootHostname: "a.com"})
+	// target B's crawl finds the same URL, in scope for B, beyond the max depth
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://b.com/x", Depth: 2, RootHostname: "b.com"})
+	if len(writer.results) != 1 || writer.results[0].Error != ErrMaxDepthReached.Error() {
+		t.Fatalf("eligible beyond-depth report for another target was suppressed: %d results", len(writer.results))
+	}
+}
+
+func TestBeyondDepthKeepsDistinctPutEndpointsApart(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/a", Depth: 2})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPatch, URL: "https://example.com/b", Depth: 2})
+	if len(writer.results) != 2 {
+		t.Fatalf("distinct PUT/PATCH endpoints beyond max depth reported %d times, want 2", len(writer.results))
+	}
+	// the same PUT again is still deduped
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/a", Depth: 2})
+	if len(writer.results) != 2 {
+		t.Fatalf("same PUT reported again: %d results", len(writer.results))
+	}
+}
