@@ -57,6 +57,10 @@ type Shared struct {
 	hostBackoffs      *lru.Cache[string, *hostBackoff]
 	hostRateLimitInit sync.Map
 	blockWarned       sync.Map
+	// depthReported holds the URLs already output as beyond the max depth, so a
+	// URL linked from many pages is reported once. It is separate from the
+	// unique filter, which stays free for a later visit at a valid depth.
+	depthReported sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
 }
@@ -140,6 +144,18 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// them for visiting. Uniqueness is intentionally not consumed here so that
 		// URLs can still be visited if later discovered at a valid depth via another path.
 		if nr.Depth > s.Options.Options.MaxDepth {
+			// out of scope URLs are not reported, unless asked for
+			if !s.ValidateScope(nr.URL, nr.RootHostname) {
+				if s.Options.Options.DisplayOutScope {
+					if _, seen := s.depthReported.LoadOrStore(reqUrl, struct{}{}); !seen {
+						s.Output(nr, nil, ErrOutOfScope)
+					}
+				}
+				continue
+			}
+			if _, seen := s.depthReported.LoadOrStore(reqUrl, struct{}{}); seen {
+				continue
+			}
 			s.Output(nr, nil, ErrMaxDepthReached)
 			continue
 		}
@@ -173,6 +189,8 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// a URL that is being visited needs no later "beyond max depth" line
+		s.depthReported.LoadOrStore(reqUrl, struct{}{})
 		queue.Push(nr, s.priority(nr))
 
 		if s.Options.Options.PathClimb {
