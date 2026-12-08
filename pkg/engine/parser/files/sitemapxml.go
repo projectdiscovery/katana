@@ -27,6 +27,33 @@ const maxSitemapDepth = 3
 // errOutOfScope is returned when a referenced sitemap is outside the crawl scope.
 var errOutOfScope = errors.New("sitemapcrawler: sitemap is out of scope")
 
+// fetchedSitemapsKey carries the set of sitemap URLs already fetched for one
+// known files run. A sitemap index can list itself, or sitemaps that list each
+// other, and each reference would otherwise be fetched again at every level.
+type fetchedSitemapsKey struct{}
+
+// withFetchedSitemaps adds an empty set to ctx unless it holds one. The
+// crawlers fetch sequentially, so the set needs no lock.
+func withFetchedSitemaps(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]struct{}); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, fetchedSitemapsKey{}, map[string]struct{}{})
+}
+
+// firstFetch reports whether requestURL has not been fetched yet, and records it.
+func firstFetch(ctx context.Context, requestURL string) bool {
+	fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]struct{})
+	if !ok {
+		return true
+	}
+	if _, seen := fetched[requestURL]; seen {
+		return false
+	}
+	fetched[requestURL] = struct{}{}
+	return true
+}
+
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
@@ -36,6 +63,7 @@ type sitemapXmlCrawler struct {
 // Visit visits the provided URL with file crawlers
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	URL = strings.TrimSuffix(URL, "/")
+	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	// scope the seed fetch's redirects the same way referenced sitemaps are
 	// scoped: a cross-origin redirect must not feed another origin's sitemap
@@ -45,7 +73,9 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 			return r.scope(u, root)
 		})
 	}
-	return r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root, 0)
+	seed := fmt.Sprintf("%s/sitemap.xml", URL)
+	firstFetch(ctx, seed)
+	return r.crawl(ctx, seed, root, 0)
 }
 
 // rootHostname returns the hostname of the seed URL used for scope checks.
@@ -72,6 +102,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	}
 	// do not spend a request slot on a sitemap that crawl would skip
 	if depth > maxSitemapDepth {
+		return nil, nil
+	}
+	// a sitemap that was already fetched has already given its URLs
+	if !firstFetch(ctx, requestURL) {
 		return nil, nil
 	}
 	if err := r.limit.wait(ctx, requestURL); err != nil {
