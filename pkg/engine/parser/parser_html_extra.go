@@ -1,0 +1,87 @@
+package parser
+
+import (
+	"strings"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/utils"
+)
+
+// lazyURLAttributes are the attributes lazy-loading scripts read the real
+// resource URL from, in place of src.
+var lazyURLAttributes = []string{"data-src", "data-original", "data-lazy-src", "data-lazy"}
+
+// lazySrcsetAttributes are their srcset counterparts.
+var lazySrcsetAttributes = []string{"data-srcset", "data-lazy-srcset"}
+
+// bodyLazyResourceParser parses the URLs lazy-loading images and frames hold
+// in data-src style attributes. The browser does not request them until a
+// script copies them to src, so they are only found in the markup.
+func bodyLazyResourceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("img, source, iframe, video, audio").Each(func(i int, item *goquery.Selection) {
+		tag := goquery.NodeName(item)
+		for _, attribute := range lazyURLAttributes {
+			if value, ok := item.Attr(attribute); ok {
+				if value = strings.TrimSpace(value); value != "" && !strings.HasPrefix(value, "data:") {
+					navigationRequests = append(navigationRequests, newDocumentRequest(value, tag, attribute, resp))
+				}
+			}
+		}
+		for _, attribute := range lazySrcsetAttributes {
+			if value, ok := item.Attr(attribute); ok && strings.TrimSpace(value) != "" {
+				for _, candidate := range utils.ParseSRCSetTag(value) {
+					if !strings.HasPrefix(candidate, "data:") {
+						navigationRequests = append(navigationRequests, newDocumentRequest(candidate, tag, attribute, resp))
+					}
+				}
+			}
+		}
+	})
+	return
+}
+
+// bodyCiteTagParser parses the cite attribute of q, ins and del. The
+// blockquote one is handled by bodyBlockquoteCiteTagParser.
+func bodyCiteTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("q[cite], ins[cite], del[cite]").Each(func(i int, item *goquery.Selection) {
+		if cite, ok := item.Attr("cite"); ok && strings.TrimSpace(cite) != "" {
+			navigationRequests = append(navigationRequests, newDocumentRequest(cite, goquery.NodeName(item), "cite", resp))
+		}
+	})
+	return
+}
+
+// bodySvgReferenceParser parses the references an inline SVG makes besides
+// image, script and a (the last is covered by the anchor parser): use and
+// feImage. The href is read with and without the xlink prefix.
+func bodySvgReferenceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("svg").Each(func(i int, svg *goquery.Selection) {
+		svg.Find("*").Each(func(i int, item *goquery.Selection) {
+			// element names keep their SVG case, so compare them lowercased
+			if name := strings.ToLower(goquery.NodeName(item)); name != "use" && name != "feimage" {
+				return
+			}
+			for _, attribute := range []string{"href", "xlink:href"} {
+				value, ok := item.Attr(attribute)
+				value = strings.TrimSpace(value)
+				// a bare fragment points inside the document
+				if !ok || value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(value, "data:") {
+					continue
+				}
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "svg", goquery.NodeName(item)+"-"+attribute, resp))
+			}
+		})
+	})
+	return
+}
+
+// bodyBgsoundTagParser parses the legacy bgsound element.
+func bodyBgsoundTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("bgsound[src]").Each(func(i int, item *goquery.Selection) {
+		if src, ok := item.Attr("src"); ok && strings.TrimSpace(src) != "" {
+			navigationRequests = append(navigationRequests, newDocumentRequest(src, "bgsound", "src", resp))
+		}
+	})
+	return
+}
