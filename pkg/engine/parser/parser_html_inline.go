@@ -16,8 +16,11 @@ var (
 	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"([^"]*)"|'([^']*)')`)
 	// handlerNavigationRegex matches the navigations an inline event handler
 	// makes with a string literal: location = '/x', location.href = '/x',
-	// location.assign('/x'), location.replace('/x'), window.open('/x')
-	handlerNavigationRegex = regexp.MustCompile(`(?:(?:window|document|self|top|parent)\.)?location(?:\.href)?\s*=\s*(?:"([^"]+)"|'([^']+)')|location\.(?:assign|replace)\(\s*(?:"([^"]+)"|'([^']+)')|(?:window\.)?open\(\s*(?:"([^"]+)"|'([^']+)')`)
+	// location.assign('/x'), location.replace('/x') on the global, window,
+	// document, self, top or parent location, and window.open('/x'). The
+	// leading group keeps a name such as user.location or xhr.open, which is
+	// not a navigation, from matching.
+	handlerNavigationRegex = regexp.MustCompile(`(?:^|[^\w$.])(?:(?:(?:window|document|self|top|parent)\.)?location(?:\.href)?\s*=\s*(?:"([^"]+)"|'([^']+)')|(?:(?:window|document|self|top|parent)\.)?location\.(?:assign|replace)\(\s*(?:"([^"]+)"|'([^']+)')|window\.open\(\s*(?:"([^"]+)"|'([^']+)'))`)
 )
 
 // firstSubmatch returns the first non-empty capture group

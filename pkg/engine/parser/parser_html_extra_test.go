@@ -45,6 +45,8 @@ func TestHTMLExtraResourceParsers(t *testing.T) {
 		{"meta refresh without a target", `<meta http-equiv="refresh" content="30">`, nil},
 		{"lazy img", `<img src="data:image/gif;base64,AAAA" data-src="/img/a.jpg" data-srcset="/img/a1.jpg 1x, /img/a2.jpg 2x">`, []string{base + "/img/a.jpg", base + "/img/a1.jpg", base + "/img/a2.jpg"}},
 		{"lazy source and iframe", `<picture><source data-srcset="/p/a.webp"></picture><iframe data-src="/embed/x"></iframe>`, []string{base + "/embed/x", base + "/p/a.webp"}},
+		{"lazy flags are not urls", `<img data-lazy="true" data-original="1" data-src="0">`, nil},
+		{"lazy value that is a url", `<img data-original="photos/a" data-lazy="img.jpg" data-lazy-src="https://cdn.example.net/x">`, []string{"https://cdn.example.net/x", base + "/dir/img.jpg", base + "/dir/photos/a"}},
 		{"lazy data uri ignored", `<img data-src="data:image/png;base64,AAAA">`, nil},
 		{"cite attributes", `<q cite="/c/q">a</q><ins cite="/c/ins">b</ins><del cite="/c/del">c</del>`, []string{base + "/c/del", base + "/c/ins", base + "/c/q"}},
 		{"svg use and feImage", `<svg><use href="/icons.svg#a"></use><use href="#local"></use><filter><feImage href="/fe.png"></feImage></filter></svg>`, []string{base + "/fe.png", base + "/icons.svg"}},

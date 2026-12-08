@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -23,7 +24,7 @@ func bodyLazyResourceParser(resp *navigation.Response) (navigationRequests []*na
 		tag := goquery.NodeName(item)
 		for _, attribute := range lazyURLAttributes {
 			if value, ok := item.Attr(attribute); ok {
-				if value = strings.TrimSpace(value); value != "" && !strings.HasPrefix(value, "data:") {
+				if value = strings.TrimSpace(value); looksLikeURLValue(value) && !strings.HasPrefix(value, "data:") {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, tag, attribute, resp))
 				}
 			}
@@ -39,6 +40,18 @@ func bodyLazyResourceParser(resp *navigation.Response) (navigationRequests []*na
 		}
 	})
 	return
+}
+
+// looksLikeURLValue reports whether an attribute value can be a URL. Lazy
+// loading libraries also use data-lazy and data-original for flags and
+// indexes ("true", "1"), which are not worth a request: a URL has a path
+// separator, a dot, a query or a scheme, and is not a plain number.
+func looksLikeURLValue(value string) bool {
+	if value == "" || !strings.ContainsAny(value, "/.:?") {
+		return false
+	}
+	_, err := strconv.ParseFloat(value, 64)
+	return err != nil
 }
 
 // bodyCiteTagParser parses the cite attribute of q, ins and del. The
