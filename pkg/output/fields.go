@@ -60,7 +60,7 @@ func validateFieldNames(names string) error {
 
 // storeFields stores fields for a result into individual files
 // based on name.
-func storeFields(output *Result, storeFields []string) {
+func storeFields(output *Result, storeFields []string, dir string) {
 	parsed, err := urlutil.Parse(output.Request.URL)
 	if err != nil {
 		gologger.Warning().Msgf("storeFields: failed to parse url %v got %v", output.Request.URL, err)
@@ -72,18 +72,18 @@ func storeFields(output *Result, storeFields []string) {
 	rootURL := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
 	for _, field := range storeFields {
 		if result := getValueForField(output, parsed.URL, hostname, etld, rootURL, field); result != "" {
-			appendToFileField(parsed.URL, field, result)
+			appendToFileField(dir, parsed.URL, field, result)
 		}
 		if hasCustomField(field) {
 			for _, value := range output.Request.CustomFields[field] {
-				appendToFileField(parsed.URL, field, value)
+				appendToFileField(dir, parsed.URL, field, value)
 			}
 		}
 	}
 }
 
-func appendToFileField(parsed *url.URL, field, data string) {
-	file, err := os.OpenFile(path.Join(storeFieldDir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field)), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+func appendToFileField(dir string, parsed *url.URL, field, data string) {
+	file, err := os.OpenFile(path.Join(dir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field)), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return
 	}
