@@ -1149,8 +1149,9 @@ func sourceMapParser(resp *navigation.Response) (navigationRequests []*navigatio
 		return
 	}
 	body := strings.TrimSpace(resp.Body)
-	if !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") &&
-		!(strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)) {
+	// A map named by a SourceMap header may be served without a .map path.
+	looksLikeMap := strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)
+	if !looksLikeMap && !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") {
 		return
 	}
 	return sourceMapEndpoints([]byte(body), resp)
