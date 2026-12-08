@@ -141,7 +141,7 @@ func keepTemplatePrefix(static, after string) bool {
 // skipNonCode returns the index after the comment or quoted string that starts
 // at i, or i when none starts there. A quoted string ends on its line: an
 // unclosed quote is not a string. "//" right after a URL scheme such as
-// "https:" is part of a URL, not a comment.
+// "https:" and followed by a host is part of a URL, not a comment.
 func skipNonCode(data string, i int) int {
 	switch data[i] {
 	case '"', '\'':
@@ -165,7 +165,7 @@ func skipNonCode(data string, i int) int {
 		}
 		switch data[i+1] {
 		case '/':
-			if isURLScheme(data[:i]) {
+			if isURLScheme(data[:i]) && urlFollows(data, i+2) {
 				return i
 			}
 			if nl := strings.IndexByte(data[i:], '\n'); nl >= 0 {
@@ -175,6 +175,77 @@ func skipNonCode(data string, i int) int {
 		case '*':
 			if end := strings.Index(data[i+2:], "*/"); end >= 0 {
 				return i + 2 + end + 2
+			}
+		default:
+			if regexAllowedAt(data, i) {
+				return skipRegexLiteral(data, i)
+			}
+		}
+	}
+	return i
+}
+
+// regexKeywords are the words after which a "/" starts a regular expression
+// literal instead of dividing.
+var regexKeywords = map[string]struct{}{
+	"return": {}, "typeof": {}, "case": {}, "in": {}, "of": {}, "delete": {},
+	"void": {}, "throw": {}, "new": {}, "else": {}, "do": {}, "instanceof": {},
+	"yield": {}, "await": {},
+}
+
+// regexAllowedAt reports whether the "/" at i starts a regular expression
+// literal, from the previous significant byte: after an operator, an opening
+// bracket, a separator, a brace or one of the keywords above a regex is
+// expected, after an identifier, a number, a closing bracket or a string the
+// "/" divides.
+func regexAllowedAt(data string, i int) bool {
+	j := i - 1
+	for j >= 0 && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
+		j--
+	}
+	if j < 0 {
+		return true
+	}
+	switch data[j] {
+	case '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^':
+		return true
+	}
+	if !isIdentByte(data[j]) {
+		return false
+	}
+	end := j + 1
+	for j >= 0 && isIdentByte(data[j]) {
+		j--
+	}
+	_, keyword := regexKeywords[data[j+1:end]]
+	return keyword
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// skipRegexLiteral returns the index after the regular expression literal that
+// starts at i, or i when the line holds no closing "/": a "/" that does not
+// close on its line is not treated as a regex. A "/" inside a character class
+// or after a backslash does not close it.
+func skipRegexLiteral(data string, i int) int {
+	inClass := false
+	for j := i + 1; j < len(data) && data[j] != '\n' && data[j] != '\r'; j++ {
+		switch data[j] {
+		case '\\':
+			j++
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				j++
+				for j < len(data) && data[j] >= 'a' && data[j] <= 'z' {
+					j++
+				}
+				return j
 			}
 		}
 	}
@@ -210,6 +281,13 @@ func quotedStrings(expr string) string {
 		i++
 	}
 	return out.String()
+}
+
+// urlFollows reports whether a URL authority starts at i: right after the "//"
+// of a scheme a URL has its host with no space in between, where "https:// x"
+// is a label named https followed by a comment.
+func urlFollows(data string, i int) bool {
+	return i < len(data) && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r'
 }
 
 // isURLScheme reports whether text ends with a web URL scheme and its colon,

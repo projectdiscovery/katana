@@ -59,6 +59,8 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"url scheme slashes are not a comment", "load(`/api/a/${x}`); u = https://example.com/api/b ; get(`/api/data?x=${id}`)", []string{"/api/a/", "https://example.com/api/b", "/api/data?x="}},
 		{"escaped CRLF continuation in an expression string", "get(`/api/users/${\"foo\\\r\n}bar\"}`)", []string{"/api/users/"}},
 		{"escaped LF continuation in an expression string", "get(`/api/users/${\"foo\\\n}bar\"}`)", []string{"/api/users/"}},
+		{"label named like a scheme before a comment", "https:// `\nfetch('/api/users/list');\nconst s = '${id}';\n/* ` */", []string{"/api/users/list"}},
+		{"wss label before a comment", "wss:// `\nfetch('/api/users/list');\nconst s = '${id}';\n// `", []string{"/api/users/list"}},
 		{"plain code in an expression is not an endpoint", "get(`/api/data?x=${config.json}`)", []string{"/api/data?x="}},
 	}
 	for _, tc := range tests {
@@ -73,4 +75,38 @@ func nilIfEmpty(values []string) []string {
 		return nil
 	}
 	return values
+}
+
+func TestExtractRelativeEndpointsRegexLiterals(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want []string
+	}{
+		// a quote inside a regex literal is not a string opener
+		{"quote in a regex after =", "const r = /\"/; fetch(`/api/users/${id}`); const q = \"/other/path\";", []string{"/api/users/", "/other/path"}},
+		{"quote in a regex after (", "if (/'/.test(s)) get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"quote in a regex after return", "function f(s){ return /\"/.test(s) }\nget(`/api/users/${id}`); a(\"/other/path\")", []string{"/api/users/", "/other/path"}},
+		{"backtick in a regex", "const r = /`/g; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"slash in a character class", "const r = /[/\"]/; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"escaped slash in a regex", "const r = /a\\/\"b/; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"regex inside an interpolation", "get(`/api/users/${/\"/.test(x) ? 'a' : 'b'}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"brace in a regex inside an interpolation", "get(`/api/data?x=${/}/.test(s)}&y=1`); a('/other/path')", []string{"/api/data?x=", "/other/path"}},
+
+		// a slash that divides is not a regex
+		{"division after an identifier", "const h = total / 2; get(`/api/users/${id}`); a(\"/other/path\"); const k = n / 3", []string{"/api/users/", "/other/path"}},
+		{"division after a closing parenthesis", "const h = (a + b) / 2 + \"'\"; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"division after a closing bracket", "const h = x[1] / 2 / 3; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"division after a number", "const h = 10 / 2; const s = \"'\"; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"division after a string", "const h = \"6\" / 2; get(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+		{"division inside an interpolation", "get(`/api/users/${a / 2 + '/x/y'}`); b('/other/path')", []string{"/api/users/", "/other/path"}},
+
+		// a slash with no closing slash on its line is not a regex
+		{"unclosed slash after =", "x = /\nget(`/api/users/${id}`); a('/other/path')", []string{"/api/users/", "/other/path"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ElementsMatch(t, tc.want, ExtractRelativeEndpoints(tc.data))
+		})
+	}
 }
