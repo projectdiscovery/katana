@@ -24,7 +24,10 @@ type Queue struct {
 	priorityQueue *priorityQueue
 	// inProgress counts popped items whose Done is pending; they may still push
 	inProgress atomic.Int64
-	wake       chan struct{}
+	// active holds the items handed out and not yet released with DoneItem.
+	// It is nil until EnableTracking is called.
+	active map[interface{}]struct{}
+	wake   chan struct{}
 }
 
 // New creates a new queue from the type specified.
@@ -70,6 +73,47 @@ func (q *Queue) Push(x interface{}, priority int) {
 	}
 	q.Unlock()
 	q.signal()
+}
+
+// EnableTracking makes the queue remember the items it hands out until they
+// are released with DoneItem, so Snapshot can report requests that were popped
+// but not finished. Without it Done is the only bookkeeping and nothing is kept.
+func (q *Queue) EnableTracking() {
+	q.Lock()
+	defer q.Unlock()
+	if q.active == nil {
+		q.active = make(map[interface{}]struct{})
+	}
+}
+
+// DoneItem is Done for an item of a tracking queue: it also stops tracking it.
+func (q *Queue) DoneItem(item interface{}) {
+	q.Lock()
+	delete(q.active, item)
+	q.Unlock()
+	q.Done()
+}
+
+// Snapshot returns the items waiting in the queue and the tracked items that
+// were handed out and are not finished, taken together under one lock so an
+// item is never missing from both. It does not remove anything.
+func (q *Queue) Snapshot() (pending, active []interface{}) {
+	q.Lock()
+	defer q.Unlock()
+	switch q.Strategy {
+	case BreadthFirst, Priority:
+		for _, it := range *q.priorityQueue.itemHeap {
+			pending = append(pending, it.value)
+		}
+	case DepthFirst:
+		for e := q.stack.ll.Front(); e != nil; e = e.Next() {
+			pending = append(pending, e.Value)
+		}
+	}
+	for it := range q.active {
+		active = append(active, it)
+	}
+	return pending, active
 }
 
 // Done marks an item received from Pop as finished, after it has pushed
@@ -119,6 +163,9 @@ func (q *Queue) PopWithContext(ctx context.Context) chan interface{} {
 				item = q.priorityQueue.Pop()
 			case DepthFirst:
 				item = q.stack.Pop()
+			}
+			if item != nil && q.active != nil {
+				q.active[item] = struct{}{}
 			}
 			q.Unlock()
 

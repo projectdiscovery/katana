@@ -18,6 +18,7 @@ func New(options *types.CrawlerOptions) (*Crawler, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "standard")
 	}
+	shared.EnableCheckpoint()
 	return &Crawler{Shared: shared}, nil
 }
 
@@ -34,6 +35,7 @@ func (c *Crawler) Crawl(rootURL string) error {
 		return errkit.Wrap(err, "standard")
 	}
 	defer crawlSession.Close()
+	defer c.ReleaseCheckpoint(rootURL)
 	gologger.Info().Msgf("Started standard crawling for => %v", rootURL)
 	if err := c.Do(crawlSession, c.makeRequest); err != nil {
 		return errkit.Wrap(err, "standard")

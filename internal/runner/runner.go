@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/headless"
 	"github.com/projectdiscovery/katana/pkg/engine/hybrid"
 	"github.com/projectdiscovery/katana/pkg/engine/standard"
@@ -36,10 +37,22 @@ type Runner struct {
 
 type RunnerState struct {
 	InFlightUrls *mapsutil.SyncLockMap[string, struct{}]
+	// Seeds holds, by seed URL, where the crawl of each in-flight seed
+	// stopped. It is empty for engines that cannot checkpoint and in resume
+	// files written before it existed; those seeds are crawled from the start.
+	Seeds map[string]*common.SeedState `json:",omitempty"`
+}
+
+// checkpointer is implemented by the engines that can describe where a crawl
+// stopped and continue from such a description.
+type checkpointer interface {
+	Checkpoint() map[string]*common.SeedState
+	SetResumeState(map[string]*common.SeedState)
 }
 
 // New returns a new crawl runner structure
 func New(options *types.Options) (*Runner, error) {
+	var resumeSeeds map[string]*common.SeedState
 	// create the resume configuration structure
 	if options.ShouldResume() {
 		gologger.Info().Msg("Resuming from save checkpoint")
@@ -54,7 +67,11 @@ func New(options *types.Options) (*Runner, error) {
 		if err != nil {
 			return nil, err
 		}
+		if runnerState.InFlightUrls == nil {
+			return nil, errkit.New("resume file has no in-flight urls")
+		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
+		resumeSeeds = runnerState.Seeds
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -104,7 +121,7 @@ func New(options *types.Options) (*Runner, error) {
 	var crawler engine.Engine
 
 	switch {
-case options.ChromeWSUrl != "":
+	case options.ChromeWSUrl != "":
 		// When connecting to existing browser via WebSocket URL,
 		// use pure headless engine with advanced crawling features
 		crawler, err = headless.New(crawlerOptions)
@@ -145,6 +162,10 @@ case options.ChromeWSUrl != "":
 		}
 	}
 
+	if cp, ok := crawler.(checkpointer); ok && len(resumeSeeds) > 0 {
+		cp.SetResumeState(resumeSeeds)
+	}
+
 	np, _ := networkpolicy.New(npOptions)
 	runner := &Runner{
 		options:        options,
@@ -167,8 +188,20 @@ func (r *Runner) Close() error {
 }
 
 func (r *Runner) SaveState(resumeFilename string) error {
-	runnerState := r.state
-	data, _ := json.Marshal(runnerState)
+	runnerState := &RunnerState{InFlightUrls: r.state.InFlightUrls}
+	if cp, ok := r.crawler.(checkpointer); ok {
+		seeds := cp.Checkpoint()
+		for seed := range seeds {
+			if _, inFlight := r.state.InFlightUrls.Get(seed); !inFlight {
+				delete(seeds, seed)
+			}
+		}
+		runnerState.Seeds = seeds
+	}
+	data, err := json.Marshal(runnerState)
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(resumeFilename, data, os.ModePerm)
 }
 

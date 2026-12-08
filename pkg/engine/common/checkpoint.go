@@ -1,0 +1,214 @@
+package common
+
+import (
+	"sync"
+
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/utils/queue"
+)
+
+// RequestState is a navigation request in a checkpoint.
+type RequestState struct {
+	Method         string            `json:"method,omitempty"`
+	URL            string            `json:"url"`
+	Body           string            `json:"body,omitempty"`
+	Depth          int               `json:"depth,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Tag            string            `json:"tag,omitempty"`
+	Attribute      string            `json:"attribute,omitempty"`
+	RootHostname   string            `json:"root_hostname,omitempty"`
+	Source         string            `json:"source,omitempty"`
+	SkipValidation bool              `json:"skip_validation,omitempty"`
+	Agent          string            `json:"agent,omitempty"`
+}
+
+// SeedState is what a crawl of one seed URL needs to continue where it
+// stopped: the requests still to make and the URLs already queued, so that
+// pages that were crawled are not requested again.
+type SeedState struct {
+	Pending []RequestState `json:"pending,omitempty"`
+	Visited []string       `json:"visited,omitempty"`
+}
+
+func requestState(r *navigation.Request) RequestState {
+	return RequestState{
+		Method:         r.Method,
+		URL:            r.URL,
+		Body:           r.Body,
+		Depth:          r.Depth,
+		Headers:        r.Headers,
+		Tag:            r.Tag,
+		Attribute:      r.Attribute,
+		RootHostname:   r.RootHostname,
+		Source:         r.Source,
+		SkipValidation: r.SkipValidation,
+		Agent:          r.Agent,
+	}
+}
+
+func (r RequestState) request() *navigation.Request {
+	return &navigation.Request{
+		Method:         r.Method,
+		URL:            r.URL,
+		Body:           r.Body,
+		Depth:          r.Depth,
+		Headers:        r.Headers,
+		Tag:            r.Tag,
+		Attribute:      r.Attribute,
+		RootHostname:   r.RootHostname,
+		Source:         r.Source,
+		SkipValidation: r.SkipValidation,
+		Agent:          r.Agent,
+	}
+}
+
+// checkpointSession is the part of a crawl session a checkpoint is made from.
+type checkpointSession struct {
+	queue   *queue.Queue
+	mu      sync.Mutex
+	visited map[string]struct{}
+}
+
+func (c *checkpointSession) markVisited(url string) {
+	c.mu.Lock()
+	c.visited[url] = struct{}{}
+	c.mu.Unlock()
+}
+
+// checkpointer records the crawl sessions of a crawler for checkpoints and
+// holds the state a resumed run starts from.
+type checkpointer struct {
+	mu       sync.Mutex
+	sessions map[string]*checkpointSession
+	resume   map[string]*SeedState
+	byQueue  map[*queue.Queue]*checkpointSession
+}
+
+// EnableCheckpoint makes the crawler record its crawl sessions so Checkpoint
+// can describe them. Crawlers that do not call it have no checkpoints.
+func (s *Shared) EnableCheckpoint() {
+	s.checkpoint = &checkpointer{
+		sessions: make(map[string]*checkpointSession),
+		byQueue:  make(map[*queue.Queue]*checkpointSession),
+	}
+}
+
+// SetResumeState sets the seed states a resumed run continues from. A seed
+// without a state is crawled from the start.
+func (s *Shared) SetResumeState(states map[string]*SeedState) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	s.checkpoint.resume = states
+	s.checkpoint.mu.Unlock()
+}
+
+// takeResumeState returns and clears the resume state of a seed.
+func (s *Shared) takeResumeState(seed string) *SeedState {
+	if s.checkpoint == nil {
+		return nil
+	}
+	s.checkpoint.mu.Lock()
+	defer s.checkpoint.mu.Unlock()
+	state := s.checkpoint.resume[seed]
+	delete(s.checkpoint.resume, seed)
+	return state
+}
+
+// trackSession registers the queue of the crawl of a seed.
+func (s *Shared) trackSession(seed string, q *queue.Queue) {
+	if s.checkpoint == nil {
+		return
+	}
+	q.EnableTracking()
+	session := &checkpointSession{queue: q, visited: make(map[string]struct{})}
+	s.checkpoint.mu.Lock()
+	s.checkpoint.sessions[seed] = session
+	s.checkpoint.byQueue[q] = session
+	s.checkpoint.mu.Unlock()
+}
+
+// ReleaseCheckpoint forgets the crawl of a seed that has finished.
+func (s *Shared) ReleaseCheckpoint(seed string) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	defer s.checkpoint.mu.Unlock()
+	if session, ok := s.checkpoint.sessions[seed]; ok {
+		delete(s.checkpoint.byQueue, session.queue)
+		delete(s.checkpoint.sessions, seed)
+	}
+}
+
+// markVisited records a URL the unique filter accepted for the queue.
+func (s *Shared) markVisited(q *queue.Queue, url string) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	session := s.checkpoint.byQueue[q]
+	s.checkpoint.mu.Unlock()
+	if session != nil {
+		session.markVisited(url)
+	}
+}
+
+// Checkpoint describes the crawl sessions that are running, by seed URL. A
+// request that was handed to a worker and has not finished is pending: it is
+// requested again on resume, which is safe, where dropping it would lose the
+// links it has not yet been parsed for.
+func (s *Shared) Checkpoint() map[string]*SeedState {
+	if s.checkpoint == nil {
+		return nil
+	}
+	s.checkpoint.mu.Lock()
+	sessions := make(map[string]*checkpointSession, len(s.checkpoint.sessions))
+	for seed, session := range s.checkpoint.sessions {
+		sessions[seed] = session
+	}
+	s.checkpoint.mu.Unlock()
+
+	states := make(map[string]*SeedState, len(sessions))
+	for seed, session := range sessions {
+		pending, active := session.queue.Snapshot()
+		state := &SeedState{}
+		seen := make(map[*navigation.Request]struct{})
+		for _, items := range [][]interface{}{active, pending} {
+			for _, item := range items {
+				request, ok := item.(*navigation.Request)
+				if !ok {
+					continue
+				}
+				if _, dup := seen[request]; dup {
+					continue
+				}
+				seen[request] = struct{}{}
+				state.Pending = append(state.Pending, requestState(request))
+			}
+		}
+		session.mu.Lock()
+		state.Visited = make([]string, 0, len(session.visited))
+		for url := range session.visited {
+			state.Visited = append(state.Visited, url)
+		}
+		session.mu.Unlock()
+		states[seed] = state
+	}
+	return states
+}
+
+// restoreSeed continues a crawl from a checkpoint: it marks the visited URLs
+// as seen and queues the pending requests, without going through Enqueue so
+// they are not filtered a second time.
+func (s *Shared) restoreSeed(q *queue.Queue, state *SeedState) {
+	for _, url := range state.Visited {
+		s.Options.UniqueFilter.UniqueURL(url)
+		s.markVisited(q, url)
+	}
+	for _, r := range state.Pending {
+		request := r.request()
+		q.Push(request, s.priority(request))
+	}
+}

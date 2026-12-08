@@ -59,6 +59,9 @@ type Shared struct {
 	blockWarned       sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
+	// checkpoint records the crawl sessions for resuming, nil unless the
+	// engine enabled it
+	checkpoint *checkpointer
 }
 
 // NewShared creates a new Shared instance with the provided crawler options.
@@ -157,6 +160,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
 		}
+		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
 		if s.Options.UniqueFilter.IsCycle(nr.RequestURL()) {
 			continue
@@ -189,6 +193,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 				if !s.Options.UniqueFilter.UniqueURL(checkURL) {
 					continue
 				}
+				s.markVisited(queue, checkURL)
 				if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
 					continue
 				}
@@ -614,9 +619,15 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, err
 	}
-	queue.Push(&navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}, 0)
+	s.trackSession(URL, queue)
+	resumeState := s.takeResumeState(URL)
+	if resumeState != nil {
+		s.restoreSeed(queue, resumeState)
+	} else {
+		queue.Push(&navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}, 0)
+	}
 
-	if s.KnownFiles != nil {
+	if s.KnownFiles != nil && resumeState == nil {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(ctx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
@@ -741,14 +752,14 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 		req, inScope, ok := s.AcceptRequest(crawlSession, item)
 		if !ok {
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 
 		wg.Add()
 		go func() {
 			defer wg.Done()
-			defer crawlSession.Queue.Done()
+			defer crawlSession.Queue.DoneItem(item)
 
 			reqHost := RequestHost(req.URL, crawlSession.Hostname)
 
