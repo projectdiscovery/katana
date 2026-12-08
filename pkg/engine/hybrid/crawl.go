@@ -188,13 +188,6 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			xhrRequests = append(xhrRequests, networkReq)
 		}
 
-		// Streaming responses (such as SSE / EventSource or WebSockets) do not
-		// complete while the page is alive. Calling FetchGetResponseBody on them
-		// blocks CDP until visit timeout. Skip body retrieval and parsing.
-		if isStreamingResponse(e.ResourceType, e.ResponseHeaders) {
-			return FetchContinueRequest(handlerPage, e)
-		}
-
 		// An in-scope main document that redirects to an out-of-scope host:
 		// hand the browser an empty document so the external host is never
 		// requested, and report the redirect response itself (#2132 for the
@@ -205,26 +198,45 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				if base, err := urlutil.Parse(e.Request.URL); err == nil {
 					if ref, err := url.Parse(strings.TrimSpace(location)); err == nil {
 						if target := base.ResolveReference(ref); !redirectScopeValidator(target) {
+							// canonical keys, so Header.Get("Location") finds a
+							// lower-case header the browser reported
+							canonical := make(http.Header, len(headers))
+							for k, vs := range headers {
+								for _, v := range vs {
+									canonical.Add(k, v)
+								}
+							}
 							httpresp := &http.Response{
 								Proto:      "HTTP/1.1",
 								ProtoMajor: 1,
 								ProtoMinor: 1,
 								StatusCode: statusCode,
 								Status:     statucCodeText,
-								Header:     headers,
+								Header:     canonical,
 								Body:       http.NoBody,
 								Request:    httpreq,
 							}
 							// an empty document, so the header parsers
 							// (Location) run on the redirect response
 							emptyDoc, _ := goquery.NewDocumentFromReader(strings.NewReader(""))
+							var rawBytesRequest []byte
+							if r, err := retryablehttp.FromRequest(httpreq); err == nil {
+								rawBytesRequest, _ = r.Dump()
+							} else {
+								rawBytesRequest, _ = httputil.DumpRequestOut(httpreq, true)
+							}
+							rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
+							if stringsutil.EqualFoldAny(request.URL, e.Request.URL, strings.TrimSuffix(e.Request.URL, "/")) {
+								request.Raw = string(rawBytesRequest)
+							}
 							oosRedirect.Store(&navigation.Response{
 								Resp:         httpresp,
 								Reader:       emptyDoc,
 								Depth:        depth,
 								RootHostname: s.Hostname,
 								StatusCode:   statusCode,
-								Headers:      utils.FlattenHeaders(headers),
+								Headers:      utils.FlattenHeaders(canonical),
+								Raw:          string(rawBytesResponse),
 							})
 							return proto.FetchFulfillRequest{
 								RequestID:    e.RequestID,
@@ -238,6 +250,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 					}
 				}
 			}
+		}
+
+		// Streaming responses (such as SSE / EventSource or WebSockets) do not
+		// complete while the page is alive. Calling FetchGetResponseBody on them
+		// blocks CDP until visit timeout. Skip body retrieval and parsing.
+		if isStreamingResponse(e.ResourceType, e.ResponseHeaders) {
+			return FetchContinueRequest(handlerPage, e)
 		}
 
 		// trim trailing /
