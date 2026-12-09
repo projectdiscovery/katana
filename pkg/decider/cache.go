@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -144,6 +145,12 @@ func (c *Cache) Close() error {
 	c.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	// the crawl may be told to record into a directory that does not exist yet
+	if dir := filepath.Dir(c.path); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(c.path, data, 0o600)
 }
