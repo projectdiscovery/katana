@@ -215,19 +215,6 @@ func commentSpans(src string) [][2]int {
 	return spans
 }
 
-// inSpans reports whether pos is inside one of the sorted spans
-func inSpans(spans [][2]int, pos int) bool {
-	for _, span := range spans {
-		if pos < span[0] {
-			return false
-		}
-		if pos < span[1] {
-			return true
-		}
-	}
-	return false
-}
-
 // bodyEventHandlerParser parses the navigations inline event handlers make,
 // such as onclick="location.href='/next'"
 func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
@@ -236,11 +223,23 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 			if len(attribute.Key) < 3 || !strings.HasPrefix(attribute.Key, "on") {
 				continue
 			}
-			// commented-out code is not a navigation; the spans are computed
-			// once so a flood of matches inside one comment stays linear
+			// commented-out code is not a navigation. The spans are computed
+			// once per attribute and walked with a forward cursor, so a flood
+			// of matches and comments stays linear. The check runs against the
+			// navigation token's own position: the regex's leading boundary
+			// char can sit inside a comment while the navigation starts right
+			// after it ("/* c */location='/x'").
 			spans := commentSpans(attribute.Val)
+			span := 0
 			for _, loc := range handlerNavigationRegex.FindAllStringSubmatchIndex(attribute.Val, -1) {
-				if inSpans(spans, loc[0]) {
+				pos := loc[0]
+				if attribute.Val[pos] != 'l' && attribute.Val[pos] != 'w' {
+					pos++
+				}
+				for span < len(spans) && spans[span][1] <= pos {
+					span++
+				}
+				if span < len(spans) && spans[span][0] <= pos {
 					continue
 				}
 				// a literal followed by + . [ ( or similar is only the start of a

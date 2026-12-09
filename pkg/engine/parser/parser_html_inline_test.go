@@ -44,6 +44,7 @@ func TestHTMLInlineReferenceParsers(t *testing.T) {
 		{"comments after the literal are skipped", `<a onclick="location.assign('/cm/one' /* tracking */)">x</a><b onclick="location.assign('/cm/two' /* a */ + id)">y</b><i onclick="location.assign('/cm/three' /* a */ /* b */, x)">z</i>`, []string{base + "/cm/one", base + "/cm/three"}},
 		{"line-commented navigations are not emitted", `<a onclick="location='/lc/real' // location='/lc/fake'">x</a><b onclick="location.assign('/lc/two') // go">y</b>`, []string{base + "/lc/real", base + "/lc/two"}},
 		{"block-commented navigations are not emitted", `<a onclick="/* location='/bc/hidden' */ location = '/bc/shown'">x</a>`, []string{base + "/bc/shown"}},
+		{"navigation right after a block comment", `<a onclick="/* track */location='/adj/ok'">x</a><b onclick="x=1;/* a */window.open('/adj/two')">y</b>`, []string{base + "/adj/ok", base + "/adj/two"}},
 		{"javascript url ignored", `<i onclick="location.href='javascript:void(0)'">x</i>`, nil},
 		{"og and twitter meta", `<meta property="og:url" content="/share/page"><meta property="og:image" content="https://cdn.example.net/a.png"><meta name="twitter:image" content="/tw/a.png"><meta property="og:title" content="/not/a/url">`,
 			[]string{"https://cdn.example.net/a.png", base + "/share/page", base + "/tw/a.png"}},
