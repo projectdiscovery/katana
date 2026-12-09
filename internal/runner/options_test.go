@@ -43,6 +43,43 @@ func TestValidatePageLoadStrategy(t *testing.T) {
 	})
 }
 
+func TestValidateCrawlStrategy(t *testing.T) {
+	t.Run("requires headless mode", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.CrawlStrategy = "fast"
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-crawl-strategy requires")
+	})
+
+	t.Run("applies preset when headless", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.CrawlStrategy = "fast"
+		opts.MaxDepth = 99
+		err := validateOptions(opts)
+		require.NoError(t, err)
+		require.Equal(t, 2, opts.MaxDepth)
+		require.Equal(t, "domcontentloaded", opts.PageLoadStrategy)
+		require.Equal(t, 1, opts.DOMWaitTime)
+	})
+
+	t.Run("thorough disables FilterSimilar", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.CrawlStrategy = "thorough"
+		opts.FilterSimilar = true
+		err := validateOptions(opts)
+		require.NoError(t, err)
+		require.Equal(t, 5, opts.MaxDepth)
+		require.Equal(t, "heuristic", opts.PageLoadStrategy)
+		require.Equal(t, 3, opts.RewalkSample)
+		require.Equal(t, 3, opts.ExplosionBudget)
+		require.Equal(t, 2, opts.ExplosionHamming)
+		require.False(t, opts.FilterSimilar)
+	})
+}
+
 func TestValidateHeadlessFlags(t *testing.T) {
 	t.Run("headless and hybrid are mutually exclusive", func(t *testing.T) {
 		opts := newTestOptions()

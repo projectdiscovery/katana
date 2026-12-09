@@ -74,3 +74,78 @@ func TestValidatorExtensionMatchNone(t *testing.T) {
 		require.True(t, validator.ValidatePath("https://example.com/page"))
 	})
 }
+
+func TestValidatorValidateSourceMapPath(t *testing.T) {
+	validator := NewValidator(nil, nil, false)
+	require.False(t, validator.ValidatePath("https://example.com/app.js.map"))
+	require.True(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+
+	validator = NewValidator(nil, []string{"map"}, false)
+	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+
+	validator = NewValidator([]string{"js"}, nil, false)
+	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+}
+
+func TestValidatorCrawlPath(t *testing.T) {
+	tests := []struct {
+		name             string
+		match, filter    []string
+		noDefault        bool
+		crawlable, shown []string
+		skipped, hidden  []string
+	}{
+		{
+			name:      "no -em: crawl follows the filters",
+			crawlable: []string{"https://e.test/", "https://e.test/a.html"},
+			skipped:   []string{"https://e.test/a.png"},
+		},
+		{
+			name:      "-em js: pages without a match are still crawled",
+			match:     []string{"js"},
+			crawlable: []string{"https://e.test/", "https://e.test/a.html", "https://e.test/a.js", "https://e.test/page"},
+			shown:     []string{"https://e.test/a.js"},
+			hidden:    []string{"https://e.test/", "https://e.test/a.html"},
+			skipped:   []string{"https://e.test/a.png"},
+		},
+		{
+			name:      "-em png: a listed extension is requested although the default filter has it",
+			match:     []string{"png"},
+			crawlable: []string{"https://e.test/", "https://e.test/a.png"},
+			shown:     []string{"https://e.test/a.png"},
+			skipped:   []string{"https://e.test/a.gif"},
+		},
+		{
+			name:      "-em with -ef: the user filter still skips fetching",
+			match:     []string{"js"},
+			filter:    []string{"css"},
+			crawlable: []string{"https://e.test/a.js", "https://e.test/a.html"},
+			skipped:   []string{"https://e.test/a.css"},
+		},
+		{
+			name:      "-em none",
+			match:     []string{"none"},
+			crawlable: []string{"https://e.test/", "https://e.test/a.html", "https://e.test/page"},
+			shown:     []string{"https://e.test/page"},
+			hidden:    []string{"https://e.test/a.html"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := NewValidator(tt.match, tt.filter, tt.noDefault)
+			for _, u := range tt.crawlable {
+				require.True(t, v.ValidateCrawlPath(u), "%s must be crawled", u)
+			}
+			for _, u := range tt.skipped {
+				require.False(t, v.ValidateCrawlPath(u), "%s must not be requested", u)
+			}
+			// the output stage keeps the -em meaning
+			for _, u := range tt.shown {
+				require.True(t, v.ValidatePath(u), "%s must be output", u)
+			}
+			for _, u := range tt.hidden {
+				require.False(t, v.ValidatePath(u), "%s must not be output", u)
+			}
+		})
+	}
+}
