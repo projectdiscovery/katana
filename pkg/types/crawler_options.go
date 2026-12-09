@@ -214,7 +214,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		options.KnowledgeBase = true
 	}
 	if options.KnowledgeBase {
-		classifier, err := dit.New()
+		classifier, err := newDitClassifier()
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not init dit classifier")
 		}
