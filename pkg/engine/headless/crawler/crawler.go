@@ -75,6 +75,7 @@ type Options struct {
 	ChromeWSHeaders     http.Header
 	DOMWaitTime         int
 	MaxScrollSteps      int
+	BlockResources      []proto.NetworkResourceType
 	UserDataDir         string
 
 	// AllowDestructiveActions lets the crawler click controls and submit forms
@@ -176,6 +177,7 @@ func New(opts Options) (*Crawler, error) {
 		ChromeUser:          opts.ChromeUser,
 		Trace:               opts.Trace,
 		CookieConsentBypass: opts.CookieConsentBypass,
+		BlockResources:      opts.BlockResources,
 		NoSandbox:           opts.NoSandbox,
 		NoIncognito:         opts.NoIncognito,
 		PageLoadStrategy:    opts.PageLoadStrategy,

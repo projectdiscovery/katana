@@ -1463,3 +1463,20 @@ func TestGetFormactionReplacesActionQuery(t *testing.T) {
 	require.Len(t, navigationRequests, 1)
 	require.Equal(t, "https://example.com/act?a=1", navigationRequests[0].URL, "a GET formaction submission must replace the formaction query, not merge it")
 }
+
+func TestWebSocketURLParser(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/app.js")
+	resp := &navigation.Response{
+		Resp: &http.Response{Request: &http.Request{URL: parsed.URL}},
+		Body: `new WebSocket("wss://example.com/socket"); new WebSocket("ws://" + location.host + "/x");`,
+	}
+	requests := webSocketURLParser(resp)
+	require.Len(t, requests, 1)
+	require.Equal(t, "wss://example.com/socket", requests[0].URL)
+	require.Equal(t, "websocket", requests[0].Tag)
+	require.Equal(t, "url", requests[0].Attribute)
+	require.Equal(t, "https://example.com/app.js", requests[0].Source)
+
+	resp.Body = `<html><a href="/page">page</a></html>`
+	require.Empty(t, webSocketURLParser(resp))
+}

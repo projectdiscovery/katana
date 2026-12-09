@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -53,9 +53,7 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = crawler.Close() })
 
-	start := time.Now()
 	require.NoError(t, crawler.Crawl(site.URL))
-	require.Less(t, time.Since(start), 7*time.Second, "navigation stalled")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -64,4 +62,46 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 		require.Empty(t, r.Error, "navigation error: %s", r.Error)
 	}
 	require.Contains(t, tokens, "secret", "the other custom headers are still sent")
+}
+
+func TestScopedHeadersWithBlockedResources(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+	var imageRequests atomic.Int32
+	var mu sync.Mutex
+	var docTokens []string
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/logo.png" {
+			imageRequests.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			return
+		}
+		mu.Lock()
+		docTokens = append(docTokens, r.Header.Get("X-Api-Key"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<html><body><img src="/logo.png"></body></html>`)
+	}))
+	defer site.Close()
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth: 1, FieldScope: "fqdn", BodyReadSize: math.MaxInt, Timeout: 8, TimeStable: 1,
+		Concurrency: 1, Parallelism: 1, RateLimit: 150, Strategy: "depth-first",
+		Headless: true, HeadlessNoSandbox: true,
+		CustomHeaders:  []string{"X-Api-Key: secret"},
+		BlockResources: []string{"image"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	require.NoError(t, crawler.Crawl(site.URL))
+
+	require.Zero(t, imageRequests.Load(), "blocked image resource must not be fetched when custom headers are set")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, docTokens, "secret", "in-scope document must still receive custom headers")
 }

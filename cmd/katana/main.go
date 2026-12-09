@@ -184,6 +184,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.IntVarP(&options.BrowserAgents, "browser-agents", "ba", 1, "number of isolated chrome instances for hybrid crawling (max 8)"),
 		flagSet.BoolVarP(&options.UseInstalledChrome, "system-chrome", "sc", false, "use local installed chrome browser instead of katana installed"),
 		flagSet.BoolVarP(&options.ShowBrowser, "show-browser", "sb", false, "show the browser on the screen with headless mode"),
+		flagSet.StringSliceVarP(&options.BlockResources, "block-resources", "bres", nil, "resource types the headless browser does not download (image, media, font)", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.HeadlessOptionalArguments, "headless-options", "ho", nil, "start headless chrome with additional options", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.HeadlessNoSandbox, "no-sandbox", "nos", false, "start headless chrome in --no-sandbox mode"),
 		flagSet.StringVarP(&options.ChromeDataDir, "chrome-data-dir", "cdd", "", "path to store chrome browser data"),

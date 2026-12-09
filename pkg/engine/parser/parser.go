@@ -72,12 +72,22 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodyHtmlManifestTagParser},
 		{bodyParser, bodyHtmlDoctypeTagParser},
 		{bodyParser, bodyHtmxAttrParser},
+		{bodyParser, bodyLazyResourceParser},
+		{bodyParser, bodyCiteTagParser},
+		{bodyParser, bodySvgReferenceParser},
+		{bodyParser, bodyBgsoundTagParser},
+		{bodyParser, bodyCSSURLParser},
+		{bodyParser, bodyEventHandlerParser},
+		{bodyParser, bodySocialMetaParser},
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+
+		// WebSocket endpoints in page and script content
+		{contentParser, webSocketURLParser},
 	}
 }
 
@@ -1084,6 +1094,14 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		if !ok {
 			return
 		}
+		// a refresh target is a URL of any shape, "0; url=/next" included,
+		// which the endpoint regex does not match without a file extension
+		if equiv, _ := item.Attr("http-equiv"); strings.EqualFold(strings.TrimSpace(equiv), "refresh") {
+			if target := utils.ParseRefreshTag(header); target != "" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "refresh", resp))
+				return
+			}
+		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
 			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
@@ -1239,6 +1257,17 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
+	}
+	return
+}
+
 // isJavaScriptContentType reports whether a Content-Type header identifies JavaScript.
 func isJavaScriptContentType(contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(contentType)
@@ -1253,6 +1282,7 @@ func isJavaScriptContentType(contentType string) bool {
 	}
 	return false
 }
+
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //

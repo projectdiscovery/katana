@@ -26,16 +26,11 @@ type Hijack struct {
 	cancel  func()
 }
 
-// SetPattern set pattern directly
-func (h *Hijack) SetPattern(pattern *proto.FetchRequestPattern) {
+// SetPattern sets the patterns of the requests to pause
+func (h *Hijack) SetPattern(patterns ...*proto.FetchRequestPattern) {
 	h.enable = &proto.FetchEnable{
-		Patterns: []*proto.FetchRequestPattern{pattern},
+		Patterns: patterns,
 	}
-}
-
-// SetPatterns sets several patterns, for example one per request stage.
-func (h *Hijack) SetPatterns(patterns ...*proto.FetchRequestPattern) {
-	h.enable = &proto.FetchEnable{Patterns: patterns}
 }
 
 // Start hijack.

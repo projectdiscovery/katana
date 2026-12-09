@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
  - **Knowledge base** - ML page-type / form classification (auto-downloaded model)
@@ -176,6 +177,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
@@ -402,6 +404,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
@@ -661,7 +664,7 @@ katana -u https://tesla.com -d 5
 
 Option to enable JavaScript file parsing + crawling the endpoints discovered in JavaScript files, disabled as default.
 
-When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` or `-em` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
+When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
 ```
 katana -u https://tesla.com -jc

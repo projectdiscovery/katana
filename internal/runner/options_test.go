@@ -342,3 +342,25 @@ func TestValidateStalePages(t *testing.T) {
 	opts.HeadlessHybrid = true
 	require.ErrorContains(t, validateOptions(opts), "-stale-pages is not supported")
 }
+
+func TestValidateBlockResources(t *testing.T) {
+	t.Run("needs a headless engine", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.BlockResources = []string{"image"}
+		require.ErrorContains(t, validateOptions(opts), "-block-resources")
+	})
+
+	t.Run("accepts known types with headless", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.HeadlessHybrid = true
+		opts.BlockResources = []string{"image", "media", "font"}
+		require.NoError(t, validateOptions(opts))
+	})
+
+	t.Run("rejects unknown types", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.BlockResources = []string{"stylesheet"}
+		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
+	})
+}
