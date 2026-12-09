@@ -102,6 +102,17 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		mainFrameID = tree.FrameTree.Frame.ID
 	}
 	var blockedDoc atomic.Pointer[navigation.Response]
+	// oosRedirect holds the in-scope main-document redirect whose target is
+	// out of scope: the browser is handed an empty document instead, so the
+	// external host is never requested and the redirect itself is the result
+	var oosRedirect atomic.Pointer[navigation.Response]
+	var redirectScopeValidator func(u *url.URL) bool
+	if c.Options.ScopeManager != nil {
+		redirectScopeValidator = func(u *url.URL) bool {
+			validated, err := c.Options.ScopeManager.Validate(u, s.Hostname)
+			return err == nil && validated
+		}
+	}
 
 	pageRouter := NewHijack(page)
 	pageRouter.SetPattern(append([]*proto.FetchRequestPattern{{
@@ -180,6 +191,70 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				networkReq.Headers = utils.FlattenHeaders(requestHeaders)
 			}
 			xhrRequests = append(xhrRequests, networkReq)
+		}
+
+		// An in-scope main document that redirects to an out-of-scope host:
+		// hand the browser an empty document so the external host is never
+		// requested, and report the redirect response itself (#2132 for the
+		// hybrid engine; the standard engine stops at the redirect).
+		if redirectScopeValidator != nil && e.ResourceType == proto.NetworkResourceTypeDocument &&
+			e.FrameID == mainFrameID && statusCode >= 300 && statusCode <= 399 {
+			if location := headerValue(e.ResponseHeaders, "location"); location != "" {
+				if base, err := urlutil.Parse(e.Request.URL); err == nil {
+					if ref, err := url.Parse(strings.TrimSpace(location)); err == nil {
+						if target := base.ResolveReference(ref); !redirectScopeValidator(target) {
+							// canonical keys, so Header.Get("Location") finds a
+							// lower-case header the browser reported
+							canonical := make(http.Header, len(headers))
+							for k, vs := range headers {
+								for _, v := range vs {
+									canonical.Add(k, v)
+								}
+							}
+							httpresp := &http.Response{
+								Proto:      "HTTP/1.1",
+								ProtoMajor: 1,
+								ProtoMinor: 1,
+								StatusCode: statusCode,
+								Status:     statucCodeText,
+								Header:     canonical,
+								Body:       http.NoBody,
+								Request:    httpreq,
+							}
+							// an empty document, so the header parsers
+							// (Location) run on the redirect response
+							emptyDoc, _ := goquery.NewDocumentFromReader(strings.NewReader(""))
+							var rawBytesRequest []byte
+							if r, err := retryablehttp.FromRequest(httpreq); err == nil {
+								rawBytesRequest, _ = r.Dump()
+							} else {
+								rawBytesRequest, _ = httputil.DumpRequestOut(httpreq, true)
+							}
+							rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
+							if stringsutil.EqualFoldAny(request.URL, e.Request.URL, strings.TrimSuffix(e.Request.URL, "/")) {
+								request.Raw = string(rawBytesRequest)
+							}
+							oosRedirect.Store(&navigation.Response{
+								Resp:         httpresp,
+								Reader:       emptyDoc,
+								Depth:        depth,
+								RootHostname: s.Hostname,
+								StatusCode:   statusCode,
+								Headers:      utils.FlattenHeaders(canonical),
+								Raw:          string(rawBytesResponse),
+							})
+							return proto.FetchFulfillRequest{
+								RequestID:    e.RequestID,
+								ResponseCode: 200,
+								ResponseHeaders: []*proto.FetchHeaderEntry{
+									{Name: "Content-Type", Value: "text/html"},
+								},
+								Body: []byte{},
+							}.Call(handlerPage)
+						}
+					}
+				}
+			}
 		}
 
 		// Streaming responses (such as SSE / EventSource or WebSockets) do not
@@ -439,6 +514,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// A blocked top-level document replaces the page, even when it was reached
 	// by redirect. Return it unparsed, so the challenge DOM and its links are
 	// never read.
+	if oosr := oosRedirect.Load(); oosr != nil {
+		return oosr, nil
+	}
+
 	if blocked := blockedDoc.Load(); blocked != nil {
 		return blocked, nil
 	}
@@ -1274,4 +1353,15 @@ func (m *mainDocNav) verdict() mdVerdict {
 		return mdFailed
 	}
 	return mdPending
+}
+
+// headerValue returns the first value of a paused response's header,
+// case-insensitively, or "" when the header is absent.
+func headerValue(headers []*proto.FetchHeaderEntry, name string) string {
+	for _, h := range headers {
+		if h != nil && strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
 }
