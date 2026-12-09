@@ -198,8 +198,10 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 					parentDepth--
 				}
 
+				// a parent directory is fetched with GET: the method of the
+				// request that led to it may be a POST whose body it lacks
 				parentReq := &navigation.Request{
-					Method:       nr.Method,
+					Method:       http.MethodGet,
 					URL:          extractedParentURL,
 					Depth:        parentDepth,
 					RootHostname: nr.RootHostname,
