@@ -42,6 +42,8 @@ func TestHTMLInlineReferenceParsers(t *testing.T) {
 		{"newline then a new statement ends the expression", "<a onclick=\"location = '/nl/one'\nreturn false\">x</a><b onclick=\"location.assign('/nl/two') // go\nreturn false\">y</b>", []string{base + "/nl/one", base + "/nl/two"}},
 		{"newline then a continuation does not", "<a onclick=\"location = '/nc/one'\n+ id\">x</a><b onclick=\"location.href = '/nc/two'\n  .concat(x)\">y</b>", nil},
 		{"comments after the literal are skipped", `<a onclick="location.assign('/cm/one' /* tracking */)">x</a><b onclick="location.assign('/cm/two' /* a */ + id)">y</b><i onclick="location.assign('/cm/three' /* a */ /* b */, x)">z</i>`, []string{base + "/cm/one", base + "/cm/three"}},
+		{"line-commented navigations are not emitted", `<a onclick="location='/lc/real' // location='/lc/fake'">x</a><b onclick="location.assign('/lc/two') // go">y</b>`, []string{base + "/lc/real", base + "/lc/two"}},
+		{"block-commented navigations are not emitted", `<a onclick="/* location='/bc/hidden' */ location = '/bc/shown'">x</a>`, []string{base + "/bc/shown"}},
 		{"javascript url ignored", `<i onclick="location.href='javascript:void(0)'">x</i>`, nil},
 		{"og and twitter meta", `<meta property="og:url" content="/share/page"><meta property="og:image" content="https://cdn.example.net/a.png"><meta name="twitter:image" content="/tw/a.png"><meta property="og:title" content="/not/a/url">`,
 			[]string{"https://cdn.example.net/a.png", base + "/share/page", base + "/tw/a.png"}},

@@ -1268,6 +1268,7 @@ func isJavaScriptContentType(contentType string) bool {
 	}
 	return false
 }
+
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //

@@ -169,6 +169,65 @@ func bodyCSSURLParser(resp *navigation.Response) (navigationRequests []*navigati
 	return
 }
 
+// commentSpans returns the [start, end) spans of the JavaScript comments in
+// src, looking past string literals so "//" inside 'http://x' is not read as
+// a comment. Regex literals are not told apart from division; a // or /*
+// sequence one of them holds is treated as a comment, which inline handlers
+// do not carry in practice.
+func commentSpans(src string) [][2]int {
+	var spans [][2]int
+	for i := 0; i < len(src); {
+		switch src[i] {
+		case '"', '\'', '`':
+			quote := src[i]
+			i++
+			for i < len(src) && src[i] != quote {
+				if src[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+		case '/':
+			if i+1 < len(src) && src[i+1] == '/' {
+				end := strings.IndexAny(src[i:], "\r\n")
+				if end < 0 {
+					spans = append(spans, [2]int{i, len(src)})
+					return spans
+				}
+				spans = append(spans, [2]int{i, i + end})
+				i += end
+			} else if i+1 < len(src) && src[i+1] == '*' {
+				end := strings.Index(src[i+2:], "*/")
+				if end < 0 {
+					spans = append(spans, [2]int{i, len(src)})
+					return spans
+				}
+				spans = append(spans, [2]int{i, i + 2 + end + 2})
+				i += 2 + end + 2
+			} else {
+				i++
+			}
+		default:
+			i++
+		}
+	}
+	return spans
+}
+
+// inSpans reports whether pos is inside one of the sorted spans
+func inSpans(spans [][2]int, pos int) bool {
+	for _, span := range spans {
+		if pos < span[0] {
+			return false
+		}
+		if pos < span[1] {
+			return true
+		}
+	}
+	return false
+}
+
 // bodyEventHandlerParser parses the navigations inline event handlers make,
 // such as onclick="location.href='/next'"
 func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
@@ -177,7 +236,13 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 			if len(attribute.Key) < 3 || !strings.HasPrefix(attribute.Key, "on") {
 				continue
 			}
+			// commented-out code is not a navigation; the spans are computed
+			// once so a flood of matches inside one comment stays linear
+			spans := commentSpans(attribute.Val)
 			for _, loc := range handlerNavigationRegex.FindAllStringSubmatchIndex(attribute.Val, -1) {
+				if inSpans(spans, loc[0]) {
+					continue
+				}
 				// a literal followed by + . [ ( or similar is only the start of a
 				// longer expression, and the part captured is not the URL
 				if !endsExpression(attribute.Val[loc[1]:]) {
