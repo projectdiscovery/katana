@@ -20,6 +20,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -103,16 +104,20 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	var blockedDoc atomic.Pointer[navigation.Response]
 
 	pageRouter := NewHijack(page)
-	pageRouter.SetPattern(&proto.FetchRequestPattern{
+	pageRouter.SetPattern(append([]*proto.FetchRequestPattern{{
 		URLPattern:   "*",
 		RequestStage: proto.FetchRequestStageResponse,
-	})
+	}}, blocker.Patterns(c.blockedResources)...)...)
 
 	xhrRequests := []navigation.Request{}
 	// handlerPage is cancelled before waiting on the router, so a body read
 	// stuck on a streaming response does not hold the visit open
 	handlerPage, cancelHandlers := page.WithCancel()
 	waitRouter := pageRouter.Start(func(e *proto.FetchRequestPaused) error {
+		// Only blocked resource types are paused before the request is sent.
+		if e.ResponseStatusCode == nil && e.ResponseErrorReason == "" {
+			return blocker.Fail(handlerPage, e)
+		}
 		URL, err := urlutil.Parse(e.Request.URL)
 		if err != nil {
 			return errkit.Wrap(err, "hybrid: could not parse URL")

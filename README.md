@@ -177,6 +177,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
@@ -403,6 +404,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
