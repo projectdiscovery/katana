@@ -84,6 +84,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
+		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
 		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
 	}
 
