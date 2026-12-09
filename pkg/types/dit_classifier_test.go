@@ -39,10 +39,11 @@ func TestNewDitClassifierRecoversFromTruncatedCache(t *testing.T) {
 }
 
 // A valid cached model is reused as-is, never removed or re-downloaded.
+// The fixture is a minimal loadable model, so the test needs no network.
 func TestNewDitClassifierKeepsValidCache(t *testing.T) {
 	dir := filepath.Join(setModelHome(t), ".dit")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, dit.Download(filepath.Join(dir, "model.json")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "model.json"), []byte("{}"), 0o644))
 	before, err := os.ReadFile(filepath.Join(dir, "model.json"))
 	require.NoError(t, err)
 

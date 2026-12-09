@@ -21,7 +21,11 @@ func newDitClassifier() (*dit.Classifier, error) {
 		if err == nil || attempt == 2 {
 			return classifier, err
 		}
-		_ = os.Remove(filepath.Join(dit.ModelDir(), "model.json"))
+		// Only the shared cache is ever removed, and only when it resolves:
+		// an empty ModelDir would turn the join into "./model.json".
+		if dir := dit.ModelDir(); dir != "" {
+			_ = os.Remove(filepath.Join(dir, "model.json"))
+		}
 		time.Sleep(time.Duration(attempt+1) * time.Second)
 	}
 }
