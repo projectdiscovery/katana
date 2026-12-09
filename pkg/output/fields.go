@@ -217,7 +217,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 	case "ufile":
 		basePath := path.Base(parsed.Path)
 		if parsed.Path != "" && parsed.Path != "/" && strings.Contains(basePath, ".") {
-			return parsed.String()
+			return ufileValue(parsed)
 		}
 	case "file":
 		basePath := path.Base(parsed.Path)
@@ -238,7 +238,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 		}
 	case "qurl":
 		if len(parsed.Query()) > 0 {
-			return parsed.String()
+			return ufileValue(parsed)
 		}
 	case "key":
 		values := make([]string, 0, len(parsed.Query()))
