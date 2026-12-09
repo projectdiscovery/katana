@@ -79,16 +79,19 @@ func TestOutOfScopeShownOnceAcrossDepthsBeyondFirst(t *testing.T) {
 	}
 }
 
-func TestDepthReportedHoldsOnlyBeyondDepthURLs(t *testing.T) {
-	shared, _ := newTestShared(3)
+func TestBeyondDepthUsesDiskBackedFilterWithoutBlockingVisits(t *testing.T) {
+	shared, writer := newTestShared(1)
 	q, _ := queue.New("depth-first")
-	for _, u := range []string{"https://example.com/a", "https://example.com/b", "https://example.com/c"} {
-		shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: u, Depth: 1})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/later", Depth: 2})
+	if len(writer.results) != 1 || writer.results[0].Error != ErrMaxDepthReached.Error() {
+		t.Fatalf("expected 1 beyond-depth result, got %d", len(writer.results))
 	}
-	stored := 0
-	shared.depthReported.Range(func(_, _ any) bool { stored++; return true })
-	if stored != 0 {
-		t.Fatalf("depthReported holds %d URLs queued for visiting, want 0 (only beyond-depth reports belong there)", stored)
+	if shared.Options.UniqueFilter.HasURL("https://example.com/later") {
+		t.Fatalf("beyond-depth report must not consume the raw URL in UniqueFilter")
+	}
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/later", Depth: 1})
+	if q.Len() != 1 {
+		t.Fatalf("URL reported beyond depth was not queued when later found at valid depth")
 	}
 }
 
@@ -138,5 +141,30 @@ func TestBeyondDepthKeepsDistinctPutEndpointsApart(t *testing.T) {
 	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/a", Depth: 2})
 	if len(writer.results) != 2 {
 		t.Fatalf("same PUT reported again: %d results", len(writer.results))
+	}
+}
+
+func TestBeyondDepthPutAfterValidDepthPutNotSuppressed(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+	// Enqueuing a non-GET/POST request stores "" in UniqueFilter; a later
+	// beyond-depth PUT must not be suppressed by HasURL("").
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/valid", Depth: 1})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/deep", Depth: 2})
+	if len(writer.results) != 1 || writer.results[0].Request.URL != "https://example.com/deep" {
+		t.Fatalf("beyond-depth PUT after valid-depth PUT was suppressed: got %d results", len(writer.results))
+	}
+}
+
+func TestOutOfScopeKeepsDistinctPutEndpointsApart(t *testing.T) {
+	shared, writer := newTestShared(1, func(o *types.Options) { o.DisplayOutScope = true })
+	sm, _ := scope.NewManager(nil, nil, "rdn", false)
+	shared.Options.ScopeManager = sm
+	q, _ := queue.New("depth-first")
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://other.org/a", Depth: 1, RootHostname: "example.com"})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPatch, URL: "https://other.org/b", Depth: 2, RootHostname: "example.com"})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://other.org/a", Depth: 2, RootHostname: "example.com"})
+	if len(writer.results) != 2 {
+		t.Fatalf("distinct out-of-scope PUT/PATCH endpoints reported %d times, want 2", len(writer.results))
 	}
 }

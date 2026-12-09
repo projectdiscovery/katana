@@ -57,13 +57,6 @@ type Shared struct {
 	hostBackoffs      *lru.Cache[string, *hostBackoff]
 	hostRateLimitInit sync.Map
 	blockWarned       sync.Map
-	// depthReported holds only the URLs already output as beyond the max depth
-	// or displayed as out of scope, so such a URL linked from many pages is
-	// reported once. URLs queued for a visit are deduplicated through the
-	// unique filter itself, keeping this map small and the disk-backed filter
-	// the single store of seen URLs. The filter is not consumed for them here,
-	// so they can still be visited if later discovered at a valid depth.
-	depthReported sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
 }
@@ -145,8 +138,9 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// When maximum depth is exceeded, output discovered URLs without enqueuing
-		// them for visiting. Uniqueness is intentionally not consumed here so that
-		// URLs can still be visited if later discovered at a valid depth via another path.
+		// them for visiting. Uniqueness is intentionally not consumed on the raw URL
+		// here (namespaced keys are stored in the disk-backed unique filter instead)
+		// so that URLs can still be visited if later discovered at a valid depth.
 		if nr.Depth > s.Options.Options.MaxDepth {
 			// A custom-fields carrier exists only to deliver the fields the
 			// parser extracted from a fetched page, at that page's own URL and
@@ -154,7 +148,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// must not swallow it; it dedupes on its own key so repeated
 			// discoveries of the same fields still report once.
 			if len(nr.CustomFields) > 0 {
-				if _, seen := s.depthReported.LoadOrStore("fields\x00"+depthIdentity(nr, reqUrl), struct{}{}); !seen {
+				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
 					s.Output(nr, nil, ErrMaxDepthReached)
 				}
 				continue
@@ -162,19 +156,19 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// a URL already accepted for a visit gets its real result, so it
 			// needs no beyond-depth line; the unique filter is consumed only
 			// on acceptance, making it the one dedupe path for visited URLs
-			if s.Options.UniqueFilter.HasURL(reqUrl) {
+			if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
 				continue
 			}
 			// out of scope URLs are not reported, unless asked for
 			if !s.ValidateScope(nr.URL, nr.RootHostname) {
 				if s.Options.Options.DisplayOutScope {
-					if _, seen := s.depthReported.LoadOrStore("oos\x00"+reqUrl, struct{}{}); !seen {
+					if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
 						s.Output(nr, nil, ErrOutOfScope)
 					}
 				}
 				continue
 			}
-			if _, seen := s.depthReported.LoadOrStore(depthIdentity(nr, reqUrl), struct{}{}); seen {
+			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
 				continue
 			}
 			s.Output(nr, nil, ErrMaxDepthReached)
@@ -196,10 +190,10 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// if the user requested anyway out of scope items
 			// they are sent to output without visiting, once even when the
 			// URL is also linked beyond the max depth. The rejection does not
-			// consume the unique filter: a URL out of scope for one target can
-			// still be in scope for another.
+			// consume the raw URL in the unique filter: a URL out of scope for
+			// one target can still be in scope for another.
 			if s.Options.Options.DisplayOutScope {
-				if _, seen := s.depthReported.LoadOrStore("oos\x00"+reqUrl, struct{}{}); !seen {
+				if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
 					s.Output(nr, nil, ErrOutOfScope)
 				}
 			}
