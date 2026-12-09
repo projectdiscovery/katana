@@ -129,7 +129,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if !c.Options.Options.DisableUniqueFilter {
 		content := data
 		if isRedirect {
-			content = append(append(make([]byte, 0, len(data)+len(location)+1), data...), "\nLocation: "+location...)
+			const locationPrefix = "\nLocation: "
+			content = make([]byte, 0, len(data)+len(locationPrefix)+len(location))
+			content = append(content, data...)
+			content = append(content, locationPrefix...)
+			content = append(content, location...)
 		}
 		if !c.Options.UniqueFilter.UniqueContent(content) {
 			return &navigation.Response{}, nil
