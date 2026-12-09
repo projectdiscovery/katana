@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -161,6 +162,14 @@ func validateOptions(options *types.Options) error {
 	if (options.HeadlessOptionalArguments != nil || options.HeadlessNoSandbox || options.SystemChromePath != "" || options.UseInstalledChrome) &&
 		!options.Headless && !options.HeadlessHybrid {
 		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos, -sc or -scp are set")
+	}
+	if len(options.BlockResources) > 0 {
+		if !options.Headless && !options.HeadlessHybrid && options.ChromeWSUrl == "" {
+			return errkit.New("headless (-hl), hybrid (-hh) or -cwu mode is required if -block-resources is set")
+		}
+		if _, err := blocker.ResourceTypes(options.BlockResources); err != nil {
+			return errkit.Wrap(err, "invalid -block-resources")
+		}
 	}
 	if options.SystemChromePath != "" {
 		if !fileutil.FileExists(options.SystemChromePath) {
