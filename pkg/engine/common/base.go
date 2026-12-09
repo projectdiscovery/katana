@@ -227,6 +227,20 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	return err == nil && scopeValidated
 }
 
+// ValidateHostScope is ValidateScope without the URL pattern rules: it only
+// checks that the host of URL is within the crawl scope of root.
+func (s *Shared) ValidateHostScope(URL string, root string) bool {
+	if s.Options.ScopeManager == nil {
+		return true
+	}
+	parsed, err := urlutil.Parse(URL)
+	if err != nil {
+		return false
+	}
+	hostValidated, err := s.Options.ScopeManager.ValidateHost(parsed.URL, root)
+	return err == nil && hostValidated
+}
+
 // Output writes a crawl result to the configured output writer.
 // It creates a Result object containing the navigation request, response (if any),
 // and error information (if any), then writes it to the output writer.

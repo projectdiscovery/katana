@@ -91,6 +91,7 @@ type Options struct {
 	Proxy                 string
 	Logger                *slog.Logger
 	ScopeValidator        browser.ScopeValidator
+	HostScopeValidator    browser.ScopeValidator
 	RequestCallback       func(*output.Result)
 	TrafficCallback       func(*output.Result)
 	CustomHeaders         map[string]string
@@ -172,6 +173,7 @@ func New(opts Options) (*Crawler, error) {
 		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
 		ScopeValidator:      opts.ScopeValidator,
+		HostScopeValidator:  opts.HostScopeValidator,
 		ChromeUser:          opts.ChromeUser,
 		Trace:               opts.Trace,
 		CookieConsentBypass: opts.CookieConsentBypass,
