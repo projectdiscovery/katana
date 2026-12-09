@@ -19,6 +19,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/pkg/errors"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/cookie"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/stealth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/js"
@@ -173,7 +174,10 @@ func (l *Launcher) createChromeLauncher(userDataDir string) (*launcher.Launcher,
 	}
 
 	if l.opts.Proxy != "" {
-		chromeLauncher = chromeLauncher.Proxy(l.opts.Proxy)
+		// Chrome ignores userinfo in --proxy-server and the flag would expose
+		// the credentials in the browser's command line; proxy authentication
+		// is answered through the browser-level Fetch auth challenge.
+		chromeLauncher = chromeLauncher.Proxy(utils.StripProxyUserinfo(l.opts.Proxy))
 		// Chrome bypasses the proxy for localhost/127.0.0.0/8/[::1]/link-local
 		// unless that implicit rule is subtracted. Same token as hybrid.
 		chromeLauncher = chromeLauncher.Set("proxy-bypass-list", "<-loopback>")
@@ -199,9 +203,11 @@ func (l *Launcher) createChromeLauncher(userDataDir string) (*launcher.Launcher,
 		}
 	} else if l.opts.ChromiumPath != "" {
 		chromeLauncher = chromeLauncher.Bin(l.opts.ChromiumPath)
-	} else if !l.opts.ShowBrowser && chromeshell.Supported() {
+	} else if !l.opts.ShowBrowser && chromeshell.Supported() && utils.ParseProxyCredentials(l.opts.Proxy) == nil {
 		// Prefer chrome-headless-shell on linux/amd64 for headless crawls;
-		// skip when headed since the shell binary cannot show a UI.
+		// skip when headed since the shell binary cannot show a UI. The shell
+		// never raises a Fetch proxy-auth challenge, so a credentialed proxy
+		// needs a full chrome binary.
 		if shellPath, err := chromeshell.Ensure(); err == nil {
 			chromeLauncher = chromeLauncher.Bin(shellPath)
 		}
@@ -262,6 +268,39 @@ func (l *Launcher) launchBrowserWithDataDir(userDataDir string) (*rod.Browser, *
 			chromeLauncher.Kill()
 		}
 		return nil, nil, browserErr
+	}
+
+	// Proxy credentials in -proxy are answered to proxy auth challenges at
+	// browser level; page-level interception never sees them.
+	if err := common.StartProxyAuth(browser, utils.ParseProxyCredentials(l.opts.Proxy)); err != nil {
+		if chromeLauncher != nil {
+			chromeLauncher.Kill()
+		}
+		return nil, nil, errors.Wrap(err, "could not enable proxy auth")
+	}
+
+	// A credentialed proxy set through the launcher flag alone never raises a
+	// Fetch auth challenge the browser-level handler can answer: pages in the
+	// default browser context fail the proxy CONNECT with
+	// ERR_PROXY_AUTH_UNSUPPORTED instead. Pages created in a browser context
+	// whose proxy comes from Target.createBrowserContext do get the challenge,
+	// which StartProxyAuth answers. The context is created only for
+	// credentialed proxies so plain proxies and user-data-dir profiles keep
+	// the default context.
+	if utils.ParseProxyCredentials(l.opts.Proxy) != nil {
+		res, err := proto.TargetCreateBrowserContext{
+			ProxyServer:     utils.StripProxyUserinfo(l.opts.Proxy),
+			ProxyBypassList: "<-loopback>",
+		}.Call(browser)
+		if err != nil {
+			if chromeLauncher != nil {
+				chromeLauncher.Kill()
+			}
+			return nil, nil, errors.Wrap(err, "could not create proxy browser context")
+		}
+		contextual := *browser
+		contextual.BrowserContextID = res.BrowserContextID
+		browser = &contextual
 	}
 
 	return browser, chromeLauncher, nil
@@ -985,6 +1024,11 @@ func (b *BrowserPage) CloseBrowserPage() {
 		if b.chromeLauncher != nil {
 			b.chromeLauncher.Kill()
 		}
+	} else if b.Browser != nil && b.Browser.BrowserContextID != "" {
+		// A remote browser stays up, but the proxy browser context this page
+		// used belongs to the crawl and must not accumulate on it. With a
+		// BrowserContextID set, rod's Close disposes only the context.
+		_ = b.Browser.Close()
 	}
 
 	if b.launcher != nil {

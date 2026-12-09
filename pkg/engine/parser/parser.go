@@ -75,6 +75,9 @@ func NewResponseParser() *Parser {
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
+
+		// API description parsers
+		{contentParser, openAPISpecParser},
 	}
 }
 
@@ -1156,6 +1159,100 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 	return
 }
 
+// scriptJSFileSourceMapParser queues the source map a script names in its
+// SourceMap header or sourceMappingURL comment. A data: map is read in place.
+func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	mapURL := utils.SourceMapURL(resp.Resp.Header, resp.Body)
+	if mapURL == "" {
+		return
+	}
+	if data, ok := utils.DecodeSourceMapDataURI(mapURL); ok {
+		return sourceMapEndpoints(data, resp)
+	}
+	return []*navigation.Request{
+		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+	}
+}
+
+// sourceMapParser parses endpoints from the original sources a source map
+// embeds, which minified scripts no longer show.
+func sourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	// A map named by a SourceMap header may be served without a .map path.
+	looksLikeMap := strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)
+	if !looksLikeMap && !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") {
+		return
+	}
+	return sourceMapEndpoints([]byte(body), resp)
+}
+
+// sourceMapEndpoints tags the endpoints "sourcemap" with a "regex" attribute,
+// so that unlike the map request itself they keep the default extension filter.
+func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	contents, err := utils.SourceMapContents(data)
+	if err != nil {
+		gologger.Debug().Msgf("could not parse source map from %s: %v", resp.Resp.Request.URL, err)
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, content := range contents {
+		for _, item := range utils.ExtractRelativeEndpoints(content) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+		}
+	}
+	return
+}
+
+// openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	// cheap checks first, so ordinary pages are never YAML-decoded
+	isYAMLFile := strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+	if !strings.HasPrefix(body, "{") && !isYAMLFile {
+		return
+	}
+	if !strings.Contains(body, "paths") || (!strings.Contains(body, "openapi") && !strings.Contains(body, "swagger")) {
+		return
+	}
+	endpoints, ok := utils.OpenAPIEndpoints([]byte(body))
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range endpoints {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
+	}
+	return
+}
+
+// isJavaScriptContentType reports whether a Content-Type header identifies JavaScript.
+func isJavaScriptContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
+	}
+	switch strings.ToLower(mediaType) {
+	case "application/javascript", "text/javascript",
+		"application/x-javascript", "text/x-javascript",
+		"application/ecmascript", "text/ecmascript":
+		return true
+	}
+	return false
+}
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //
