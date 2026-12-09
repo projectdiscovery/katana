@@ -77,6 +77,10 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"static text after an interpolation keeps a full url", "warn(`${n} requests are queued.\nSee https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html`)", []string{"https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html"}},
 		{"static text after a second interpolation keeps its url", "log(`${a}/${b} failed, see https://example.com/help/queue`)", []string{"https://example.com/help/queue"}},
 
+		// two urls in one message stay two endpoints, also when the first has a query
+		{"two urls on one line, the first with a query", "log(`${n} see https://example.com/api/data?id=1 https://example.net/help/queue`)", []string{"https://example.com/api/data?id=1", "https://example.net/help/queue"}},
+		{"two urls on two lines, the first with a query", "log(`${n} see https://example.com/api/data?id=1\nhttps://example.net/help/queue`)", []string{"https://example.com/api/data?id=1", "https://example.net/help/queue"}},
+
 		// a prefix with no leading slash and no scheme is a word, not a request
 		{"bare prefix", "[`app/${appId}`]", nil},
 		{"bare api prefix", "[`api/${serviceId}`]", nil},

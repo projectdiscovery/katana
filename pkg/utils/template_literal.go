@@ -54,10 +54,11 @@ func resolveTemplateLiterals(data string) string {
 				out.WriteString(static)
 			}
 			out.WriteByte('`')
-			// a message after the interpolation keeps the links it holds, which
-			// the endpoint regex finds as they are written
+			// a message after the interpolation keeps the links it holds. Each
+			// one is quoted, because the query of a match runs over whitespace
+			// and would otherwise take the next link with it
 			for _, url := range fullURLs(after) {
-				out.WriteString("\n" + url + "\n")
+				out.WriteString("\n\"" + url + "\"\n")
 			}
 			// endpoints written inside the expressions are real requests
 			for _, expr := range exprs {
