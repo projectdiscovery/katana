@@ -272,3 +272,57 @@ func TestCacheStopsAfterPermanentFailure(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnavailable)
 	require.EqualValues(t, 2, calls.Load(), "no calls after the provider rejected the configuration")
 }
+
+func TestCacheEmptyRecording(t *testing.T) {
+	for name, content := range map[string][]byte{"empty": nil, "blank": []byte(" \n\t\n")} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "answers.json")
+			require.NoError(t, os.WriteFile(path, content, 0o600))
+
+			c, err := NewCache(&stub{answer: Answer{Choice: "zip"}}, path, false, 0)
+			require.NoError(t, err, "a recording cut short by an interrupted write is not a parse error")
+			a, err := c.Decide(context.Background(), zip)
+			require.NoError(t, err)
+			require.Equal(t, "zip", a.Choice)
+			require.NoError(t, c.Close())
+
+			_, err = NewCache(&stub{}, path, true, 0)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCacheEmptyRecording(t *testing.T) {
+	for name, content := range map[string][]byte{"empty": nil, "blank": []byte(" \n\t\n")} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "answers.json")
+			require.NoError(t, os.WriteFile(path, content, 0o600))
+
+			c, err := NewCache(&stub{answer: Answer{Choice: "zip"}}, path, false, 0)
+			require.NoError(t, err, "a recording cut short by an interrupted write is not a parse error")
+			a, err := c.Decide(context.Background(), zip)
+			require.NoError(t, err)
+			require.Equal(t, "zip", a.Choice)
+			require.NoError(t, c.Close())
+
+			_, err = NewCache(&stub{}, path, true, 0)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCacheRecordCreatesTheMissingDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs", "answers.json")
+
+	rec, err := NewCache(&stub{answer: Answer{Choice: "zip"}}, path, false, 0)
+	require.NoError(t, err)
+	_, err = rec.Decide(context.Background(), zip)
+	require.NoError(t, err)
+	require.NoError(t, rec.Close(), "the directory of the recording is created")
+
+	replay, err := NewCache(&stub{}, path, true, 0)
+	require.NoError(t, err)
+	a, err := replay.Decide(context.Background(), zip)
+	require.NoError(t, err)
+	require.Equal(t, "zip", a.Choice)
+}
