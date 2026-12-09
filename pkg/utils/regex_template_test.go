@@ -77,6 +77,11 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"static text after an interpolation keeps a full url", "warn(`${n} requests are queued.\nSee https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html`)", []string{"https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html"}},
 		{"static text after a second interpolation keeps its url", "log(`${a}/${b} failed, see https://example.com/help/queue`)", []string{"https://example.com/help/queue"}},
 
+		// the static text before an interpolation still holds its full URLs
+		{"static text before an interpolation keeps a full url", "warn(`See https://example.com/docs for more ${n}`)", []string{"https://example.com/docs"}},
+		{"url with a query before an interpolation", "const u = `https://example.com/a/b?id=1 ${x}`", []string{"https://example.com/a/b?id=1"}},
+		{"absolute url prefix with a middle interpolation", "get(`https://example.com/v1/${path}/end`)", []string{"https://example.com/v1/"}},
+
 		// two urls in one message stay two endpoints, also when the first has a query
 		{"two urls on one line, the first with a query", "log(`${n} see https://example.com/api/data?id=1 https://example.net/help/queue`)", []string{"https://example.com/api/data?id=1", "https://example.net/help/queue"}},
 		{"two urls on two lines, the first with a query", "log(`${n} see https://example.com/api/data?id=1\nhttps://example.net/help/queue`)", []string{"https://example.com/api/data?id=1", "https://example.net/help/queue"}},

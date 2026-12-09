@@ -22,6 +22,10 @@ import "strings"
 // Anything else is dropped: an interpolation in the middle of a path or of a
 // segment (`/api/${v}/posts`, `/api/user${id}`) has no static endpoint, and its
 // prefix would be a request the page never makes.
+//
+// A full URL is a request whatever surrounds it, so one written in the static
+// text on either side of an interpolation is kept even when the prefix rules
+// above drop the rest of that text.
 func resolveTemplateLiterals(data string) string {
 	if !strings.Contains(data, "${") || !strings.Contains(data, "`") {
 		return data
@@ -50,10 +54,18 @@ func resolveTemplateLiterals(data string) string {
 			out.WriteString(data[i : end+1])
 		} else {
 			out.WriteByte('`')
-			if keepTemplatePrefix(static, after) {
+			keptPrefix := keepTemplatePrefix(static, after)
+			if keptPrefix {
 				out.WriteString(static)
 			}
 			out.WriteByte('`')
+			if !keptPrefix {
+				// the static text before the interpolation is dropped, but a full
+				// url in it is still a request the literal makes
+				for _, url := range fullURLs(static) {
+					out.WriteString("\n\"" + url + "\"\n")
+				}
+			}
 			// a message after the interpolation keeps the links it holds. Each
 			// one is quoted, because the query of a match runs over whitespace
 			// and would otherwise take the next link with it
