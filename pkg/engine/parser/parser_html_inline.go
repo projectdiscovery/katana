@@ -46,6 +46,9 @@ func endsExpression(rest string) bool {
 		case rest[0] == '\n' || rest[0] == '\r':
 			newline = true
 			rest = rest[1:]
+		case strings.HasPrefix(rest, "\u2028") || strings.HasPrefix(rest, "\u2029"):
+			newline = true
+			rest = rest[3:]
 		case rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\f':
 			rest = rest[1:]
 		case strings.HasPrefix(rest, "/*"):
@@ -58,7 +61,7 @@ func endsExpression(rest string) bool {
 			}
 			rest = rest[end+4:]
 		case strings.HasPrefix(rest, "//"):
-			end := strings.IndexAny(rest, "\r\n")
+			end := strings.IndexAny(rest, "\r\n\u2028\u2029")
 			if end < 0 {
 				return true
 			}
@@ -176,10 +179,12 @@ func bodyCSSURLParser(resp *navigation.Response) (navigationRequests []*navigati
 // do not carry in practice.
 func commentSpans(src string) [][2]int {
 	var spans [][2]int
+	prev := 0                    // last significant byte outside strings, comments and regexes
+	wordStart, wordEnd := -1, -1 // the identifier run prev sits in, or -1
 	for i := 0; i < len(src); {
-		switch src[i] {
-		case '"', '\'', '`':
-			quote := src[i]
+		switch c := src[i]; {
+		case c == '"', c == '\'', c == '`':
+			quote := c
 			i++
 			for i < len(src) && src[i] != quote {
 				if src[i] == '\\' {
@@ -188,31 +193,97 @@ func commentSpans(src string) [][2]int {
 				i++
 			}
 			i++
-		case '/':
-			if i+1 < len(src) && src[i+1] == '/' {
-				end := strings.IndexAny(src[i:], "\r\n")
-				if end < 0 {
-					spans = append(spans, [2]int{i, len(src)})
-					return spans
-				}
-				spans = append(spans, [2]int{i, i + end})
-				i += end
-			} else if i+1 < len(src) && src[i+1] == '*' {
-				end := strings.Index(src[i+2:], "*/")
-				if end < 0 {
-					spans = append(spans, [2]int{i, len(src)})
-					return spans
-				}
-				spans = append(spans, [2]int{i, i + 2 + end + 2})
-				i += 2 + end + 2
-			} else {
-				i++
+			prev, wordStart = int(quote), -1
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
+			end := strings.IndexAny(src[i:], "\r\n\u2028\u2029")
+			if end < 0 {
+				spans = append(spans, [2]int{i, len(src)})
+				return spans
 			}
+			spans = append(spans, [2]int{i, i + end})
+			i += end
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				spans = append(spans, [2]int{i, len(src)})
+				return spans
+			}
+			spans = append(spans, [2]int{i, i + 2 + end + 2})
+			i += 2 + end + 2
+		case c == '/' && regexPosition(src, prev, wordStart, wordEnd):
+			i = scanRegex(src, i)
+			prev, wordStart = '/', -1
 		default:
+			switch {
+			case isWordByte(c):
+				if wordStart < 0 {
+					wordStart = i
+				}
+				wordEnd = i + 1
+				prev = int(c)
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+				// whitespace: the previous token still decides
+			default:
+				prev, wordStart = int(c), -1
+			}
 			i++
 		}
 	}
 	return spans
+}
+
+// jsExpressionStarters are the keywords after which a "/" opens a regex
+// literal rather than dividing
+var jsExpressionStarters = map[string]bool{
+	"return": true, "typeof": true, "instanceof": true, "in": true,
+	"of": true, "new": true, "delete": true, "void": true, "do": true,
+	"else": true, "case": true, "yield": true, "await": true,
+}
+
+func isWordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$'
+}
+
+// regexPosition reports whether a "/" opens a regex literal: it does unless
+// the previous significant token is a value (an identifier that is not one
+// of the expression keywords, a number, or a closing ) ] or quote)
+func regexPosition(src string, prev, wordStart, wordEnd int) bool {
+	if prev == 0 {
+		return true
+	}
+	if isWordByte(byte(prev)) {
+		return jsExpressionStarters[src[wordStart:wordEnd]]
+	}
+	return prev != ')' && prev != ']' && prev != '"' && prev != '\'' && prev != '`'
+}
+
+// scanRegex consumes the regex literal that starts at src[start] == "/",
+// looking past escapes and character classes, and returns the index past
+// the closing delimiter and its flags
+func scanRegex(src string, start int) int {
+	i := start + 1
+	inClass := false
+	for i < len(src) {
+		switch src[i] {
+		case '\\':
+			i += 2
+			continue
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				i++
+				for i < len(src) && src[i] >= 'a' && src[i] <= 'z' {
+					i++
+				}
+				return i
+			}
+		}
+		i++
+	}
+	return len(src)
 }
 
 // bodyEventHandlerParser parses the navigations inline event handlers make,
