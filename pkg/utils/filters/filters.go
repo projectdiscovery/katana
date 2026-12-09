@@ -6,6 +6,8 @@ type Filter interface {
 	Close()
 	// UniqueURL specifies whether a URL is unique
 	UniqueURL(url string) bool
+	// HasURL reports whether a URL was already seen, without marking it
+	HasURL(url string) bool
 	// UniqueContent specifies whether a content is unique
 	// Deduplication is done by hashing of the response data.
 	//

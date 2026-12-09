@@ -24,9 +24,9 @@ func newMockFilter() *mockFilter {
 	return &mockFilter{seen: make(map[string]bool)}
 }
 
-func (f *mockFilter) Close()                          {}
-func (f *mockFilter) UniqueContent(_ []byte) bool     { return true }
-func (f *mockFilter) IsCycle(_ string) bool            { return false }
+func (f *mockFilter) Close()                      {}
+func (f *mockFilter) UniqueContent(_ []byte) bool { return true }
+func (f *mockFilter) IsCycle(_ string) bool       { return false }
 func (f *mockFilter) UniqueURL(url string) bool {
 	if f.seen[url] {
 		return false
@@ -34,6 +34,8 @@ func (f *mockFilter) UniqueURL(url string) bool {
 	f.seen[url] = true
 	return true
 }
+
+func (f *mockFilter) HasURL(url string) bool { return f.seen[url] }
 
 type mockWriter struct {
 	mu      sync.Mutex
