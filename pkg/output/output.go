@@ -199,10 +199,6 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("response filtered by similarity detection")
 	}
 
-	if len(w.storeFields) > 0 {
-		storeFields(result, w.storeFields, w.storeFieldDir)
-	}
-
 	if !w.extensionValidator.ValidatePath(result.Request.URL) {
 		return errors.New("result does not match extension filter")
 	}
@@ -226,22 +222,8 @@ func (w *StandardWriter) Write(result *Result) error {
 	var err error
 
 	if w.storeResponse && result.HasResponse() {
-		if fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Response.Resp.Request.URL.String(), resultAgent(result)); err == nil {
-			if absPath, err := filepath.Abs(fileName); err == nil {
-				fileName = absPath
-			}
-			result.Response.StoredResponsePath = fileName
-			data, err := w.formatResult(result)
-			if err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			if err := updateIndex(w.storeResponseDir, result); err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			if err := fileWriter.Write(data); err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			_ = fileWriter.Close()
+		if err := w.storeResult(result); err != nil {
+			return err
 		}
 	}
 
@@ -271,6 +253,12 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("result is empty")
 	}
 
+	// Fields are stored only for results that pass every filter above and
+	// produce output, so a template that renders nothing stores nothing.
+	if len(w.storeFields) > 0 {
+		storeFields(result, w.storeFields, w.storeFieldDir)
+	}
+
 	// Increment result count only for valid results that produce output
 	atomic.AddInt64(&w.resultCount, 1)
 
@@ -287,6 +275,37 @@ func (w *StandardWriter) Write(result *Result) error {
 		}
 	}
 
+	return nil
+}
+
+// storeResult writes the raw request and response of result to the store
+// directory and records the file in the index. The file is named after the
+// requested URL, the one the index lists, so that the entry points at the file
+// even when the response came from a redirect target.
+func (w *StandardWriter) storeResult(result *Result) error {
+	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request.URL, resultAgent(result))
+	if err != nil {
+		// The result is still written to the output when its response cannot be stored.
+		gologger.Warning().Msgf("Could not store response for %s: %s\n", result.Request.URL, err)
+		return nil
+	}
+	defer func() { _ = fileWriter.Close() }()
+
+	indexName := fileName
+	if absPath, err := filepath.Abs(fileName); err == nil {
+		fileName = absPath
+	}
+	result.Response.StoredResponsePath = fileName
+	data, err := w.formatResult(result)
+	if err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := updateIndex(w.storeResponseDir, indexName, result); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := fileWriter.Write(data); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
 	return nil
 }
 
