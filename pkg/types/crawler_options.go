@@ -287,7 +287,7 @@ func (c *CrawlerOptions) ValidateCrawlPath(path string) bool {
 	return true
 }
 
-// ValidateSourceMapPath is ValidatePath for a source map that a script names.
+// ValidateSourceMapPath is ValidateCrawlPath for a source map that a script names.
 func (c *CrawlerOptions) ValidateSourceMapPath(path string) bool {
 	if c.ExtensionsValidator != nil {
 		return c.ExtensionsValidator.ValidateSourceMapPath(path)
