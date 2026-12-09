@@ -22,6 +22,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
+	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -46,6 +47,13 @@ type hostBackoff struct {
 }
 
 const hostBackoffsCacheSize = 10000
+
+// maxCycleScanURLLength bounds the url handed to the cycle check. That check
+// looks for a repeating sequence in time quadratic in the url, which costs about
+// ten milliseconds at this length and about a minute at a quarter of a
+// megabyte, so a longer url is enqueued instead of scanned. It is still
+// deduplicated, and a url past MaxChromeURLLength is dropped without a scan.
+const maxCycleScanURLLength = 4096
 
 type Shared struct {
 	Headers           map[string]string
@@ -154,11 +162,22 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) && len(nr.CustomFields) == 0 {
 			continue
 		}
 		// - URLs stuck in a loop
-		if s.Options.UniqueFilter.IsCycle(nr.RequestURL()) {
+		// a url past Chrome's own limit is a cycle, and that check is constant
+		// time, so it stays outside the bound on the scan below
+		if len(nr.URL) > filters.MaxChromeURLLength {
+			continue
+		}
+		// the cycle scan looks for a repeating sequence in time quadratic in
+		// the url: about ten milliseconds at four kilobytes and about a minute
+		// at a quarter of a megabyte, so it runs only on urls short enough to
+		// be a loop the crawl could follow. The body is not part of it, a long
+		// form body says nothing about a crawl loop, so a request with a long
+		// body still has its url checked.
+		if len(nr.URL) <= maxCycleScanURLLength && s.Options.UniqueFilter.IsCycle(nr.URL) {
 			continue
 		}
 
@@ -823,7 +842,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				gologger.Warning().Msgf("Could not request seed URL %s: %s\n", req.URL, err)
 				outputError := &output.Error{
 					Timestamp: time.Now(),
-					Endpoint:  req.RequestURL(),
+					Endpoint:  req.URL,
 					Source:    req.Source,
 					Error:     err.Error(),
 				}

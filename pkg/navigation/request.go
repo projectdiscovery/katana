@@ -2,7 +2,6 @@ package navigation
 
 import (
 	"net/http"
-	"strings"
 )
 
 // Depth is the depth of a navigation
@@ -30,17 +29,33 @@ type Request struct {
 // RequestURL returns the request URL for the navigation
 func (n *Request) RequestURL() string {
 	switch n.Method {
-	case "GET":
+	case http.MethodGet:
 		return n.URL
-	case "POST":
-		builder := &strings.Builder{}
-		builder.WriteString(n.URL)
-		builder.WriteString(":")
-		builder.WriteString(n.Body)
-		builtURL := builder.String()
-		return builtURL
+	case http.MethodPost:
+		return n.URL + ":" + n.Body
+	case http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return n.URL + ":" + n.Body
 	}
 	return ""
+}
+
+// RequestKey is the key the crawler dedupes on. It is RequestURL with the
+// method in front for the methods that share a key shape with post: a post,
+// put, patch and delete to one url may send the same body, or none at all, and
+// are four different requests.
+func (n *Request) RequestKey() string {
+	return n.RequestKeyFor(n.RequestURL())
+}
+
+// RequestKeyFor is RequestKey for a url the caller has normalized, such as one
+// with its query parameters removed. The url stands in for RequestURL, and the
+// method is still part of the key.
+func (n *Request) RequestKeyFor(url string) string {
+	switch n.Method {
+	case http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return n.Method + " " + url
+	}
+	return url
 }
 
 // newNavigationRequestURL generates a navigation request from a relative URL
