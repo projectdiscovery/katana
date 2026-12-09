@@ -138,8 +138,9 @@ func keepTemplatePrefix(static, after string) bool {
 		return false
 	}
 	// a prefix such as "app/" in `app/${id}` is a word, not a request: only a
-	// path from the root or an absolute URL is one
-	if !strings.HasPrefix(static, "/") && !hasURLSchemePrefix(static) {
+	// path from the root, a dot relative path from the document or an absolute
+	// URL is one
+	if !strings.HasPrefix(static, "/") && !isDotRelative(static) && !hasURLSchemePrefix(static) {
 		return false
 	}
 	if strings.ContainsAny(static, "?#") {
@@ -306,27 +307,59 @@ func hasURLSchemePrefix(text string) bool {
 	return false
 }
 
-// fullURLs returns the absolute URLs written in text. A bare path is not
-// returned: in the text that follows an interpolation it is a fragment of the
-// path the interpolation fills, not a request.
+// fullURLs returns the absolute URLs written in the static text that follows
+// an interpolation. A bare path is not returned: there it is a fragment of the
+// path the interpolation fills, not a request. A second interpolation cuts the
+// span it sits in, so a URL written before it keeps its static path instead of
+// taking the "${" of the interpolation as a trailing "$".
 func fullURLs(text string) []string {
 	if text == "" {
 		return nil
 	}
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		switch r {
-		case ' ', '\t', '\n', '\r', '"', '\'', '`', '\\', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';':
-			return true
-		}
-		return false
-	})
 	var urls []string
-	for _, field := range fields {
-		if hasURLSchemePrefix(field) {
-			urls = append(urls, field)
+	for _, span := range staticSpans(text) {
+		fields := strings.FieldsFunc(span, func(r rune) bool {
+			switch r {
+			case ' ', '\t', '\n', '\r', '"', '\'', '`', '\\', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';':
+				return true
+			}
+			return false
+		})
+		for _, field := range fields {
+			if hasURLSchemePrefix(field) {
+				urls = append(urls, field)
+			}
 		}
 	}
 	return urls
+}
+
+// staticSpans returns the parts of text that are not inside a ${...}
+// interpolation, which is where the static text of a template literal lives.
+func staticSpans(text string) []string {
+	var spans []string
+	start := 0
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			i++
+		case '$':
+			if i+1 < len(text) && text[i+1] == '{' {
+				if close := skipInterpolation(text, i+2); close >= 0 {
+					spans = append(spans, text[start:i])
+					i = close
+					start = close + 1
+				}
+			}
+		}
+	}
+	return append(spans, text[start:])
+}
+
+// isDotRelative reports whether text starts with "./" or "../", a path from
+// the document rather than a word such as "app/".
+func isDotRelative(text string) bool {
+	return strings.HasPrefix(text, "./") || strings.HasPrefix(text, "../")
 }
 
 // urlFollows reports whether a URL authority starts at i: right after the "//"

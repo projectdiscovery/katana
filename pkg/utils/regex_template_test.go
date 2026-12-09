@@ -29,6 +29,16 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"query interpolated as a whole", "get(`/api/data?x=1&${rest}`)", []string{"/api/data?x=1&"}},
 		{"query interpolation not at a value boundary", "get(`/api/data?x=1&y=a${v}`)", nil},
 
+		// a dot relative prefix is a path from the document, not a word
+		{"dot relative prefix with an interpolation", "get(`./api/users/${id}`)", []string{"./api/users/"}},
+		{"parent relative prefix with an interpolation", "get(`../api/users/${id}`)", []string{"../api/users/"}},
+		{"bare word prefix is not a request", "get(`app/${id}`)", nil},
+
+		// an absolute url after an interpolation keeps the static part of its
+		// path when a second interpolation follows it
+		{"url after an interpolation with another interpolation", "const u = `${base} https://api.example.com/v1/items/${id}`", []string{"https://api.example.com/v1/items/"}},
+		{"url before another interpolation on the same line", "const u = `${a} https://api.example.com/v1/${b} and https://example.com/docs/${c}`", []string{"https://api.example.com/v1/", "https://example.com/docs/"}},
+
 		// an interpolation in the middle of a path has no static endpoint
 		{"path interpolation in the middle", "get(`/api/${v}/posts`)", nil},
 		{"path interpolation in the middle of a longer path", "get(`/api/${v}/posts/list`)", nil},
