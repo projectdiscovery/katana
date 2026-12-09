@@ -1,8 +1,11 @@
 package types
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/happyhackingspace/dit"
@@ -77,4 +80,81 @@ func TestNewDitClassifierKeepsSharedCacheWhenLocalModelFails(t *testing.T) {
 	after, statErr := os.ReadFile(shared)
 	require.NoError(t, statErr, "the shared cache is not the file that failed and must survive")
 	require.Equal(t, []byte("{}"), after)
+}
+
+// roundTripFunc serves dit.Download without the network.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// fakeModelDownload replaces the transport dit.Download uses and returns a
+// pointer to the number of downloads served. Restored on cleanup.
+func fakeModelDownload(t *testing.T, before func()) *int {
+	t.Helper()
+	calls := new(int)
+	old := http.DefaultClient.Transport
+	http.DefaultClient.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		*calls++
+		if before != nil {
+			before()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("{}")),
+			Header:     make(http.Header),
+		}, nil
+	})
+	t.Cleanup(func() { http.DefaultClient.Transport = old })
+	return calls
+}
+
+// Another process may be midway through writing the shared cache, which dit
+// does in place. Recovering must not delete that file out from under it: on
+// Unix the writer would load a missing path, on Windows the delete fails and
+// the retries re-read the partial file.
+func TestNewDitClassifierDoesNotDeleteSharedCacheWhileRecovering(t *testing.T) {
+	dir := filepath.Join(setModelHome(t), ".dit")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	shared := filepath.Join(dir, "model.json")
+	partial := []byte(`{"form_model": `)
+	require.NoError(t, os.WriteFile(shared, partial, 0o644))
+
+	calls := fakeModelDownload(t, func() {
+		got, err := os.ReadFile(shared)
+		require.NoError(t, err, "the shared cache must still exist while the download runs")
+		require.Equal(t, partial, got, "the shared cache must not be touched before the new model is ready")
+	})
+
+	classifier, err := newDitClassifier()
+	require.NoError(t, err)
+	require.NotNil(t, classifier)
+	require.Equal(t, 1, *calls, "one download recovers the cache")
+
+	after, err := os.ReadFile(shared)
+	require.NoError(t, err)
+	require.Equal(t, []byte("{}"), after, "the cache is replaced by the complete model once it is ready")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no temp files are left next to the cache")
+}
+
+// With no model on disk, the first download lands in the shared cache and no
+// temp file is left behind.
+func TestNewDitClassifierFirstDownloadLeavesNoTempFiles(t *testing.T) {
+	dir := filepath.Join(setModelHome(t), ".dit")
+	work := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(work, "go.mod"), []byte("module probe\n"), 0o644))
+	t.Chdir(work)
+	calls := fakeModelDownload(t, nil)
+
+	classifier, err := newDitClassifier()
+	require.NoError(t, err)
+	require.NotNil(t, classifier)
+	require.Equal(t, 1, *calls)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "model.json", entries[0].Name())
 }

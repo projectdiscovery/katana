@@ -3,46 +3,54 @@ package types
 import (
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/happyhackingspace/dit"
 )
 
 // newDitClassifier loads the dit classifier, working around the shared
 // on-disk model cache. dit.New loads a cached model.json as-is and never
-// re-downloads it, so a truncated download poisons every later run on the
-// machine, and parallel processes (separate `go test` package binaries, or
-// a test run next to a live crawl) race on the same cache path: one
-// truncates the file while another reads it. A failed load drops the
-// cached file so the next attempt fetches a fresh copy.
+// re-downloads it, and dit.Download writes the cache in place, so a
+// truncated file (an interrupted download, or another process that is still
+// downloading) makes dit.New fail on every later run on the machine.
+//
+// The wrapper never deletes the shared cache. A failed load downloads a
+// fresh copy into a private temp file next to it, loads that, and renames it
+// over the cache. A process that is still writing the cache keeps its own
+// file, and this process never reads a partial one.
 func newDitClassifier() (*dit.Classifier, error) {
-	for attempt := 0; ; attempt++ {
-		classifier, err := dit.New()
-		if err == nil || attempt == 2 {
-			return classifier, err
-		}
-		// Evict only when the shared cache is the file that failed.
-		// FindModel's walk-up lets a local model.json shadow the cache, so
-		// a malformed local file fails every attempt while the deletion
-		// would hit a valid cached copy instead.
-		shared := ""
-		if dir := dit.ModelDir(); dir != "" {
-			shared = filepath.Join(dir, "model.json")
-		}
-		selected, findErr := dit.FindModel("model.json")
-		switch {
-		case findErr != nil:
-			// Nothing on disk: dit.New went the download path into the
-			// shared cache, so a failed load there is worth evicting.
-			if shared != "" {
-				_ = os.Remove(shared)
-			}
-		case shared != "" && selected == shared:
-			_ = os.Remove(shared)
-		default:
-			// A local model.json failed; the retries would re-select it.
-			return nil, err
-		}
-		time.Sleep(time.Duration(attempt+1) * time.Second)
+	classifier, err := dit.New()
+	if err == nil {
+		return classifier, nil
 	}
+	dir := dit.ModelDir()
+	if dir == "" {
+		return nil, err
+	}
+	// FindModel's walk-up lets a local model.json shadow the cache. When
+	// that local file is the one that failed, a download cannot fix it.
+	shared := filepath.Join(dir, "model.json")
+	if selected, findErr := dit.FindModel("model.json"); findErr == nil && selected != shared {
+		return nil, err
+	}
+	if mkdirErr := os.MkdirAll(dir, 0o755); mkdirErr != nil {
+		return nil, err
+	}
+	tmp, tmpErr := os.CreateTemp(dir, "model-*.json")
+	if tmpErr != nil {
+		return nil, err
+	}
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmp.Name()) }()
+
+	if dlErr := dit.Download(tmp.Name()); dlErr != nil {
+		return nil, dlErr
+	}
+	classifier, loadErr := dit.Load(tmp.Name())
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	// Best effort: the rename fails on Windows while another process has the
+	// cache open. The classifier is already loaded from the private copy.
+	_ = os.Rename(tmp.Name(), shared)
+	return classifier, nil
 }
