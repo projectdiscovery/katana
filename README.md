@@ -1206,7 +1206,7 @@ katana -u https://tesla.com -rl 100
 
 *`-rate-limit-minute`*
 -----
-Maximum requests per minute, applied globally across all hosts.
+Maximum requests per minute, applied globally across all hosts. When both `-rl` and `-rlm` are set, each window is enforced, so `-rl 1 -rlm 30` allows one request per second and 30 per minute.
 
 ```
 katana -u https://tesla.com -rlm 500
@@ -1214,7 +1214,7 @@ katana -u https://tesla.com -rlm 500
 
 *`-host-rate-limit`*
 -----
-Maximum requests per second per host. Each host gets its own rate limit bucket, so a slow host won't throttle fast ones. Replaces the global rate limit when set. Katana also backs off automatically with exponential delay and jitter when a host returns 429 or 503.
+Maximum requests per second per host. Each host gets its own rate limit bucket, so a slow host won't throttle fast ones. Replaces the global rate limit when set; set `-rl` or `-rlm` as well to keep a global cap on top of the per-host one. Katana also backs off automatically with exponential delay and jitter when a host returns 429 or 503.
 
 ```console
 katana -u https://tesla.com -hrl 50
