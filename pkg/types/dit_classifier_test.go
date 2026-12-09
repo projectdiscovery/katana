@@ -55,3 +55,26 @@ func TestNewDitClassifierKeepsValidCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 }
+
+// A local model.json (current dir walk-up) shadows the shared cache in
+// FindModel. When that local file is malformed, dit.New fails on it and
+// retrying re-selects it, so the wrapper must report the error without
+// touching a valid shared cache and without burning the retry sleeps.
+func TestNewDitClassifierKeepsSharedCacheWhenLocalModelFails(t *testing.T) {
+	dir := filepath.Join(setModelHome(t), ".dit")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	shared := filepath.Join(dir, "model.json")
+	require.NoError(t, os.WriteFile(shared, []byte("{}"), 0o644))
+
+	work := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(work, "go.mod"), []byte("module probe\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "model.json"), []byte{}, 0o644))
+	t.Chdir(work)
+
+	_, err := newDitClassifier()
+	require.Error(t, err, "a malformed local model.json can never load")
+
+	after, statErr := os.ReadFile(shared)
+	require.NoError(t, statErr, "the shared cache is not the file that failed and must survive")
+	require.Equal(t, []byte("{}"), after)
+}

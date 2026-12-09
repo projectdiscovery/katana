@@ -21,10 +21,27 @@ func newDitClassifier() (*dit.Classifier, error) {
 		if err == nil || attempt == 2 {
 			return classifier, err
 		}
-		// Only the shared cache is ever removed, and only when it resolves:
-		// an empty ModelDir would turn the join into "./model.json".
+		// Evict only when the shared cache is the file that failed.
+		// FindModel's walk-up lets a local model.json shadow the cache, so
+		// a malformed local file fails every attempt while the deletion
+		// would hit a valid cached copy instead.
+		shared := ""
 		if dir := dit.ModelDir(); dir != "" {
-			_ = os.Remove(filepath.Join(dir, "model.json"))
+			shared = filepath.Join(dir, "model.json")
+		}
+		selected, findErr := dit.FindModel("model.json")
+		switch {
+		case findErr != nil:
+			// Nothing on disk: dit.New went the download path into the
+			// shared cache, so a failed load there is worth evicting.
+			if shared != "" {
+				_ = os.Remove(shared)
+			}
+		case shared != "" && selected == shared:
+			_ = os.Remove(shared)
+		default:
+			// A local model.json failed; the retries would re-select it.
+			return nil, err
 		}
 		time.Sleep(time.Duration(attempt+1) * time.Second)
 	}
