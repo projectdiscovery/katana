@@ -68,11 +68,11 @@ func (e *Validator) filterOnly() *Validator {
 	return &Validator{extensionsFilter: e.extensionsFilter, defaultFilter: e.defaultFilter}
 }
 
-// ValidateSourceMapPath is ValidatePath without the default filter, which
-// lists .map: a source map that a script names is fetched unless the user
-// filtered it out with -em or -ef.
+// ValidateSourceMapPath is ValidateCrawlPath without the default filter, which
+// lists .map: a source map that a script names is fetched unless -ef filters
+// it out. Like any crawl request, it is not held back by -em.
 func (e *Validator) ValidateSourceMapPath(item string) bool {
-	return e.validatePath(item, false)
+	return e.filterOnly().validatePath(item, false)
 }
 
 func (e *Validator) validatePath(item string, withDefaultFilter bool) bool {
