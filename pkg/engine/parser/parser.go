@@ -78,6 +78,9 @@ func NewResponseParser() *Parser {
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+
+		// WebSocket endpoints in page and script content
+		{contentParser, webSocketURLParser},
 	}
 }
 
@@ -1235,6 +1238,17 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	source := resp.Resp.Request.URL.String()
 	for _, endpoint := range endpoints {
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
+	}
+	return
+}
+
+func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
 	}
 	return
 }
