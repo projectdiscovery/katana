@@ -48,6 +48,6 @@ func TestRobotsTxtCapAppliesToRawBytes(t *testing.T) {
 
 func TestRobotsTxtCutAtLoneCR(t *testing.T) {
 	body := append([]byte("Disallow: /one\rDisallow: /two\r"), bytes.Repeat([]byte("x"), maxRobotsSize)...)
-	cut := normalizeRobotsText(dropCutLine(body))
+	cut := normalizeRobotsText(dropCutLine(body, maxRobotsSize))
 	require.Equal(t, "Disallow: /one\nDisallow: /two\n", string(cut))
 }

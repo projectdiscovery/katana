@@ -20,6 +20,7 @@ type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
+	robots     *robotsTxtCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
@@ -45,6 +46,14 @@ func (l *requestLimit) wait(ctx context.Context, rawURL string) error {
 	return l.fn(ctx, parsed)
 }
 
+// SetMaxBodySize tightens how much of a robots.txt is read. RFC 9309 asks for
+// at least 500 KiB, so this can only lower the cap, never raise it.
+func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
+	if k.robots != nil {
+		k.robots.maxBodySize = maxBodySize
+	}
+}
+
 // SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
 func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
 	k.limit.fn = limiter
@@ -66,12 +75,14 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	switch files {
 	case "robotstxt":
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
 		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	default:
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
