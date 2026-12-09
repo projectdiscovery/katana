@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"mime/multipart"
 	"net/url"
 	"strings"
@@ -107,4 +108,25 @@ func TestObservePageReportsEarlierCancellation(t *testing.T) {
 	session.CancelFunc()
 	require.True(t, shared.ObservePage(session, nil))
 	require.ErrorIs(t, session.Err(), context.Canceled)
+}
+
+// A json body carries no form fields. Read as a query string it yields one
+// parameter name equal to the whole payload, so every distinct payload would
+// look like new surface and the crawl would never count a page as stale.
+func TestSurfaceTrackerIgnoresJsonBodies(t *testing.T) {
+	post := func(user string) *navigation.Request {
+		return &navigation.Request{Method: "POST", URL: "https://example.com/api/login",
+			Body:    fmt.Sprintf(`{"user":%q}`, user),
+			Headers: map[string]string{"Content-Type": "application/json"}}
+	}
+
+	tracker := newSurfaceTracker(2)
+	require.False(t, tracker.Observe([]*navigation.Request{post("a")}, nil))
+	for key := range tracker.seen {
+		require.NotContains(t, key, "user", "a json body must not name a parameter: %s", key)
+	}
+
+	require.False(t, tracker.Observe([]*navigation.Request{post("b")}, nil))
+	require.True(t, tracker.Observe([]*navigation.Request{post("c")}, nil),
+		"a json body adds no surface, so the third page is the second stale one")
 }

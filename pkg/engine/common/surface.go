@@ -68,7 +68,14 @@ func bodyParamNames(nr *navigation.Request) []string {
 			contentType = value
 		}
 	}
-	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil && strings.HasPrefix(mediaType, "multipart/") {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	// a body is form fields only when it is a form. A json or plain text body
+	// read as a query string names one parameter equal to the whole payload,
+	// so every distinct payload would look like new surface.
+	if contentType != "" && (err != nil || (mediaType != "application/x-www-form-urlencoded" && !strings.HasPrefix(mediaType, "multipart/"))) {
+		return nil
+	}
+	if err == nil && strings.HasPrefix(mediaType, "multipart/") {
 		var names []string
 		reader := multipart.NewReader(strings.NewReader(nr.Body), params["boundary"])
 		for {
