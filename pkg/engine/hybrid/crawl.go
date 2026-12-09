@@ -295,6 +295,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	pageCtx, cancelPageEvents := page.WithCancel()
 	defer cancelPageEvents()
 
+	// Fetch interception never pauses a WebSocket handshake, so sockets the
+	// page opens are only seen through the Network domain.
+	webSocketURLs := sliceutil.NewSyncSlice[string]()
+
 	waitFrameEvents := pageCtx.EachEvent(func(e *proto.PageFrameNavigated) {
 		if e.Frame.ParentID == "" {
 			frameURL := e.Frame.URL
@@ -302,6 +306,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				navigatedURLs.Append(frameURL)
 			}
 		}
+	}, func(e *proto.NetworkWebSocketCreated) {
+		webSocketURLs.Append(e.URL)
 	})
 	go waitFrameEvents()
 
@@ -592,6 +598,18 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				gologger.Debug().Msgf("enqueued JS navigation: %s", navURL)
 			}
 		}
+		return nil
+	})
+	webSocketURLs.Each(func(_ int, wsURL string) error {
+		enqueue(&navigation.Request{
+			Method:       http.MethodGet,
+			URL:          wsURL,
+			Depth:        depth,
+			RootHostname: s.Hostname,
+			Source:       request.URL,
+			Tag:          "websocket",
+			Attribute:    "url",
+		})
 		return nil
 	})
 

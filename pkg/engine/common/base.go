@@ -750,6 +750,15 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			crawlSession.Queue.Done()
 			continue
 		}
+		// A plain HTTP request cannot open a WebSocket, so the endpoint is
+		// reported as found rather than fetched.
+		if utils.IsWebSocketURL(req.URL) {
+			if inScope {
+				s.Output(req, nil, nil)
+			}
+			crawlSession.Queue.Done()
+			continue
+		}
 
 		wg.Add()
 		go func() {
