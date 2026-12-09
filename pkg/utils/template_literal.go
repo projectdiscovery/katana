@@ -54,6 +54,11 @@ func resolveTemplateLiterals(data string) string {
 				out.WriteString(static)
 			}
 			out.WriteByte('`')
+			// a message after the interpolation keeps the links it holds, which
+			// the endpoint regex finds as they are written
+			for _, url := range fullURLs(after) {
+				out.WriteString("\n" + url + "\n")
+			}
 			// endpoints written inside the expressions are real requests
 			for _, expr := range exprs {
 				out.WriteString("\n" + quotedStrings(expr) + "\n")
@@ -130,6 +135,11 @@ func skipInterpolation(data string, from int) int {
 
 func keepTemplatePrefix(static, after string) bool {
 	if static == "" {
+		return false
+	}
+	// a prefix such as "app/" in `app/${id}` is a word, not a request: only a
+	// path from the root or an absolute URL is one
+	if !strings.HasPrefix(static, "/") && !hasURLSchemePrefix(static) {
 		return false
 	}
 	if strings.ContainsAny(static, "?#") {
@@ -281,6 +291,42 @@ func quotedStrings(expr string) string {
 		i++
 	}
 	return out.String()
+}
+
+// urlSchemes are the schemes of the URLs a page can request, with their "://".
+var urlSchemes = []string{"https://", "http://", "wss://", "ws://"}
+
+// hasURLSchemePrefix reports whether text starts with a URL scheme.
+func hasURLSchemePrefix(text string) bool {
+	for _, scheme := range urlSchemes {
+		if len(text) >= len(scheme) && strings.EqualFold(text[:len(scheme)], scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+// fullURLs returns the absolute URLs written in text. A bare path is not
+// returned: in the text that follows an interpolation it is a fragment of the
+// path the interpolation fills, not a request.
+func fullURLs(text string) []string {
+	if text == "" {
+		return nil
+	}
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`', '\\', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';':
+			return true
+		}
+		return false
+	})
+	var urls []string
+	for _, field := range fields {
+		if hasURLSchemePrefix(field) {
+			urls = append(urls, field)
+		}
+	}
+	return urls
 }
 
 // urlFollows reports whether a URL authority starts at i: right after the "//"

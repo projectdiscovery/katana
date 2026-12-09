@@ -62,6 +62,14 @@ func TestExtractRelativeEndpointsTemplateLiterals(t *testing.T) {
 		{"label named like a scheme before a comment", "https:// `\nfetch('/api/users/list');\nconst s = '${id}';\n/* ` */", []string{"/api/users/list"}},
 		{"wss label before a comment", "wss:// `\nfetch('/api/users/list');\nconst s = '${id}';\n// `", []string{"/api/users/list"}},
 		{"plain code in an expression is not an endpoint", "get(`/api/data?x=${config.json}`)", []string{"/api/data?x="}},
+
+		// the static text after an interpolation still holds its full URLs
+		{"static text after an interpolation keeps a full url", "warn(`${n} requests are queued.\nSee https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html`)", []string{"https://docs.aws.amazon.com/sdk/node-configuring-maxsockets.html"}},
+		{"static text after a second interpolation keeps its url", "log(`${a}/${b} failed, see https://example.com/help/queue`)", []string{"https://example.com/help/queue"}},
+
+		// a prefix with no leading slash and no scheme is a word, not a request
+		{"bare prefix", "[`app/${appId}`]", nil},
+		{"bare api prefix", "[`api/${serviceId}`]", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
