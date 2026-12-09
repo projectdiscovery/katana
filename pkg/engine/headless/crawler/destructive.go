@@ -53,12 +53,23 @@ var (
 // or purchase action. They are checked in the target of a form, which is posted
 // to an endpoint (/payments/purchase), and not in a link, whose path may be
 // prose (/blog/transfer-learning-guide, which no segment equals).
-var destructiveTargetSegments = map[string]struct{}{
-	"pay": {}, "payment": {}, "payments": {}, "purchase": {}, "purchases": {},
-	"checkout": {}, "buy": {}, "buy-now": {}, "pay-now": {}, "place-order": {},
-	"transfer": {}, "transfers": {}, "withdraw": {}, "withdrawal": {}, "withdrawals": {},
-	"donate": {}, "donation": {}, "donations": {}, "remove": {},
-	"confirm-order": {}, "confirm-payment": {}, "confirm-purchase": {},
+// The names are stored normalized, the same way a path segment is normalized
+// before the lookup, so /place-order, /place_order and /placeOrder all name the
+// same action.
+var destructiveTargetSegments = normalizedSegments(
+	"pay", "payment", "payments", "purchase", "purchases",
+	"checkout", "buy", "buy-now", "pay-now", "place-order",
+	"transfer", "transfers", "withdraw", "withdrawal", "withdrawals",
+	"donate", "donation", "donations", "remove",
+	"confirm-order", "confirm-payment", "confirm-purchase",
+)
+
+func normalizedSegments(names ...string) map[string]struct{} {
+	segments := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		segments[normalizeLabel(name, true)] = struct{}{}
+	}
+	return segments
 }
 
 // maxLabelLen keeps the text of large containers, which hold the words of the
@@ -126,15 +137,30 @@ func isDestructiveTarget(raw string) bool {
 	if u, err := url.Parse(raw); err == nil {
 		path = u.Path
 	}
-	for _, segment := range strings.Split(strings.ToLower(path), "/") {
+	// the segment keeps its case here: normalizeLabel lowercases it and splits
+	// camelCase, which lowercasing the path first would lose
+	for _, segment := range strings.Split(path, "/") {
 		if dot := strings.LastIndex(segment, "."); dot > 0 {
 			segment = segment[:dot]
 		}
-		if _, ok := destructiveTargetSegments[segment]; ok {
+		if isDestructiveTargetSegment(segment) {
 			return true
 		}
 	}
 	return false
+}
+
+// isDestructiveTargetSegment reports whether a whole path segment names a
+// payment or purchase action. Both normalizations are tried: splitting
+// camelCase reads "placeOrder" as "place order", and the plain form keeps a
+// word with an internal capital, such as "checkOut", that the split would
+// break into two words the table does not hold.
+func isDestructiveTargetSegment(segment string) bool {
+	if _, ok := destructiveTargetSegments[normalizeLabel(segment, true)]; ok {
+		return true
+	}
+	_, ok := destructiveTargetSegments[normalizeLabel(segment, false)]
+	return ok
 }
 
 // isControl reports whether e is a control, whose whole text is its label. The
