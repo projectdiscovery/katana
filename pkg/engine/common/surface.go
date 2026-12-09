@@ -55,9 +55,12 @@ func surfaceKeys(nr *navigation.Request) []string {
 	return keys
 }
 
-// bodyParamNames returns the names of the fields of the body of a request,
-// read as its content type says: a multipart body by its boundary, any other
-// as a query string.
+// bodyParamNames returns the names of the fields of the body of a request.
+// A multipart body is read by its boundary and any other form body as a query
+// string. A body that is not a form, such as a json payload from a producer
+// other than the parser, is skipped: read as a query string it would name one
+// parameter equal to the whole payload, so every distinct payload would look
+// like new surface.
 func bodyParamNames(nr *navigation.Request) []string {
 	if nr.Body == "" {
 		return nil
@@ -72,7 +75,10 @@ func bodyParamNames(nr *navigation.Request) []string {
 	// a body is form fields only when it is a form. A json or plain text body
 	// read as a query string names one parameter equal to the whole payload,
 	// so every distinct payload would look like new surface.
-	if contentType != "" && (err != nil || (mediaType != "application/x-www-form-urlencoded" && !strings.HasPrefix(mediaType, "multipart/"))) {
+	// the parser copies a form's raw enctype into Content-Type, and it encodes
+	// every form body as a query string or as multipart whatever that value is,
+	// so a form is always read as fields
+	if nr.Tag != "form" && contentType != "" && (err != nil || (mediaType != "application/x-www-form-urlencoded" && !strings.HasPrefix(mediaType, "multipart/"))) {
 		return nil
 	}
 	if err == nil && strings.HasPrefix(mediaType, "multipart/") {

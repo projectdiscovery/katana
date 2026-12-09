@@ -110,6 +110,22 @@ func TestObservePageReportsEarlierCancellation(t *testing.T) {
 	require.ErrorIs(t, session.Err(), context.Canceled)
 }
 
+// The parser copies a form's raw enctype into Content-Type, so a form with an
+// enctype the parser does not encode to, such as text/plain, still carries
+// named fields and its fields stay surface.
+func TestSurfaceTrackerKeepsFieldsOfNonStandardFormEncodings(t *testing.T) {
+	for _, enctype := range []string{"text/plain", "application/json"} {
+		t.Run(enctype, func(t *testing.T) {
+			form := &navigation.Request{Method: "POST", Tag: "form", URL: "https://example.com/search",
+				Body:    "q=katana",
+				Headers: map[string]string{"Content-Type": enctype}}
+			tracker := newSurfaceTracker(2)
+			require.False(t, tracker.Observe([]*navigation.Request{form}, nil))
+			require.Contains(t, tracker.seen, "param:q", "a form names its fields whatever its enctype")
+		})
+	}
+}
+
 // A json body carries no form fields. Read as a query string it yields one
 // parameter name equal to the whole payload, so every distinct payload would
 // look like new surface and the crawl would never count a page as stale.
