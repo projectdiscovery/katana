@@ -826,7 +826,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 				if encType == "" {
 					encType = "application/x-www-form-urlencoded"
 				}
-				isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
+				isMultipartForm := method == http.MethodPost && strings.HasPrefix(strings.ToLower(encType), "multipart/")
 
 				queryValuesWriter := urlutil.NewOrderedParams()
 				queryValuesWriter.IncludeEquals = true
@@ -1000,7 +1000,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
+		isMultipartForm := method == http.MethodPost && strings.HasPrefix(strings.ToLower(encType), "multipart/")
 
 		queryValuesWriter := urlutil.NewOrderedParams()
 		queryValuesWriter.IncludeEquals = true
