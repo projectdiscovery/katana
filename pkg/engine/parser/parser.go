@@ -72,6 +72,13 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodyHtmlManifestTagParser},
 		{bodyParser, bodyHtmlDoctypeTagParser},
 		{bodyParser, bodyHtmxAttrParser},
+		{bodyParser, bodyLazyResourceParser},
+		{bodyParser, bodyCiteTagParser},
+		{bodyParser, bodySvgReferenceParser},
+		{bodyParser, bodyBgsoundTagParser},
+		{bodyParser, bodyCSSURLParser},
+		{bodyParser, bodyEventHandlerParser},
+		{bodyParser, bodySocialMetaParser},
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
@@ -1087,6 +1094,14 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		if !ok {
 			return
 		}
+		// a refresh target is a URL of any shape, "0; url=/next" included,
+		// which the endpoint regex does not match without a file extension
+		if equiv, _ := item.Attr("http-equiv"); strings.EqualFold(strings.TrimSpace(equiv), "refresh") {
+			if target := utils.ParseRefreshTag(header); target != "" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "refresh", resp))
+				return
+			}
+		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
 			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
@@ -1267,6 +1282,7 @@ func isJavaScriptContentType(contentType string) bool {
 	}
 	return false
 }
+
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
 // for endpoints. Anything else is binary as far as this parser is concerned.
 //
