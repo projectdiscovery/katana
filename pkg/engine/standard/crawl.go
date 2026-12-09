@@ -114,13 +114,33 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		return response, nil
 	}
 
+	// A redirect that is not followed has little or no body of its own, so
+	// the Location is part of what makes it distinct.
+	location := resp.Header.Get("Location")
+	// a relative Location means a different URL for each page it is sent from
+	if location != "" && resp.Request != nil && resp.Request.URL != nil {
+		if resolved, err := resp.Request.URL.Parse(location); err == nil {
+			location = resolved.String()
+		}
+	}
+	isRedirect := location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399
+
 	// Skip unique content filtering if disabled
 	if !c.Options.Options.DisableUniqueFilter {
-		if !c.Options.UniqueFilter.UniqueContent(data) {
+		content := data
+		if isRedirect {
+			const locationPrefix = "\nLocation: "
+			content = make([]byte, 0, len(data)+len(locationPrefix)+len(location))
+			content = append(content, data...)
+			content = append(content, locationPrefix...)
+			content = append(content, location...)
+		}
+		if !c.Options.UniqueFilter.UniqueContent(content) {
 			return &navigation.Response{}, nil
 		}
 	}
-	if c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(data) {
+	// the similarity of redirect bodies says nothing about their targets
+	if !isRedirect && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(data) {
 		return &navigation.Response{}, nil
 	}
 

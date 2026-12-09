@@ -63,7 +63,7 @@ func TestPutBrowserToPoolWithChromeWSUrl(t *testing.T) {
 			require.True(t, hasPage(t, user, "/user"), "user tab must survive")
 			require.True(t, hasPage(t, user, "/crawl"), "katana's pooled page must survive")
 			if tt.popupClosed {
-				require.False(t, hasPage(t, user, "/popup"), "popup opened by katana must be closed")
+				require.Eventually(t, func() bool { return !hasPage(t, user, "/popup") }, 5*time.Second, 50*time.Millisecond, "popup opened by katana must be closed")
 			}
 			// visibilityState updates asynchronously after BringToFront returns.
 			require.Eventually(t, func() bool {
