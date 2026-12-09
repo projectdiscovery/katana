@@ -198,8 +198,10 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 					parentDepth--
 				}
 
+				// a parent directory is fetched with GET: the method of the
+				// request that led to it may be a POST whose body it lacks
 				parentReq := &navigation.Request{
-					Method:       nr.Method,
+					Method:       http.MethodGet,
 					URL:          extractedParentURL,
 					Depth:        parentDepth,
 					RootHostname: nr.RootHostname,
@@ -707,7 +709,11 @@ func (s *Shared) AcceptRequest(crawlSession *CrawlSession, item interface{}) (re
 		return nil, false, false
 	}
 
-	if !s.Options.ValidatePath(req.URL) {
+	validatePath := s.Options.ValidateCrawlPath
+	if req.Attribute == utils.SourceMapAttribute {
+		validatePath = s.Options.ValidateSourceMapPath
+	}
+	if !validatePath(req.URL) {
 		gologger.Debug().Msgf("`%v` filtered path. skipping", req.URL)
 		return nil, false, false
 	}

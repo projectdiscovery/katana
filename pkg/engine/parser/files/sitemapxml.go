@@ -35,7 +35,8 @@ type sitemapXmlCrawler struct {
 
 // Visit visits the provided URL with file crawlers
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	URL = strings.TrimSuffix(URL, "/")
+	seedSitemap := seedPathSitemapURL(URL)
+	URL = originURL(URL)
 	root := rootHostname(URL)
 	// scope the seed fetch's redirects the same way referenced sitemaps are
 	// scoped: a cross-origin redirect must not feed another origin's sitemap
@@ -45,7 +46,37 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 			return r.scope(u, root)
 		})
 	}
-	return r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root, 0)
+	navigationRequests, err = r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root, 0)
+	if seedSitemap == "" {
+		return navigationRequests, err
+	}
+	// a seed with a path also gets the sitemap under that path, such as
+	// /app/sitemap.xml, next to the one at the root. One of them being
+	// missing is not an error as long as the other one was read.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return navigationRequests, ctxErr
+	}
+	seedRequests, seedErr := r.crawl(ctx, seedSitemap, root, 0)
+	navigationRequests = append(navigationRequests, seedRequests...)
+	if seedErr == nil {
+		err = nil
+	}
+	return navigationRequests, err
+}
+
+// seedPathSitemapURL returns the sitemap.xml under the path of the seed URL,
+// without its query or fragment, or "" when the seed has no path beyond the
+// root.
+func seedPathSitemapURL(URL string) string {
+	u, err := url.Parse(URL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if path == "" {
+		return ""
+	}
+	return u.Scheme + "://" + userinfoPrefix(u) + u.Host + path + "/sitemap.xml"
 }
 
 // rootHostname returns the hostname of the seed URL used for scope checks.

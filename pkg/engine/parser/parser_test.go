@@ -557,6 +557,117 @@ func TestScriptParsers(t *testing.T) {
 	})
 }
 
+func TestSourceMapParsers(t *testing.T) {
+	jsResp := func(rawURL, body string, header http.Header) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+
+	t.Run("comment queues the map next to the script", func(t *testing.T) {
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/app.min.js", "!function(){}();\n//# sourceMappingURL=app.min.js.map\n", nil))
+		require.Equal(t, []string{"https://example.com/static/app.min.js.map"}, urls(requests))
+		require.Equal(t, "js", requests[0].Tag)
+		require.Equal(t, "sourcemap", requests[0].Attribute)
+		require.Equal(t, "https://example.com/static/app.min.js", requests[0].Source)
+	})
+
+	t.Run("header wins over the comment", func(t *testing.T) {
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/app.min.js", "//# sourceMappingURL=app.min.js.map", http.Header{"Sourcemap": []string{"/maps/app.map"}}))
+		require.Equal(t, []string{"https://example.com/maps/app.map"}, urls(requests))
+	})
+
+	t.Run("data uri map is read in place", func(t *testing.T) {
+		body := "//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzQ29udGVudCI6WyJmZXRjaChcIi9hcGkvaW5saW5lXCIpIl19"
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/vendor.js", body, nil))
+		require.Equal(t, []string{"https://example.com/api/inline"}, urls(requests))
+		require.Equal(t, "sourcemap", requests[0].Tag)
+		require.Equal(t, "regex", requests[0].Attribute)
+	})
+
+	t.Run("stylesheets and pages are skipped", func(t *testing.T) {
+		require.Empty(t, scriptJSFileSourceMapParser(jsResp("https://example.com/site.css", "/*# sourceMappingURL=site.css.map */\n//# sourceMappingURL=site.css.map", nil)))
+		require.Empty(t, scriptJSFileSourceMapParser(jsResp("https://example.com/page", "//# sourceMappingURL=page.map", http.Header{"Content-Type": []string{"text/html"}})))
+	})
+
+	t.Run("extensionless js mime types are accepted", func(t *testing.T) {
+		for _, contentType := range []string{
+			"application/x-javascript",
+			"application/ecmascript; charset=utf-8",
+			"text/ecmascript",
+		} {
+			requests := scriptJSFileSourceMapParser(jsResp("https://example.com/bundle", "//# sourceMappingURL=bundle.map\n", http.Header{"Content-Type": []string{contentType}}))
+			require.Equal(t, []string{"https://example.com/bundle.map"}, urls(requests), contentType)
+			require.Equal(t, "sourcemap", requests[0].Attribute, contentType)
+		}
+	})
+
+	t.Run("sourcemap parser runs before regex parser to preserve sourcemap attribute on dedup", func(t *testing.T) {
+		p := NewResponseParser()
+		p.InitWithOptions(&Options{ScrapeJSResponses: true})
+		body := "const mapUrl = \"/static/app.min.js.map\";\n//# sourceMappingURL=/static/app.min.js.map\n"
+		requests := p.ParseResponse(jsResp("https://example.com/static/app.min.js", body, http.Header{"Content-Type": []string{"application/javascript"}}))
+		var firstMapReq *navigation.Request
+		for _, req := range requests {
+			if req.URL == "https://example.com/static/app.min.js.map" {
+				firstMapReq = req
+				break
+			}
+		}
+		require.NotNil(t, firstMapReq)
+		require.Equal(t, "sourcemap", firstMapReq.Attribute)
+	})
+
+	t.Run("map sources yield endpoints", func(t *testing.T) {
+		body := `{"version":3,"sources":["webpack:///src/api.ts","webpack:///src/admin.ts"],"sourcesContent":["export const users = () => fetch(\"/api/v2/internal/users\");","axios.post('/api/v2/admin/reset', body);"],"mappings":"AAAA"}`
+		requests := sourceMapParser(jsResp("https://example.com/static/app.min.js.map", body, nil))
+		require.ElementsMatch(t, []string{"https://example.com/api/v2/internal/users", "https://example.com/api/v2/admin/reset"}, urls(requests))
+		for _, req := range requests {
+			require.Equal(t, "sourcemap", req.Tag)
+			require.Equal(t, "regex", req.Attribute)
+			require.Equal(t, "https://example.com/static/app.min.js.map", req.Source)
+		}
+	})
+
+	t.Run("other json and broken maps yield nothing", func(t *testing.T) {
+		require.Empty(t, sourceMapParser(jsResp("https://example.com/api/data", `{"items":["/not/a/map"]}`, nil)))
+		require.Empty(t, sourceMapParser(jsResp("https://example.com/app.js.map", `{"version":3,"sourcesContent":["fetch('/api/cut`, nil)))
+	})
+}
+
+func TestOpenAPISpecParser(t *testing.T) {
+	newResp := func(rawURL, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body}
+	}
+
+	t.Run("spec endpoints resolve against the spec", func(t *testing.T) {
+		resp := newResp("https://example.com/docs/openapi.json", `{"openapi":"3.0.0","servers":[{"url":"/api"}],"paths":{"/users":{"get":{}},"/purge":{"delete":{}}}}`)
+		requests := openAPISpecParser(resp)
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://example.com/api/users", requests[0].URL)
+		require.Equal(t, "openapi", requests[0].Tag)
+		require.Equal(t, "path", requests[0].Attribute)
+		require.Equal(t, "https://example.com/docs/openapi.json", requests[0].Source)
+	})
+
+	t.Run("yaml needs a yaml path", func(t *testing.T) {
+		spec := "swagger: \"2.0\"\npaths:\n  /orders:\n    get: {}\n"
+		require.Len(t, openAPISpecParser(newResp("https://example.com/swagger.yaml", spec)), 1)
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/notes", spec)))
+	})
+
+	t.Run("other documents are ignored", func(t *testing.T) {
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/", `<html>swagger paths</html>`)))
+		require.Empty(t, openAPISpecParser(newResp("https://example.com/data.json", `{"paths":["/a"],"note":"openapi"}`)))
+	})
+}
+
 func TestRegexBodyParsers(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
 	t.Run("regexbody", func(t *testing.T) {
