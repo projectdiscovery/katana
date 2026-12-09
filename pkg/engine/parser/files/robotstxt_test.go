@@ -186,3 +186,94 @@ Disallow: /plain/
 		"http://localhost/plain/",
 	}, got)
 }
+
+func visitRobots(t *testing.T, handler http.HandlerFunc) []string {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "robotstxt").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	var urls []string
+	for _, r := range requests {
+		urls = append(urls, r.URL)
+	}
+	return urls
+}
+
+// A long line must not end the parsing: the directives after it still count.
+func TestRobotsTxtLongLineKeepsLaterDirectives(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "Disallow: /before\nX-Note: %s\nDisallow: /after\nSitemap: %s/sm.xml\n", strings.Repeat("a", 100<<10), "http://"+r.Host)
+	})
+	require.Contains(t, strings.Join(urls, " "), "/before")
+	require.Contains(t, strings.Join(urls, " "), "/after")
+}
+
+// robots.txt is read up to a size cap, not without limit.
+func TestRobotsTxtBodyIsCapped(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		line := "Disallow: /a\n"
+		for written := 0; written < 8<<20; written += len(line) {
+			if _, err := fmt.Fprint(w, line); err != nil {
+				return
+			}
+		}
+	})
+	require.NotEmpty(t, urls)
+	require.LessOrEqual(t, len(urls), (maxRobotsSize/len("Disallow: /a\n"))+1)
+}
+
+// The body of an error response is not a robots.txt.
+func TestRobotsTxtIgnoresErrorResponses(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, "Disallow: /from-the-error-page\n")
+	})
+	require.Empty(t, urls)
+}
+
+// robotsPadding returns comment lines that are exactly n bytes long.
+func robotsPadding(n int) string {
+	var b strings.Builder
+	for n > 0 {
+		line := n
+		if line > 1000 {
+			line = 1000
+			if n-line < 2 {
+				line = n - 2
+			}
+		}
+		b.WriteString("#" + strings.Repeat("x", line-2) + "\n")
+		n -= line
+	}
+	return b.String()
+}
+
+// A directive cut by the size cap is not a directive: "Disallow: /abcdef" cut
+// to "Disallow: /a" must not report /a.
+func TestRobotsTxtDirectiveCutByCapIsDropped(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, robotsPadding(maxRobotsSize-12)+"Disallow: /abcdef\nDisallow: /later\n")
+	})
+	require.Empty(t, urls)
+}
+
+// A last line without a newline is kept when the body ends before the cap.
+func TestRobotsTxtUnterminatedLastLineKept(t *testing.T) {
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "Disallow: /first\nDisallow: /last")
+	})
+	require.Len(t, urls, 2)
+	require.True(t, strings.HasSuffix(urls[1], "/last"), urls)
+}
+
+// A body that is exactly the cap long is complete: nothing is dropped.
+func TestRobotsTxtBodyExactlyAtCapKeepsLastLine(t *testing.T) {
+	tail := "Disallow: /edge"
+	urls := visitRobots(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, robotsPadding(maxRobotsSize-len(tail))+tail)
+	})
+	require.Len(t, urls, 1)
+	require.True(t, strings.HasSuffix(urls[0], "/edge"), urls)
+}
