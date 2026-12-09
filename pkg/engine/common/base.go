@@ -458,6 +458,21 @@ type hostRateLimitKey struct {
 	host    string
 }
 
+// TakeRateLimits waits for the global rate limits and the per-host rate limit
+// of host, for each one that is set.
+func (s *Shared) TakeRateLimits(host string) {
+	if s.Options == nil {
+		return
+	}
+	if s.Options.RateLimit != nil {
+		s.Options.RateLimit.Take()
+	}
+	if s.Options.RateLimitMinute != nil {
+		s.Options.RateLimitMinute.Take()
+	}
+	s.TakeHostRateLimit(host)
+}
+
 // TakeHostRateLimit takes one token for host, serializing initial bucket
 // creation so concurrent first requests to an unregistered host share one
 // AutoLimiter bucket.
@@ -828,11 +843,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			// bounded by Close() and acceptable.
 			takeDone := make(chan struct{})
 			go func() {
-				if s.Options.HostRateLimit != nil {
-					s.TakeHostRateLimit(reqHost)
-				} else if s.Options.RateLimit != nil {
-					s.Options.RateLimit.Take()
-				}
+				s.TakeRateLimits(reqHost)
 				close(takeDone)
 			}()
 			select {
@@ -916,11 +927,7 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	host := RequestHost(u.String(), "")
 	takeDone := make(chan struct{})
 	go func() {
-		if s.Options.HostRateLimit != nil {
-			s.TakeHostRateLimit(host)
-		} else if s.Options.RateLimit != nil {
-			s.Options.RateLimit.Take()
-		}
+		s.TakeRateLimits(host)
 		close(takeDone)
 	}()
 	select {
