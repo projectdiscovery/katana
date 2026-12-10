@@ -2,7 +2,9 @@ package utils
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -40,7 +42,7 @@ func ExtractBodyEndpoints(data string) []string {
 	matches := []string{}
 	unique := make(map[string]struct{})
 
-	relativeMatches := pageBodyRegex.FindAllStringSubmatch(unescapeJSONSlashes(data), -1)
+	relativeMatches := pageBodyRegex.FindAllStringSubmatch(unescapeURLChars(data), -1)
 	for _, match := range relativeMatches {
 		if len(match) < 2 {
 			continue
@@ -59,7 +61,7 @@ func ExtractRelativeEndpoints(data string) []string {
 	matches := []string{}
 	unique := make(map[string]struct{})
 
-	relativeMatches := relativeEndpointsRegex.FindAllStringSubmatch(resolveTemplateLiterals(unescapeJSONSlashes(data)), -1)
+	relativeMatches := relativeEndpointsRegex.FindAllStringSubmatch(resolveTemplateLiterals(unescapeURLChars(data)), -1)
 	for _, match := range relativeMatches {
 		if len(match) < 2 {
 			continue
@@ -74,8 +76,30 @@ func ExtractRelativeEndpoints(data string) []string {
 	return matches
 }
 
-// unescapeJSONSlashes turns JSON's escaped "\/" back into "/", otherwise the
-// backslash ends up in extracted paths and absolute URLs lose their scheme.
-func unescapeJSONSlashes(data string) string {
+// unescapeURLChars decodes the JSON and JS escapes that hide URL characters,
+// otherwise the backslash ends up in extracted paths and absolute URLs lose
+// their scheme: "\/" for "/", and \uXXXX escapes such as the "\u002F" that
+// serializers like the one behind Nuxt's __NUXT__ state write for every "/". Quotes, backslashes and other characters
+// that end a match stay escaped, so decoding never opens or closes a string.
+func unescapeURLChars(data string) string {
+	if strings.Contains(data, `\u`) {
+		data = unicodeEscapeRegex.ReplaceAllStringFunc(data, decodeURLCharEscape)
+	}
 	return strings.ReplaceAll(data, `\/`, "/")
+}
+
+// unicodeEscapeRegex takes the extra backslashes of an escape that is escaped
+// again, as in a JSON document held in a JS string literal.
+var unicodeEscapeRegex = regexp.MustCompile(`\\+u([0-9a-fA-F]{4})`)
+
+func decodeURLCharEscape(escape string) string {
+	code, err := strconv.ParseUint(escape[len(escape)-4:], 16, 16)
+	if err != nil || !isURLChar(rune(code)) {
+		return escape
+	}
+	return string(rune(code))
+}
+
+func isURLChar(r rune) bool {
+	return r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-._~:/?#[]@!$&()*+,;=%", r))
 }
