@@ -778,7 +778,10 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	next.Fragment = ""
 	key = next.String()
 	for _, nr := range found {
-		if nr.URL != key {
+		// a request carrying custom fields is not the same request as the
+		// Location one, even at the same URL: the fields are the only place
+		// its match survives, and the followed response may not repeat them
+		if nr.URL != key || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
