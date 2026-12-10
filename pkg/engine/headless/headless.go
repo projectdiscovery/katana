@@ -432,7 +432,10 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 	if protection == "" {
 		return
 	}
-	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
+	host := common.RespondingHost(resp, requested)
+	if common.ReportBlock(&h.blockWarned, host, protection, true) {
+		common.NotifyBlocked(h.options.Options, host, protection, common.BlockedURL(resp, requested))
+	}
 }
 
 // urlFingerprint is the -fsu link filter for dedupScope, nil when -fsu is off.
