@@ -96,6 +96,9 @@ func New(options *types.Options) (*Runner, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create crawler options")
 	}
+	// the -exclude policy is consulted for every discovered URL as well, so the
+	// crawler needs it, not just the seed check below
+	crawlerOptions.NetworkPolicy = networkPolicy
 	// Only the pure headless engine reports observed traffic.
 	if options.Headless || options.ChromeWSUrl != "" {
 		outputWriter, exportErr := export.Wrap(crawlerOptions.OutputWriter)

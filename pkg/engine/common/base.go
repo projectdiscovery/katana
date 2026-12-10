@@ -127,6 +127,16 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A host the -exclude policy denies is never requested, wherever it was
+		// discovered. The seed targets are checked in the runner; this is the
+		// gate for every link, redirect and form action the crawl uncovers.
+		if s.Options.NetworkPolicy != nil && !s.Options.NetworkPolicy.Validate(nr.URL) {
+			if s.Options.Options.OnSkipURL != nil {
+				s.Options.Options.OnSkipURL(nr.URL)
+			}
+			continue
+		}
+
 		reqUrl := s.uniqueKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
