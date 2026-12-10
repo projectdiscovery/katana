@@ -237,6 +237,26 @@ func cssURLTokenSpan(css string, start int) []int {
 		if i < len(css) {
 			i++
 		}
+		// After a quoted url() argument, CSS allows whitespace and comments
+		// before the closing ')'; a ')' inside a comment does not end the token.
+		for i < len(css) && css[i] != ')' {
+			if strings.HasPrefix(css[i:], "/*") {
+				end := strings.Index(css[i+2:], "*/")
+				if end < 0 {
+					return []int{start, len(css)}
+				}
+				i += 2 + end + 2
+				continue
+			}
+			if css[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i < len(css) {
+			i++
+		}
+		return []int{start, i}
 	}
 	for i < len(css) && css[i] != ')' {
 		if css[i] == '\\' {

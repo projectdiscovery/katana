@@ -145,6 +145,11 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
 			want: []string{"/img/*logo.png", "/ok.png"},
 		},
+		{
+			name: "a comment after a quoted url does not hide later image-set candidates",
+			css:  `.x{background:url("/a.png" /* ) ' */)} .ok{background:image-set("/ok.png" 1x)}`,
+			want: []string{"/ok.png"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
