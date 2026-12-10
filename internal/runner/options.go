@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -35,17 +36,6 @@ func validateOptions(options *types.Options) error {
 	}
 	if len(options.URLs) == 0 && !fileutil.HasStdin() {
 		return errkit.New("no inputs specified for crawler")
-	}
-
-	// Validate page load strategy
-	if options.PageLoadStrategy != "" {
-		validStrategies := []string{"heuristic", "load", "domcontentloaded", "networkidle", "none"}
-		if !slices.Contains(validStrategies, options.PageLoadStrategy) {
-			return errkit.New("invalid page-load-strategy: must be one of (heuristic, load, domcontentloaded, networkidle, none)")
-		}
-	} else {
-		// Default to heuristic
-		options.PageLoadStrategy = "heuristic"
 	}
 
 	// Disabling automatic form fill (-aff) for headless navigation due to incorrect implementation.
@@ -152,9 +142,34 @@ func validateOptions(options *types.Options) error {
 	if options.StalePages > 0 && (options.Headless || options.ChromeWSUrl != "") {
 		return errkit.New("-stale-pages is not supported by headless (-hl, -cwu) mode, use the standard or hybrid (-hh) engine")
 	}
+
+	// Overlay -crawl-strategy after headless mode is resolved (-al and -rf may enable it).
+	if err := types.ApplyCrawlStrategy(options); err != nil {
+		return err
+	}
+
+	// Validate page load strategy (after crawl-strategy may have set it)
+	if options.PageLoadStrategy != "" {
+		validStrategies := []string{"heuristic", "load", "domcontentloaded", "networkidle", "none"}
+		if !slices.Contains(validStrategies, options.PageLoadStrategy) {
+			return errkit.New("invalid page-load-strategy: must be one of (heuristic, load, domcontentloaded, networkidle, none)")
+		}
+	} else {
+		// Default to heuristic
+		options.PageLoadStrategy = "heuristic"
+	}
+
 	if (options.HeadlessOptionalArguments != nil || options.HeadlessNoSandbox || options.SystemChromePath != "" || options.UseInstalledChrome) &&
 		!options.Headless && !options.HeadlessHybrid {
 		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos, -sc or -scp are set")
+	}
+	if len(options.BlockResources) > 0 {
+		if !options.Headless && !options.HeadlessHybrid && options.ChromeWSUrl == "" {
+			return errkit.New("headless (-hl), hybrid (-hh) or -cwu mode is required if -block-resources is set")
+		}
+		if _, err := blocker.ResourceTypes(options.BlockResources); err != nil {
+			return errkit.Wrap(err, "invalid -block-resources")
+		}
 	}
 	if options.SystemChromePath != "" {
 		if !fileutil.FileExists(options.SystemChromePath) {

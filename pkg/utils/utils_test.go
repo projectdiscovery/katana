@@ -84,3 +84,36 @@ func TestExtractParentPaths(t *testing.T) {
 	urls := ExtractParentPaths("https://example.com/test/path/to/file.html")
 	require.ElementsMatch(t, []string{"https://example.com/test/path/to", "https://example.com/test/path", "https://example.com/test"}, urls, "could not extract correct parent paths")
 }
+
+func TestExtractParentPathsKeepsEscapedSegments(t *testing.T) {
+	cases := map[string][]string{
+		// an encoded slash, question mark or hash belongs to its segment
+		"https://example.com/a%2Fb/c/d":  {"https://example.com/a%2Fb/c", "https://example.com/a%2Fb"},
+		"https://example.com/a%3Fb/c/d":  {"https://example.com/a%3Fb/c", "https://example.com/a%3Fb"},
+		"https://example.com/a%23b/c/d":  {"https://example.com/a%23b/c", "https://example.com/a%23b"},
+		"https://example.com/my%20dir/f": {"https://example.com/my%20dir"},
+		"https://example.com/50%25/x/y":  {"https://example.com/50%25/x", "https://example.com/50%25"},
+	}
+	for in, want := range cases {
+		require.Equal(t, want, ExtractParentPaths(in), in)
+	}
+}
+
+func TestExtractParentPathsNormalizesSegments(t *testing.T) {
+	cases := map[string][]string{
+		"https://example.com//x//y":            {"https://example.com/x"},
+		"https://example.com/a/./b/../c/d":     {"https://example.com/a/c", "https://example.com/a"},
+		"https://example.com/a//b/./c/../d":    {"https://example.com/a/b", "https://example.com/a"},
+		"https://example.com/../../a/b":        {"https://example.com/a"},
+		"https://example.com:8443/x/y/z?q=1#f": {"https://example.com:8443/x/y", "https://example.com:8443/x"},
+	}
+	for in, want := range cases {
+		require.Equal(t, want, ExtractParentPaths(in), in)
+	}
+}
+
+func TestExtractParentPathsNeedsSchemeAndHost(t *testing.T) {
+	for _, in := range []string{"//example.com/a/b", "/a/b/c", "example.com/a/b/c", "https://example.com", "https://example.com/", "https://example.com/a"} {
+		require.Empty(t, ExtractParentPaths(in), in)
+	}
+}

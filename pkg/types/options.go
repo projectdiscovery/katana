@@ -144,6 +144,9 @@ type Options struct {
 	UseInstalledChrome bool
 	// ShowBrowser specifies whether the show the browser in headless mode
 	ShowBrowser bool
+	// BlockResources lists resource types (image, media, font) the headless
+	// browser does not download
+	BlockResources goflags.StringSlice
 	// HeadlessOptionalArguments specifies optional arguments to pass to Chrome
 	HeadlessOptionalArguments goflags.StringSlice
 	// HeadlessNoSandbox specifies if chrome should be start in --no-sandbox mode
@@ -224,6 +227,11 @@ type Options struct {
 	ExplosionBudget int
 	// ExplosionHamming is the simhash distance for explosion clustering (0 or less = 3)
 	ExplosionHamming int
+	// CrawlStrategy is fast|balanced|thorough (-crawl-strategy / -cstr); when set it fills unset headless cartography knobs
+	CrawlStrategy string
+	// ExplicitFlags records CLI flag names explicitly set by the user so
+	// presets like -crawl-strategy do not overwrite explicit flags.
+	ExplicitFlags map[string]bool `json:"-"`
 	// Debug
 	Debug bool
 	// TlsImpersonate enables experimental tls ClientHello randomization for standard crawler
