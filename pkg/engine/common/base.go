@@ -575,6 +575,23 @@ type CrawlSession struct {
 	redirects sync.Map
 }
 
+// Clone returns the session one visit runs with. It shares the crawl's
+// context, queue, http client and surface tracker, and starts with its own
+// browser and its own redirect bookkeeping. The session is never copied by
+// value: it holds a sync.Map, which must not be copied after first use.
+func (s *CrawlSession) Clone() *CrawlSession {
+	return &CrawlSession{
+		Ctx:        s.Ctx,
+		CancelFunc: s.CancelFunc,
+		URL:        s.URL,
+		Hostname:   s.Hostname,
+		Queue:      s.Queue,
+		HttpClient: s.HttpClient,
+		Browser:    s.Browser,
+		surface:    s.surface,
+	}
+}
+
 // inScopeSurface keeps the requests the crawl would follow: links it would not
 // follow, such as out of scope links and the logout links of an authenticated
 // crawl, are not surface of the target.
