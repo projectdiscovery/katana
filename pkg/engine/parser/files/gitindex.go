@@ -4,16 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
-	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
-	"github.com/projectdiscovery/utils/errkit"
 )
 
 // maxGitIndexSize caps how much of a .git/index is read. An index of tens of
@@ -33,59 +28,16 @@ type gitIndexCrawler struct {
 // Visit fetches /.git/index from the origin of URL and returns a request for
 // every path it tracks.
 func (g *gitIndexCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	URL = originURL(URL)
-	if g.scope != nil {
-		root := rootHostname(URL)
-		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
-			return g.scope(u, root)
-		})
+	file, err := fetchRootFile(ctx, g.httpclient, g.scope, URL, "/.git/index", sizeLimit(g.maxBodySize, maxGitIndexSize))
+	if err != nil || file == nil {
+		return nil, err
 	}
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, URL+"/.git/index", nil)
-	if err != nil {
-		return nil, errkit.Wrap(err, "gitindexcrawler: could not create request")
-	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
-
-	resp, err := g.httpclient.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		gologger.Debug().Msgf("gitindexcrawler: could not fetch %s: %v", URL+"/.git/index", err)
-		return nil, nil
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			gologger.Error().Msgf("Error closing response body: %v\n", err)
-		}
-	}()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(g.sizeLimit())))
-	if err != nil {
-		return nil, errkit.Wrap(err, "gitindexcrawler: could not read response")
-	}
-
-	navResp := &navigation.Response{
-		Depth:      2,
-		Resp:       resp,
-		StatusCode: resp.StatusCode,
-		Headers:    utils.FlattenHeaders(resp.Header),
-	}
-	for _, path := range parseGitIndex(body) {
+	for _, path := range parseGitIndex(file.body) {
 		if path = gitIndexPath(path); path != "" {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(path, resp.Request.URL.String(), "file", "gitindex", navResp))
+			navigationRequests = append(navigationRequests, file.request(path, "gitindex"))
 		}
 	}
 	return navigationRequests, nil
-}
-
-func (g *gitIndexCrawler) sizeLimit() int {
-	if g.maxBodySize > 0 && g.maxBodySize < maxGitIndexSize {
-		return g.maxBodySize
-	}
-	return maxGitIndexSize
 }
 
 // gitIndexPath turns a path from the index into an absolute URL path, or ""
