@@ -73,7 +73,7 @@ func getResponseFileName(storeResponseFolder, domain, URL, agent string) string 
 	return filepath.Join(folder, file)
 }
 
-func updateIndex(storeResponseFolder string, result *Result) error {
+func updateIndex(storeResponseFolder, fileName string, result *Result) error {
 	index, err := os.OpenFile(filepath.Join(storeResponseFolder, indexFile), os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
@@ -87,12 +87,7 @@ func updateIndex(storeResponseFolder string, result *Result) error {
 
 	builder := &bytes.Buffer{}
 
-	domain, err := getResponseHost(result.Request.URL)
-	if err != nil {
-		return err
-	}
-
-	builder.WriteString(getResponseFileName(storeResponseFolder, domain, result.Request.URL, resultAgent(result)))
+	builder.WriteString(fileName)
 	builder.WriteRune(' ')
 	builder.WriteString(result.Request.URL)
 	builder.WriteRune(' ')
@@ -100,7 +95,7 @@ func updateIndex(storeResponseFolder string, result *Result) error {
 	builder.WriteRune('\n')
 
 	if _, writeErr := index.Write(builder.Bytes()); writeErr != nil {
-		return errkit.Wrap(err, "output: could not update index")
+		return errkit.Wrap(writeErr, "output: could not update index")
 	}
 
 	return nil
