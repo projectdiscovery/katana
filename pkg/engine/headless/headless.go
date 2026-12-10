@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -222,6 +223,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
 		ChromiumPath:            h.options.Options.SystemChromePath,
 		MaxDepth:                h.options.Options.MaxDepth,
+		WaitRequest:             newWaitRequest(h.options),
 		ShowBrowser:             h.options.Options.ShowBrowser,
 		MaxCrawlDuration:        h.options.Options.CrawlDuration,
 		MaxFailureCount:         h.options.Options.MaxFailureCount,
@@ -505,4 +507,65 @@ func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope strin
 		})
 	}
 	return navigationRequests
+}
+
+// newWaitRequest returns the gate the headless crawl applies before each page
+// navigation: the -rl, -rlm and -hrl rate limits and the -rd delay. The
+// standard and hybrid engines apply them before every request; the browser
+// engine applied none of them, so a headless crawl ignored the limits the user
+// set. It returns nil when no limit is configured, so the crawl keeps its
+// current path in that case.
+func newWaitRequest(options *types.CrawlerOptions) func(context.Context, string) error {
+	if options == nil || options.Options == nil {
+		return nil
+	}
+	if options.RateLimit == nil && options.RateLimitMinute == nil && options.HostRateLimit == nil && options.Options.Delay == 0 {
+		return nil
+	}
+	var hostBuckets sync.Map
+
+	return func(ctx context.Context, host string) error {
+		if options.RateLimit != nil || options.RateLimitMinute != nil || options.HostRateLimit != nil {
+			// Take() blocks until the limiter grants a token. It is raced
+			// against the crawl context so a cancelled crawl does not wait
+			// for the next tick, the same way the shared crawl loop does it.
+			done := make(chan struct{})
+			go func() {
+				if options.RateLimit != nil {
+					options.RateLimit.Take()
+				}
+				if options.RateLimitMinute != nil {
+					options.RateLimitMinute.Take()
+				}
+				if options.HostRateLimit != nil {
+					// the first take for a host creates its bucket, and
+					// concurrent first takes share it
+					key := strings.ToLower(host)
+					val, _ := hostBuckets.LoadOrStore(key, &sync.Once{})
+					took := false
+					val.(*sync.Once).Do(func() {
+						_ = options.HostRateLimit.Take(key)
+						took = true
+					})
+					if !took {
+						_ = options.HostRateLimit.Take(key)
+					}
+				}
+				close(done)
+			}()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-done:
+			}
+		}
+		if options.Options.Delay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(options.Options.Delay) * time.Second):
+			}
+		}
+		return nil
+	}
 }

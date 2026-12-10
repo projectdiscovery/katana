@@ -118,6 +118,10 @@ type Options struct {
 	// URLFingerprint maps a link target to its similar-URL key (-fsu), so
 	// links sharing a key are followed once. Nil follows every link.
 	URLFingerprint func(rawURL string) string
+	// WaitRequest, when set, applies the crawl request limits (-rl, -rlm,
+	// -hrl and -rd) before a page navigation. The browser engine made no such
+	// wait, so those controls were ignored in headless mode.
+	WaitRequest func(ctx context.Context, host string) error
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
 	RewalkSample int
@@ -403,6 +407,14 @@ func (c *Crawler) Crawl(URL string) error {
 
 			if c.options.MaxDepth > 0 && action.Depth > c.options.MaxDepth {
 				continue
+			}
+
+			// A navigation is a request to the site, so the crawl's request
+			// limits apply to it as they do in the standard and hybrid engines.
+			if c.options.WaitRequest != nil && action.Type == types.ActionTypeLoadURL {
+				if err := c.options.WaitRequest(ctx, hostOfAction(action)); err != nil {
+					continue
+				}
 			}
 
 			page, err := c.launcher.GetPageFromPool()
@@ -1034,4 +1046,18 @@ var logoutPattern = regexp.MustCompile(`(?i)(log[\s-]?out|sign[\s-]?out|signout|
 func isLogoutPage(element *types.HTMLElement) bool {
 	return logoutPattern.MatchString(element.TextContent) ||
 		logoutPattern.MatchString(element.Attributes["href"])
+}
+
+// hostOfAction returns the host a navigation action requests, for the
+// per-host rate limit. A URL that does not parse has no host, which the
+// per-host limiter treats as its own bucket.
+func hostOfAction(action *types.Action) string {
+	if action == nil || action.Input == "" {
+		return ""
+	}
+	parsed, err := url.Parse(action.Input)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
 }
