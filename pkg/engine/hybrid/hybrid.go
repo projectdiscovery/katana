@@ -373,9 +373,9 @@ func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.Do
 			case browser := <-browserCh:
 				defer func() { browserCh <- browser }()
 
-				session := *crawlSession
+				session := crawlSession.Clone()
 				session.Browser = browser
-				c.visit(&session, req, inScope, doRequest)
+				c.visit(session, req, inScope, doRequest)
 			}
 		}(req, inScope)
 	}
