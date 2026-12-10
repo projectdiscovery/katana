@@ -57,3 +57,30 @@ func TestHTMLInlineReferenceParsers(t *testing.T) {
 		})
 	}
 }
+
+// A candidate can contain the letters "url(" itself, and a comment or an
+// escaped parenthesis is not syntax. None of them may change which arguments
+// image-set() is read from.
+func TestCSSImageSetMatchingSurvivesTextThatLooksLikeSyntax(t *testing.T) {
+	tests := []struct {
+		name string
+		css  string
+		want []string
+	}{
+		{
+			name: "quoted candidate containing url(",
+			css:  `.a{background-image:image-set("img/myurl(1).png" 1x, url("/img/b.png") 2x)}`,
+			want: []string{"/img/b.png", "img/myurl(1).png"},
+		},
+		{
+			name: "quote inside a comment",
+			css:  `.a{background-image:image-set("img/a.png" 1x)} /* " */ .b{background-image:image-set("img/b.png" 1x)}`,
+			want: []string{"img/a.png", "img/b.png"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.ElementsMatch(t, test.want, cssReferenceURLs(test.css))
+		})
+	}
+}

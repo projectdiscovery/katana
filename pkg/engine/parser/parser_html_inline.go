@@ -136,14 +136,59 @@ func decodeJSEscapes(value string) string {
 // CSS text, without data: URIs and bare fragments
 func cssReferenceURLs(css string) []string {
 	var urls []string
+	// url( inside a quoted string is text, not a function: a candidate such as
+	// "img/myurl(1).png" must not yield a reference to 1.
+	strings := cssStringSpans(css)
 	for _, regex := range []*regexp.Regexp{cssURLRegex, cssImportRegex} {
-		for _, match := range regex.FindAllStringSubmatch(css, -1) {
-			if value := decodeCSSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
+		for _, match := range regex.FindAllStringSubmatchIndex(css, -1) {
+			if isInsideSpans(strings, match[0]) {
+				continue
+			}
+			// firstSubmatch skips the whole match, which it keeps in its first slot
+			groups := []string{css[match[0]:match[1]]}
+			for i := 2; i < len(match); i += 2 {
+				if match[i] < 0 {
+					groups = append(groups, "")
+					continue
+				}
+				groups = append(groups, css[match[i]:match[i+1]])
+			}
+			if value := decodeCSSEscapes(firstSubmatch(groups)); isCrawlableReference(value) {
 				urls = append(urls, value)
 			}
 		}
 	}
 	return append(urls, cssImageSetReferences(css)...)
+}
+
+// cssStringSpans returns the [start,end) spans of the quoted strings in a CSS
+// text, with comments and escapes taken into account.
+func cssStringSpans(css string) [][]int {
+	var spans [][]int
+	for i := 0; i < len(css); i++ {
+		switch {
+		case css[i] == '\\':
+			i++
+		case strings.HasPrefix(css[i:], "/*"):
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				return spans
+			}
+			i += 2 + end + 1
+		case css[i] == '"' || css[i] == '\'':
+			quote := css[i]
+			start := i
+			i++
+			for i < len(css) && css[i] != quote {
+				if css[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			spans = append(spans, []int{start, i + 1})
+		}
+	}
+	return spans
 }
 
 // cssImageSetReferences returns the images an image-set() function selects
@@ -166,8 +211,15 @@ func cssImageSetReferences(css string) []string {
 		if !ok {
 			continue
 		}
-		args := cssURLRegex.ReplaceAllString(css[open+1:close], "")
+		args := css[open+1 : close]
+		// A url(...) argument is already read by cssURLRegex, and its text is
+		// left in place: a candidate can contain the letters "url(" itself, and
+		// cutting the function out would rewrite the candidate around it.
+		urlSpans := cssURLRegex.FindAllStringIndex(args, -1)
 		for _, match := range cssStringRegex.FindAllStringSubmatchIndex(args, -1) {
+			if isInsideSpans(urlSpans, match[0]) {
+				continue
+			}
 			// type("image/avif") names a format, not a file
 			if isCSSFunctionArgument(args, match[0], "type(") {
 				continue
@@ -205,8 +257,18 @@ func cssParenthesisCloses(css string) map[int]int {
 	closes := make(map[int]int)
 	var open []int
 	for i := 0; i < len(css); i++ {
-		switch css[i] {
-		case '"', '\'':
+		switch {
+		case css[i] == '\\':
+			// an escaped character is text, not syntax: \\( is not a function
+			i++
+		case strings.HasPrefix(css[i:], "/*"):
+			// a comment is not CSS: a quote or a parenthesis in it is text
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				return closes
+			}
+			i += 2 + end + 1
+		case css[i] == '"' || css[i] == '\'':
 			quote := css[i]
 			i++
 			for i < len(css) && css[i] != quote {
@@ -215,9 +277,9 @@ func cssParenthesisCloses(css string) map[int]int {
 				}
 				i++
 			}
-		case '(':
+		case css[i] == '(':
 			open = append(open, i)
-		case ')':
+		case css[i] == ')':
 			if n := len(open); n > 0 {
 				closes[open[n-1]] = i
 				open = open[:n-1]
@@ -225,6 +287,16 @@ func cssParenthesisCloses(css string) map[int]int {
 		}
 	}
 	return closes
+}
+
+// isInsideSpans reports whether pos falls inside one of the [start,end) spans.
+func isInsideSpans(spans [][]int, pos int) bool {
+	for _, span := range spans {
+		if pos >= span[0] && pos < span[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // isCrawlableReference filters values that are not a URL to request
