@@ -803,6 +803,17 @@ func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTM
 	if !ok || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
 		return ErrElementNotVisible
 	}
+	// the gate judged the element as it was collected; this loads the live href,
+	// which the page can rewrite in between, so the target that is loaded is
+	// judged as well, with the classifier the gate used for a link
+	if !c.options.AllowDestructiveActions && isDestructiveURL(target) {
+		c.logger.Debug("Skipping hidden link whose live target looks destructive",
+			slog.String("url", target),
+		)
+		// an intentional skip, like the other destructive gates: the action ends
+		// here, but it is not a failure that counts against MaxFailureCount
+		return nil
+	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err != nil {
 		return err
 	}
