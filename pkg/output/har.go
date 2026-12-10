@@ -65,6 +65,15 @@ func harRedactURL(raw string) string {
 	if err != nil {
 		return raw
 	}
+	// url.Values rejects ";" separators and silently drops those pairs, so a
+	// token there would survive. Redact every pair from the raw text instead.
+	if strings.Contains(parsed.RawQuery, ";") {
+		if redacted := harRedactRawQuery(parsed.RawQuery); redacted != parsed.RawQuery {
+			parsed.RawQuery = redacted
+			return parsed.String()
+		}
+		return raw
+	}
 	query := parsed.Query()
 	if !harRedactValues(query) {
 		return raw
@@ -124,28 +133,63 @@ func harRedactPostData(body, contentType string) string {
 }
 
 func harRedactRawForm(body string) string {
-	parts := strings.Split(body, "&")
-	changed := false
-	for i, part := range parts {
+	return harRedactRawPairs(body, "&")
+}
+
+func harRedactRawQuery(raw string) string {
+	return harRedactRawPairs(raw, "&;")
+}
+
+// harRedactRawPairs redacts the values of sensitive names in a raw "k=v" list.
+// It keeps the separators it saw, so text that url.ParseQuery cannot read still
+// loses its secrets. The raw string is returned unchanged when nothing matches.
+func harRedactRawPairs(raw, separators string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	start := 0
+	for i := 0; i <= len(raw); i++ {
+		if i < len(raw) && !strings.ContainsRune(separators, rune(raw[i])) {
+			continue
+		}
+		part := raw[start:i]
 		key, _, hasEq := strings.Cut(part, "=")
 		decodedKey, err := url.QueryUnescape(key)
 		if err != nil {
 			decodedKey = key
 		}
-		if !harSensitiveParam(decodedKey) {
-			continue
-		}
-		if hasEq {
-			parts[i] = key + "=" + url.QueryEscape(harRedacted)
+		if hasEq && harSensitiveParam(decodedKey) {
+			b.WriteString(key)
+			b.WriteByte('=')
+			b.WriteString(url.QueryEscape(harRedacted))
 		} else {
-			parts[i] = key
+			b.WriteString(part)
 		}
-		changed = true
+		if i < len(raw) {
+			b.WriteByte(raw[i])
+		}
+		start = i + 1
 	}
-	if !changed {
-		return body
+	return b.String()
+}
+
+// harGuessContentType names a body's format when the recorded headers carry no
+// Content-Type. Go drops that header from the request that follows a 302/303
+// redirect, but the crawler still records the original POST body, so redaction
+// must still know what it holds.
+func harGuessContentType(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var probe any
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&probe); err == nil {
+			return "application/json"
+		}
 	}
-	return strings.Join(parts, "&")
+	if strings.Contains(body, "=") {
+		return "application/x-www-form-urlencoded"
+	}
+	return ""
 }
 
 func harRedactJSON(value any) bool {
@@ -342,9 +386,13 @@ func (w *harWriter) entry(result *Result) harEntry {
 	}
 	if result.Request.Body != "" {
 		contentType := harHeaderValue(request.Headers, "Content-Type")
+		redactType := contentType
+		if redactType == "" {
+			redactType = harGuessContentType(result.Request.Body)
+		}
 		request.PostData = &harPostData{
 			MimeType: contentType,
-			Text:     harRedactPostData(result.Request.Body, contentType),
+			Text:     harRedactPostData(result.Request.Body, redactType),
 		}
 	}
 

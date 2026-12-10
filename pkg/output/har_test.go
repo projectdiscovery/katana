@@ -244,3 +244,38 @@ func TestHARWriterPreservesLargeJSONIntegers(t *testing.T) {
 	require.NotNil(t, postData)
 	require.Equal(t, `{"id":12345678901234567891,"token":"[REDACTED]"}`, postData.Text)
 }
+
+func TestHARWriterRedactsSemicolonQueryValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/p?token=abc;q=1", "ok")
+	result.Response.Resp.Request.Header.Del("Content-Type")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	entry := readHAR(t, path).Log.Entries[0]
+	require.Equal(t, "http://example.com/p?token=%5BREDACTED%5D;q=1", entry.Request.URL)
+}
+
+func TestHARWriterRedactsBodyWithoutContentType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	form := harResult("http://example.com/login", "ok")
+	form.Request.Method = http.MethodPost
+	form.Request.Body = "username=bob&password=hunter2"
+	require.NoError(t, writer.Write(form))
+
+	doc := harResult("http://example.com/api", "ok")
+	doc.Request.Method = http.MethodPost
+	doc.Request.Body = `{"user":"bob","token":"abc"}`
+	require.NoError(t, writer.Write(doc))
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, 2)
+	require.Equal(t, "password=%5BREDACTED%5D&username=bob", entries[0].Request.PostData.Text)
+	require.Equal(t, `{"token":"[REDACTED]","user":"bob"}`, entries[1].Request.PostData.Text)
+}
