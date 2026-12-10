@@ -691,6 +691,7 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 		})
 	}
 	patterns = append(patterns, blocker.Patterns(b.launcher.opts.BlockResources)...)
+	patterns = append(patterns, blocker.NavigationPattern())
 	err := proto.FetchEnable{Patterns: patterns}.Call(sessionPage)
 	if err != nil {
 		return errors.Wrap(err, "could not enable fetch domain")
@@ -719,6 +720,13 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 					}.Call(page)
 					return
 				}
+			}
+
+			if isFetchRequestStage(e) && blocker.IsOutOfScopeNavigation(page, e, b.launcher.opts.CookieURL, b.launcher.opts.ScopeValidator) {
+				if err := blocker.Fail(page, e); err != nil {
+					slog.Warn("fetchFailRequest failed", "error", err)
+				}
+				return
 			}
 
 			if isFetchRequestStage(e) && slices.Contains(b.launcher.opts.BlockResources, e.ResourceType) {
