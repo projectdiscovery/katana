@@ -139,3 +139,64 @@ func TestHARWriterSkipsFilteredResults(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, "http://example.com/page", entries[0].Request.URL)
 }
+
+func TestHARWriterRedactsSensitiveQueryValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(harResult("http://example.com/cb?access_token=abc123&state=s", "ok")))
+	require.NoError(t, writer.Close())
+
+	entry := readHAR(t, path).Log.Entries[0]
+	require.Equal(t, "http://example.com/cb?access_token=%5BREDACTED%5D&state=s", entry.Request.URL)
+	require.Equal(t, []harNameValue{{"access_token", harRedacted}, {"state", "s"}}, entry.Request.QueryString)
+}
+
+func TestHARWriterRedactsSensitiveFormValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/login", "ok")
+	result.Request.Method = http.MethodPost
+	result.Request.Body = "username=bob&password=hunter2"
+	result.Response.Resp.Request.Method = http.MethodPost
+	result.Response.Resp.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.Equal(t, "password=%5BREDACTED%5D&username=bob", postData.Text)
+}
+
+func TestHARWriterRedactsSensitiveJSONValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/api", "ok")
+	result.Request.Method = http.MethodPost
+	result.Request.Body = `{"user":"bob","payload":{"token":"abc","realm":"x"},"items":[{"api_key":"k"}]}`
+	result.Response.Resp.Request.Method = http.MethodPost
+	result.Response.Resp.Request.Header.Set("Content-Type", "application/json")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.Equal(t, `{"items":[{"api_key":"[REDACTED]"}],"payload":{"realm":"x","token":"[REDACTED]"},"user":"bob"}`, postData.Text)
+}
+
+func TestHARWriterKeepsPublicParameters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/search?q=x&page=2", "ok")
+	result.Request.Body = "q=x&page=2"
+	result.Response.Resp.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	entry := readHAR(t, path).Log.Entries[0]
+	require.Equal(t, "http://example.com/search?q=x&page=2", entry.Request.URL)
+	require.Equal(t, "q=x&page=2", entry.Request.PostData.Text)
+}
