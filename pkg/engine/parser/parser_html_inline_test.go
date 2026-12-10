@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,6 +83,59 @@ func TestCSSImageSetMatchingSurvivesTextThatLooksLikeSyntax(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			require.ElementsMatch(t, test.want, cssReferenceURLs(test.css))
+		})
+	}
+}
+
+// The CSS scan has to agree with CSS tokenization on where a string, a comment
+// and a url token end, or a candidate next to one of them is lost or invented.
+func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
+	tests := []struct {
+		name string
+		css  string
+		want []string
+	}{
+		{
+			name: "unterminated string ends at the newline",
+			css:  ".bad{content:'broken\n}.ok{background:url(/ok.png)}",
+			want: []string{"/ok.png"},
+		},
+		{
+			name: "a quote inside a comment is not a string",
+			css:  `.a{background-image:image-set("a.png" 1x /* " */, "b.png" 2x)}`,
+			want: []string{"a.png", "b.png"},
+		},
+		{
+			name: "a comment before a type() argument",
+			css:  `.a{background-image:image-set("a.png" type(/* note */ "image/avif"))}`,
+			want: []string{"a.png"},
+		},
+		{
+			name: "a /* inside an unquoted url is not a comment",
+			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
+			want: []string{"/img/*logo.png", "/ok.png"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.ElementsMatch(t, test.want, cssReferenceURLs(test.css))
+		})
+	}
+}
+
+// The string and url spans are walked in order rather than searched per match,
+// so a long attribute costs one pass instead of one pass per candidate.
+func BenchmarkCSSReferenceURLsWithStrings(b *testing.B) {
+	for _, n := range []int{2000, 4000, 8000} {
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			sb.WriteString(`.a{background:url("/a.png");content:'x'}`)
+		}
+		css := sb.String()
+		b.Run(fmt.Sprintf("pairs_%d", n), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_ = cssReferenceURLs(css)
+			}
 		})
 	}
 }
