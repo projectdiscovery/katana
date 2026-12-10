@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -112,4 +113,61 @@ func TestCustomHeadersStayInScope(t *testing.T) {
 	rawMu.Lock()
 	defer rawMu.Unlock()
 	require.Contains(t, rawMain, "X-Api-Key: secret", "request dump must show the custom header")
+}
+
+// TestCustomHeadersSkipOtherPortOutsideScope loads a script from another port
+// of the seed host while the in-scope pattern admits only the seed's port. The
+// host matches, but the URL is outside the crawl scope and not on the seed's
+// origin, so the -H values must not be sent to it.
+func TestCustomHeadersSkipOtherPortOutsideScope(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var main, other seen
+	otherSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other.record(r, "X-Api-Key")
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = w.Write([]byte("var z = 1;"))
+	}))
+	defer otherSite.Close()
+
+	mainSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		main.record(r, "X-Api-Key")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<html><body><script src="%s/other.js"></script></body></html>`, otherSite.URL)
+	}))
+	defer mainSite.Close()
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:          1,
+		FieldScope:        "fqdn",
+		BodyReadSize:      math.MaxInt,
+		Timeout:           10,
+		TimeStable:        1,
+		Concurrency:       1,
+		Parallelism:       1,
+		RateLimit:         150,
+		Strategy:          "depth-first",
+		Headless:          true,
+		HeadlessNoSandbox: true,
+		CustomHeaders:     []string{"X-Api-Key: secret"},
+		Scope:             []string{regexp.QuoteMeta(mainSite.URL)},
+		OnResult:          func(output.Result) {},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	require.NoError(t, crawler.Crawl(mainSite.URL))
+
+	v, ok := main.get("/")
+	require.True(t, ok, "the seed was not requested")
+	require.Equal(t, "secret", v, "the seed request must carry the custom header")
+
+	v, ok = other.get("/other.js")
+	require.True(t, ok, "the script on the other port was not requested")
+	require.Empty(t, v, "custom header sent to a URL outside the crawl scope")
 }

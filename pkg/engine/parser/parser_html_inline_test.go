@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,5 +57,130 @@ func TestHTMLInlineReferenceParsers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, parseHTMLURLs(t, tc.html))
 		})
+	}
+}
+
+// A candidate can contain the letters "url(" itself, and a comment or an
+// escaped parenthesis is not syntax. None of them may change which arguments
+// image-set() is read from.
+func TestCSSImageSetMatchingSurvivesTextThatLooksLikeSyntax(t *testing.T) {
+	tests := []struct {
+		name string
+		css  string
+		want []string
+	}{
+		{
+			name: "quoted candidate containing url(",
+			css:  `.a{background-image:image-set("img/myurl(1).png" 1x, url("/img/b.png") 2x)}`,
+			want: []string{"/img/b.png", "img/myurl(1).png"},
+		},
+		{
+			name: "quote inside a comment",
+			css:  `.a{background-image:image-set("img/a.png" 1x)} /* " */ .b{background-image:image-set("img/b.png" 1x)}`,
+			want: []string{"img/a.png", "img/b.png"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.ElementsMatch(t, test.want, cssReferenceURLs(test.css))
+		})
+	}
+}
+
+// The CSS scan has to agree with CSS tokenization on where a string, a comment
+// and a url token end, or a candidate next to one of them is lost or invented.
+func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
+	tests := []struct {
+		name string
+		css  string
+		want []string
+	}{
+		{
+			name: "unterminated string ends at the newline",
+			css:  ".bad{content:'broken\n}.ok{background:url(/ok.png)}",
+			want: []string{"/ok.png"},
+		},
+		{
+			name: "a quote inside a comment is not a string",
+			css:  `.a{background-image:image-set("a.png" 1x /* " */, "b.png" 2x)}`,
+			want: []string{"a.png", "b.png"},
+		},
+		{
+			name: "a comment before a type() argument",
+			css:  `.a{background-image:image-set("a.png" type(/* note */ "image/avif"))}`,
+			want: []string{"a.png"},
+		},
+		{
+			name: "a line continuation inside a quoted url joins the two halves",
+			css:  ".a{background:url(\"/im\\\ng.png\")}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a line continuation inside an image-set string joins the two halves",
+			css:  ".a{background-image:image-set(\"/im\\\ng.png\" 1x)}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "an @import inside a url argument is text",
+			css:  ".a{background:url(\"/@import 'fake.css'\")}",
+			want: []string{"/@import 'fake.css'"},
+		},
+		{
+			name: "a trailing line continuation leaves no backslash in the url",
+			css:  ".a{background:url(\"/img.png\\\n\")}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a trailing line continuation leaves no backslash in an @import",
+			css:  "@import \"/img.css\\\n\";",
+			want: []string{"/img.css"},
+		},
+		{
+			name: "a line continuation inside an unquoted url joins the two halves",
+			css:  ".a{background:url(/im\\\ng.png)}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a /* inside an unquoted url is not a comment",
+			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
+			want: []string{"/img/*logo.png", "/ok.png"},
+		},
+		{
+			name: "a comment after a quoted url does not hide later image-set candidates",
+			css:  `.x{background:url("/a.png" /* ) ' */)} .ok{background:image-set("/ok.png" 1x)}`,
+			want: []string{"/ok.png"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.ElementsMatch(t, test.want, cssReferenceURLs(test.css))
+		})
+	}
+}
+
+// The string and url spans are walked in order rather than searched per match,
+// so a long attribute costs one pass instead of one pass per candidate.
+func BenchmarkCSSReferenceURLsWithStrings(b *testing.B) {
+	for _, n := range []int{2000, 4000, 8000} {
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			sb.WriteString(`.a{background:url("/a.png");content:'x'}`)
+		}
+		css := sb.String()
+		b.Run(fmt.Sprintf("pairs_%d", n), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_ = cssReferenceURLs(css)
+			}
+		})
+	}
+}
+
+// a long list of quoted image-set arguments must not cost the square of its
+// length: the descriptor check reads the preceding token from one pass
+func BenchmarkCSSImageSetQuotedArguments(b *testing.B) {
+	css := "image-set(" + strings.Repeat("\"x\" ", 20000) + ")"
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = cssReferenceURLs(css)
 	}
 }

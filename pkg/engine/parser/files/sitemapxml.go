@@ -2,6 +2,7 @@ package files
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/xml"
@@ -18,6 +19,7 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/html/charset"
 )
 
 // maxSitemapDepth limits how deeply nested sitemap references
@@ -26,6 +28,57 @@ const maxSitemapDepth = 3
 
 // errOutOfScope is returned when a referenced sitemap is outside the crawl scope.
 var errOutOfScope = errors.New("sitemapcrawler: sitemap is out of scope")
+
+// fetchedSitemapsKey carries the sitemaps already fetched for one known files
+// run, shared by every visitor of the run. A sitemap index can list itself, or
+// sitemaps that list each other, and each reference would otherwise be fetched
+// again at every level.
+type fetchedSitemapsKey struct{}
+
+// sitemapEntry is what a fetched sitemap gave. The nested references are kept
+// so a sitemap first reached at a depth that cut its descendants can be
+// expanded again from a shallower one without fetching it twice.
+type sitemapEntry struct {
+	// depth is the shallowest depth the sitemap was expanded from
+	depth    int
+	nested   []string
+	resp     *http.Response
+	reported map[string]struct{}
+}
+
+// withFetchedSitemaps adds an empty set to ctx unless it holds one. The
+// crawlers fetch sequentially, so the set needs no lock.
+func withFetchedSitemaps(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, fetchedSitemapsKey{}, map[string]*sitemapEntry{})
+}
+
+// sitemapCacheKey drops the fragment, which is not sent to the server, so
+// references that differ only by it share one entry. The query is kept.
+func sitemapCacheKey(requestURL string) string {
+	if i := strings.IndexByte(requestURL, '#'); i >= 0 {
+		return requestURL[:i]
+	}
+	return requestURL
+}
+
+// fetchedSitemap returns the entry of requestURL when it was fetched before.
+func fetchedSitemap(ctx context.Context, requestURL string) *sitemapEntry {
+	fetched, _ := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry)
+	return fetched[sitemapCacheKey(requestURL)]
+}
+
+// markFetched records requestURL as fetched from depth, before the request is
+// made so a failed fetch is not repeated either.
+func markFetched(ctx context.Context, requestURL string, depth int) *sitemapEntry {
+	entry := &sitemapEntry{depth: depth, reported: map[string]struct{}{}}
+	if fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
+		fetched[sitemapCacheKey(requestURL)] = entry
+	}
+	return entry
+}
 
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
@@ -37,6 +90,7 @@ type sitemapXmlCrawler struct {
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	seedSitemap := seedPathSitemapURL(URL)
 	URL = originURL(URL)
+	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	// scope the seed fetch's redirects the same way referenced sitemaps are
 	// scoped: a cross-origin redirect must not feed another origin's sitemap
@@ -46,7 +100,7 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 			return r.scope(u, root)
 		})
 	}
-	navigationRequests, err = r.crawl(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root, 0)
+	navigationRequests, err = r.fetchSeedSitemap(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root)
 	if seedSitemap == "" {
 		return navigationRequests, err
 	}
@@ -56,7 +110,7 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return navigationRequests, ctxErr
 	}
-	seedRequests, seedErr := r.crawl(ctx, seedSitemap, root, 0)
+	seedRequests, seedErr := r.fetchSeedSitemap(ctx, seedSitemap, root)
 	navigationRequests = append(navigationRequests, seedRequests...)
 	if seedErr == nil {
 		err = nil
@@ -77,6 +131,15 @@ func seedPathSitemapURL(URL string) string {
 		return ""
 	}
 	return u.Scheme + "://" + userinfoPrefix(u) + u.Host + path + "/sitemap.xml"
+}
+
+// fetchSeedSitemap reads one seed sitemap, reusing the entry of a sitemap that
+// was already fetched in this run instead of requesting it again.
+func (r *sitemapXmlCrawler) fetchSeedSitemap(ctx context.Context, seed, root string) ([]*navigation.Request, error) {
+	if entry := fetchedSitemap(ctx, seed); entry != nil {
+		return r.revisit(ctx, entry, root, 0)
+	}
+	return r.crawl(ctx, seed, root, 0)
 }
 
 // rootHostname returns the hostname of the seed URL used for scope checks.
@@ -105,6 +168,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
+	// a sitemap that was already fetched has already given its URLs
+	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
+		return r.revisit(ctx, entry, root, depth)
+	}
 	if err := r.limit.wait(ctx, requestURL); err != nil {
 		return nil, err
 	}
@@ -122,6 +189,10 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
+	}
+	entry := fetchedSitemap(ctx, requestURL)
+	if entry == nil {
+		entry = markFetched(ctx, requestURL, depth)
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
@@ -148,11 +219,32 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		}
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(strings.Trim(url.Loc, " \t\n"), resp.Request.URL.String(), "file", "sitemapxml", navResp))
 	}
+	entry.resp = resp
 	for _, nested := range sitemap.Sitemap {
-		nestedURL := strings.Trim(nested.Loc, " \t\n")
-		if nestedURL == "" {
-			continue
+		if nestedURL := strings.Trim(nested.Loc, " \t\n"); nestedURL != "" {
+			entry.nested = append(entry.nested, nestedURL)
 		}
+	}
+	nestedRequests, err := r.expand(ctx, entry, root, depth)
+	return append(navigationRequests, nestedRequests...), err
+}
+
+// revisit handles a sitemap that was fetched before. Its own URLs were already
+// returned, but when the earlier visit was deeper it may have cut descendants
+// that this shallower one can still reach, so the nested references are
+// followed again from the cached data, without another request.
+func (r *sitemapXmlCrawler) revisit(ctx context.Context, entry *sitemapEntry, root string, depth int) ([]*navigation.Request, error) {
+	if depth >= entry.depth {
+		return nil, nil
+	}
+	entry.depth = depth
+	return r.expand(ctx, entry, root, depth)
+}
+
+// expand follows the nested sitemap references of a fetched sitemap.
+func (r *sitemapXmlCrawler) expand(ctx context.Context, entry *sitemapEntry, root string, depth int) (navigationRequests []*navigation.Request, err error) {
+	resp := entry.resp
+	for _, nestedURL := range entry.nested {
 		if err := ctx.Err(); err != nil {
 			return navigationRequests, err
 		}
@@ -160,6 +252,10 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		if errors.Is(err, errOutOfScope) {
 			// return out of scope entries without visiting them so they
 			// can still be displayed as out of scope results
+			if _, done := entry.reported[nestedURL]; done {
+				continue
+			}
+			entry.reported[nestedURL] = struct{}{}
 			navResp := &navigation.Response{
 				Depth:      2,
 				Resp:       resp,
@@ -201,13 +297,162 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 			return nil, errkit.Wrap(err, "sitemapcrawler: could not read gzip sitemap")
 		}
 		defer func() { _ = gz.Close() }()
-		reader = io.LimitReader(gz, maxSitemapSize)
+		// read one byte past the cap to tell a body that ends exactly at it
+		reader = io.LimitReader(gz, maxSitemapSize+1)
 	} else {
-		reader = buffered
+		// the same cap as a decompressed file: a sitemap is at most 50MB
+		reader = io.LimitReader(buffered, maxSitemapSize+1)
 	}
-	sitemap := sitemapStruct{}
-	if err := xml.NewDecoder(reader).Decode(&sitemap); err != nil {
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+	counter := &byteCounter{r: reader}
+	buffered2 := bufio.NewReader(counter)
+	// the sitemap protocol also allows a plain text sitemap with one URL per line
+	if first, ok := firstNonSpaceByte(buffered2); ok && first != '<' {
+		return readTextSitemap(buffered2, counter), nil
 	}
-	return &sitemap, nil
+	return decodeSitemap(buffered2)
+}
+
+// decodeSitemap reads the entries one by one. A sitemap that ends early, as one
+// cut at the size cap does, keeps the entries decoded before the cut instead of
+// losing all of them; it is an error only when nothing could be decoded.
+func decodeSitemap(reader io.Reader) (*sitemapStruct, error) {
+	sitemap := &sitemapStruct{}
+	decoder := xml.NewDecoder(reader)
+	// sitemaps declared as ISO-8859-1, windows-1252 and similar would
+	// otherwise fail with "Decoder.CharsetReader is nil"
+	decoder.CharsetReader = charset.NewReaderLabel
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			if err == io.EOF && depth == 0 {
+				return sitemap, nil
+			}
+			if len(sitemap.URLs)+len(sitemap.Sitemap) > 0 {
+				return sitemap, nil
+			}
+			return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			depth++
+			// entries are the direct children of the root element
+			if depth != 2 || (element.Name.Local != "url" && element.Name.Local != "sitemap") {
+				continue
+			}
+			var entry parsedURL
+			if err := decoder.DecodeElement(&entry, &element); err != nil {
+				if len(sitemap.URLs)+len(sitemap.Sitemap) > 0 {
+					return sitemap, nil
+				}
+				return nil, errkit.Wrap(err, "sitemapcrawler: could not decode xml")
+			}
+			depth--
+			if element.Name.Local == "url" {
+				sitemap.URLs = append(sitemap.URLs, entry)
+			} else {
+				sitemap.Sitemap = append(sitemap.Sitemap, entry)
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+// firstNonSpaceByte peeks the first byte that is not whitespace or part of a
+// UTF-8 byte order mark, without consuming anything.
+func firstNonSpaceByte(r *bufio.Reader) (byte, bool) {
+	skip := 0
+	if head, _ := r.Peek(3); len(head) == 3 && head[0] == 0xef && head[1] == 0xbb && head[2] == 0xbf {
+		skip = 3
+	}
+	for n := skip + 1; n <= 4096; n++ {
+		buf, _ := r.Peek(n)
+		if len(buf) < n {
+			return 0, false
+		}
+		switch b := buf[n-1]; b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		default:
+			return b, true
+		}
+	}
+	return 0, false
+}
+
+// byteCounter counts the bytes read through it.
+type byteCounter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *byteCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// maxSitemapLine is the longest text sitemap line that is read. A longer line
+// is not a URL worth keeping and is skipped, without losing the other lines.
+const maxSitemapLine = 1 << 20
+
+// readTextSitemap reads a plain text sitemap, one URL per line. Like an XML
+// sitemap cut at the size cap, it keeps the URLs read before an overlong line,
+// and it drops a last line that the cap cut off, which is only part of a URL.
+func readTextSitemap(reader *bufio.Reader, counter *byteCounter) *sitemapStruct {
+	sitemap := &sitemapStruct{}
+	first := true
+	for {
+		line, tooLong, terminated, err := readLimitedLine(reader, maxSitemapLine)
+		if len(line) > 0 || tooLong || terminated {
+			// an unterminated last line is complete only at a genuine EOF
+			cut := !terminated && (!errors.Is(err, io.EOF) || counter.n > maxSitemapSize)
+			if !tooLong && !cut {
+				text := strings.TrimSpace(string(line))
+				if first {
+					text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+				}
+				if hasHTTPScheme(text) {
+					sitemap.URLs = append(sitemap.URLs, parsedURL{Loc: text})
+				}
+			}
+			first = false
+		}
+		if err != nil {
+			return sitemap
+		}
+	}
+}
+
+// hasHTTPScheme reports whether s starts with http:// or https:// in any case.
+func hasHTTPScheme(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// readLimitedLine reads one line without its newline, keeping at most limit
+// bytes. The rest of a longer line is read and dropped, and tooLong is set.
+func readLimitedLine(r *bufio.Reader, limit int) (line []byte, tooLong, terminated bool, err error) {
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		if !tooLong {
+			line = append(line, chunk...)
+			if len(line) > limit {
+				tooLong = true
+				line = nil
+			}
+		}
+		switch {
+		case rerr == nil:
+			if !tooLong {
+				line = bytes.TrimRight(line, "\r\n")
+			}
+			return line, tooLong, true, nil
+		case errors.Is(rerr, bufio.ErrBufferFull):
+			continue
+		default:
+			return line, tooLong, false, rerr
+		}
+	}
 }

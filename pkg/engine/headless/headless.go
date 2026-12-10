@@ -138,27 +138,6 @@ func newLogger(options *types.CrawlerOptions) *slog.Logger {
 	return logger
 }
 
-// validateHostScopeFunc is validateScopeFunc without the URL pattern rules.
-func validateHostScopeFunc(h *Headless, URL string) browser.ScopeValidator {
-	parsedURL, err := url.Parse(URL)
-	if err != nil {
-		return func(string) bool { return true }
-	}
-	rootHostname := parsedURL.Hostname()
-
-	return func(s string) bool {
-		if h.options.ScopeManager == nil {
-			return true
-		}
-		parsed, err := url.Parse(s)
-		if err != nil {
-			return false
-		}
-		validated, err := h.options.ScopeManager.ValidateHost(parsed, rootHostname)
-		return err == nil && validated
-	}
-}
-
 func validateScopeFunc(h *Headless, URL string) browser.ScopeValidator {
 	parsedURL, err := url.Parse(URL)
 	if err != nil {
@@ -253,7 +232,6 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		MaxBrowsers:             1,
 		PageMaxTimeout:          30 * time.Second,
 		ScopeValidator:          scopeValidator,
-		HostScopeValidator:      validateHostScopeFunc(h, URL),
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
 		RootURL:                 URL,
@@ -432,7 +410,10 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 	if protection == "" {
 		return
 	}
-	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
+	host := common.RespondingHost(resp, requested)
+	if common.ReportBlock(&h.blockWarned, host, protection, true) {
+		common.NotifyBlocked(h.options.Options, host, protection, common.BlockedURL(resp, requested))
+	}
 }
 
 // urlFingerprint is the -fsu link filter for dedupScope, nil when -fsu is off.

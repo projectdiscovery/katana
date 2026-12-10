@@ -136,3 +136,35 @@ func TestExtractEndpointsUnescapesJSONSlashes(t *testing.T) {
 	assert.ElementsMatch(t, []string{"http://example.com/a/x.html", "/a/rel.html"}, ExtractBodyEndpoints(data))
 	assert.ElementsMatch(t, []string{"http://example.com/a/x.html", "/a/rel.html"}, ExtractRelativeEndpoints(data))
 }
+
+func TestExtractEndpointsDecodesUnicodeEscapes(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		expected []string
+	}{
+		{"escaped slashes", `{link:"\u002Fapi\u002Fproducts\u002Fitem"}`, []string{"/api/products/item"}},
+		{"lowercase hex", `{link:"\u002fapi\u002forders"}`, []string{"/api/orders"}},
+		{"absolute url", `{api:"https:\u002F\u002Fexample.com\u002Fv1\u002Fusers"}`, []string{"https://example.com/v1/users"}},
+		{"query characters", `{u:"\u002Fsearch.php\u003Fq=1\u0026page=2"}`, []string{"/search.php?q=1&page=2"}},
+		{"double escaped inside a JS string", `JSON.parse('{"cart":"\\u002Fapi\\u002Fcart"}')`, []string{"/api/cart"}},
+		{"double escaped inside a double-quoted JS string", `JSON.parse("{\"cart\":\"\\u002Fapi\\u002Fcart\"}")`, []string{"/api/cart"}},
+		{"escaped dollar before brace does not become template syntax", "fetch(`/search.php?q=prefix\\u0024{token}&page=1`)", []string{"/search.php?q=prefix\\u0024{token}&page=1"}},
+		{"escaped slash before genuine template interpolation", "fetch(`/api\\u002Fusers\\u002F${id}`)", []string{"/api/users/"}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tc.expected, ExtractRelativeEndpoints(tc.input))
+		})
+	}
+}
+
+func TestExtractBodyEndpointsDecodesUnicodeEscapes(t *testing.T) {
+	data := `<script>window.__NUXT__={a:"\u002Fapi\u002Fitems.json",b:"http:\u002F\u002Fexample.com\u002Fx\u002Fy"}</script>`
+
+	assert.ElementsMatch(t, []string{"/api/items.json", "http://example.com/x/y"}, ExtractBodyEndpoints(data))
+}
+
+func TestUnescapeURLCharsKeepsDelimiterEscapes(t *testing.T) {
+	assert.Equal(t, `"/a\u0022/b\u0027\u005c\u003c\u0020"`, unescapeURLChars(`"\u002Fa\u0022\/b\u0027\u005c\u003c\u0020"`))
+}

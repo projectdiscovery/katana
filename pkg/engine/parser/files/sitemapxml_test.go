@@ -4,10 +4,12 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -227,4 +229,226 @@ func TestKnownFilesKeepsPartialResultsOnError(t *testing.T) {
 	require.Error(t, err)
 	require.Len(t, requests, 1)
 	require.Equal(t, ts.URL+"/admin", requests[0].URL)
+}
+
+func TestSitemapIndexReferencingItselfIsFetchedOnce(t *testing.T) {
+	var hits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		var sb strings.Builder
+		sb.WriteString(`<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&sb, "<sitemap><loc>%s/sitemap.xml</loc></sitemap>", ts.URL)
+		}
+		sb.WriteString(`</sitemapindex>`)
+		_, _ = w.Write([]byte(sb.String()))
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	_, _ = New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.EqualValues(t, 1, hits.Load(), "a sitemap that is already fetched is not fetched again")
+}
+
+// A sitemap listed by two parents gives its URLs once, not once per parent.
+func TestSitemapSharedChildIsFetchedOnce(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/a.xml</loc></sitemap><sitemap><loc>%[1]s/b.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/a.xml", "/b.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%s/child.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, childHits.Load())
+	require.Len(t, requests, 1)
+}
+
+// countingReader serves a urlset of about 80MB that is never closed and counts
+// the bytes read from it.
+type countingReader struct {
+	read    int64
+	started bool
+	chunk   []byte
+	left    []byte
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.read >= 80<<20 {
+		return 0, io.EOF
+	}
+	if len(c.left) == 0 {
+		if !c.started {
+			c.started = true
+			c.left = []byte(`<urlset>`)
+		} else {
+			c.left = c.chunk
+		}
+	}
+	n := copy(p, c.left)
+	c.left = c.left[n:]
+	c.read += int64(n)
+	return n, nil
+}
+
+// A plain XML sitemap is read up to the same cap as a gzip one, not without
+// limit.
+func TestSitemapXmlParseReaderStopsAtTheSizeCap(t *testing.T) {
+	src := &countingReader{chunk: []byte(`<url><loc>https://example.com/a/b/c</loc></url>`)}
+	sitemap, err := parseReader(src)
+	require.NoError(t, err, "a sitemap over the cap keeps what was read before the cut")
+	require.NotEmpty(t, sitemap.URLs)
+	require.LessOrEqual(t, src.read, int64(maxSitemapSize)+64<<10, "bytes read past the cap")
+}
+
+// A sitemap first reached too deep to follow its references, and later reached
+// from a shallower one, still gives its descendants, and is fetched once.
+func TestSitemapXmlDescendantsKeptWhenReachedShallowerLater(t *testing.T) {
+	var hits sync.Map
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := hits.LoadOrStore(r.URL.Path, new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
+		index := func(children ...string) {
+			var b strings.Builder
+			b.WriteString("<sitemapindex>")
+			for _, c := range children {
+				fmt.Fprintf(&b, "<sitemap><loc>%s%s</loc></sitemap>", ts.URL, c)
+			}
+			b.WriteString("</sitemapindex>")
+			_, _ = fmt.Fprint(w, b.String())
+		}
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			index("/a.xml", "/c.xml")
+		case "/a.xml":
+			index("/b.xml")
+		case "/b.xml":
+			index("/c.xml")
+		case "/c.xml":
+			index("/d.xml")
+		case "/d.xml":
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page-d</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.Len(t, requests, 1, "page-d is reachable at depth 2 through the seed's own reference to c")
+	for _, path := range []string{"/c.xml", "/d.xml"} {
+		n, _ := hits.Load(path)
+		require.EqualValues(t, 1, n.(*atomic.Int32).Load(), path)
+	}
+}
+
+// robots.txt and sitemap.xml are visited one after the other in one run and
+// share the record of fetched sitemaps.
+func TestKnownFilesFetchesASitemapOnceAcrossVisitors(t *testing.T) {
+	var sitemapHits atomic.Int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = fmt.Fprintf(w, "User-agent: *\nSitemap: %s/sitemap.xml\n", ts.URL)
+		case "/sitemap.xml":
+			sitemapHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	_, err := New(client, "").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sitemapHits.Load())
+}
+
+// A sitemap that ends in the middle of an entry keeps the entries before it.
+func TestSitemapXmlParseReaderKeepsEntriesBeforeTheCut(t *testing.T) {
+	sitemap, err := parseReader(strings.NewReader(`<urlset><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url><url><loc>https://exa`))
+	require.NoError(t, err)
+	require.Equal(t, []parsedURL{{Loc: "https://example.com/a"}, {Loc: "https://example.com/b"}}, sitemap.URLs)
+
+	_, err = parseReader(strings.NewReader(`<urlset><url><loc>https://exa`))
+	require.Error(t, err, "nothing to keep is still an error")
+}
+
+func TestSitemapReferencesDifferingOnlyByFragmentAreFetchedOnce(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml#a</loc></sitemap><sitemap><loc>%[1]s/child.xml#b</loc></sitemap><sitemap><loc>%[1]s/child.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	_, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, childHits.Load(), "the fragment is not sent, so these are one sitemap")
+}
+
+func TestSitemapReferencesDifferingByQueryAreFetchedSeparately(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml?p=1</loc></sitemap><sitemap><loc>%[1]s/child.xml?p=2</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page%s</loc></url></urlset>`, ts.URL, r.URL.Query().Get("p"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, childHits.Load())
+	require.Len(t, requests, 2)
+}
+
+func TestInvalidSitemapFragmentDoesNotBlockValidChild(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml#%%zz</loc></sitemap><sitemap><loc>%[1]s/child.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, childHits.Load())
+	require.Len(t, requests, 1)
 }
