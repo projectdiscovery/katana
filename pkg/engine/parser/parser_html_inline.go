@@ -14,13 +14,17 @@ var (
 	// cssURLRegex matches url(...) with an optional quote. A CSS escape (\20 ,
 	// \2e, \/) can sit inside the value, and the space that ends a hex escape
 	// is part of it, so the value is read as tokens and decoded afterwards.
-	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]))*))\s*\)`)
+	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]|\r\n|[\n\r\f]))*))\s*\)`)
 	// cssImportRegex matches @import "..." and @import '...'; the url(...)
 	// form is found by cssURLRegex
-	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')`)
+	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)')`)
+	// cssImageSetRegex matches the opening of an image-set() function, with
+	// the -webkit- prefix browsers accept too
+	cssImageSetRegex = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\(`)
 	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
-	// optional whitespace, or any other character after the backslash
-	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))`)
+	// optional whitespace, any other character after the backslash, or a line
+	// continuation, which a string keeps as nothing at all
+	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n])|(\r\n|\r|\n|\f))`)
 	// jsEscapeRegex matches one JavaScript string escape
 	jsEscapeRegex = regexp.MustCompile(`\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([\s\S]))`)
 	// handlerNavigationRegex matches the navigations an inline event handler
@@ -80,7 +84,7 @@ func endsExpression(rest string) bool {
 func firstSubmatch(match []string) string {
 	for _, group := range match[1:] {
 		if group != "" {
-			return strings.TrimSpace(group)
+			return group
 		}
 	}
 	return ""
@@ -98,6 +102,11 @@ func decodeCSSEscapes(value string) string {
 				return string(rune(code))
 			}
 			return "\uFFFD"
+		}
+		if match[3] != "" {
+			// a backslash before a newline continues the string, so it stands
+			// for nothing and the two halves are one reference
+			return ""
 		}
 		return match[2]
 	})
@@ -127,18 +136,302 @@ func decodeJSEscapes(value string) string {
 	})
 }
 
-// cssReferenceURLs returns the url(...) and @import targets of a CSS text,
-// without data: URIs and bare fragments
+// cssScan is what one pass over a CSS text finds: the quoted strings, the
+// comments and the url(...) tokens, as [start,end) spans.
+type cssScan struct {
+	strings  [][]int
+	comments [][]int
+	urls     [][]int
+}
+
+// scanCSS finds the quoted strings, comments and url(...) tokens of a CSS text
+// in one pass. A quote inside a comment opens nothing, a /* inside an unquoted
+// url is part of the URL, and a string that reaches an unescaped newline ends
+// there, as CSS tokenization ends a bad string.
+func scanCSS(css string) cssScan {
+	var scan cssScan
+	for i := 0; i < len(css); {
+		switch {
+		case css[i] == '\\':
+			i += 2
+		case strings.HasPrefix(css[i:], "/*"):
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				scan.comments = append(scan.comments, []int{i, len(css)})
+				return scan
+			}
+			span := []int{i, i + 2 + end + 2}
+			scan.comments = append(scan.comments, span)
+			i = span[1]
+		case css[i] == '"' || css[i] == '\'':
+			span := cssStringSpan(css, i)
+			scan.strings = append(scan.strings, span)
+			i = span[1]
+		case hasURLFunction(css, i):
+			span := cssURLTokenSpan(css, i)
+			scan.urls = append(scan.urls, span)
+			i = span[1]
+		default:
+			i++
+		}
+	}
+	return scan
+}
+
+// cssStringSpan returns the span of the string that starts at start. A string
+// not closed on its line ends at the newline, which is where CSS tokenization
+// ends a bad string, so the text after it is CSS again.
+func cssStringSpan(css string, start int) []int {
+	quote := css[start]
+	for i := start + 1; i < len(css); i++ {
+		switch css[i] {
+		case '\\':
+			i++
+		case quote:
+			return []int{start, i + 1}
+		case '\n':
+			return []int{start, i}
+		}
+	}
+	return []int{start, len(css)}
+}
+
+// hasURLFunction reports whether a url( function starts at i. A longer name
+// ending in url(, such as myurl(, is a different function.
+func hasURLFunction(css string, i int) bool {
+	if len(css) < i+4 || !strings.EqualFold(css[i:i+4], "url(") {
+		return false
+	}
+	return i == 0 || !isCSSNameByte(css[i-1])
+}
+
+// isCSSNameByte reports whether b can appear in a CSS name, which is what
+// decides whether url( starts a function or ends a longer name.
+func isCSSNameByte(b byte) bool {
+	switch {
+	case b == '-' || b == '_':
+		return true
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	}
+	return false
+}
+
+// cssURLTokenSpan returns the span of the url(...) token that starts at start,
+// closing parenthesis included. Its contents are not comments, so a /* in an
+// unquoted URL is part of the URL.
+func cssURLTokenSpan(css string, start int) []int {
+	i := start + 4
+	for i < len(css) && strings.IndexByte(" \t\r\n\f", css[i]) >= 0 {
+		i++
+	}
+	if i < len(css) && (css[i] == '"' || css[i] == '\'') {
+		quote := css[i]
+		i++
+		for i < len(css) && css[i] != quote {
+			if css[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i < len(css) {
+			i++
+		}
+		// After a quoted url() argument, CSS allows whitespace and comments
+		// before the closing ')'; a ')' inside a comment does not end the token.
+		for i < len(css) && css[i] != ')' {
+			if strings.HasPrefix(css[i:], "/*") {
+				end := strings.Index(css[i+2:], "*/")
+				if end < 0 {
+					return []int{start, len(css)}
+				}
+				i += 2 + end + 2
+				continue
+			}
+			if css[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i < len(css) {
+			i++
+		}
+		return []int{start, i}
+	}
+	for i < len(css) && css[i] != ')' {
+		if css[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	if i < len(css) {
+		i++
+	}
+	return []int{start, i}
+}
+
+// cssSyntaxMask returns css with the text of comments, strings and url(...)
+// tokens blanked, so a scan for structure sees only syntax. Indexes are kept.
+func cssSyntaxMask(css string) []byte {
+	mask := []byte(css)
+	scan := scanCSS(css)
+	for _, spans := range [][][]int{scan.comments, scan.strings, scan.urls} {
+		for _, span := range spans {
+			for i := span[0]; i < span[1] && i < len(mask); i++ {
+				mask[i] = ' '
+			}
+		}
+	}
+	return mask
+}
+
+// cssReferenceURLs returns the url(...), @import and image-set() targets of a
+// CSS text, without data: URIs and bare fragments
 func cssReferenceURLs(css string) []string {
 	var urls []string
+	// url( inside a quoted string is text, not a function: a candidate such as
+	// "img/myurl(1).png" must not yield a reference to 1. Both lists are walked
+	// in order, so the check costs one cursor rather than one pass per match.
+	scan := scanCSS(css)
 	for _, regex := range []*regexp.Regexp{cssURLRegex, cssImportRegex} {
-		for _, match := range regex.FindAllStringSubmatch(css, -1) {
-			if value := decodeCSSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
+		stringCursor, urlCursor := 0, 0
+		for _, match := range regex.FindAllStringSubmatchIndex(css, -1) {
+			for stringCursor < len(scan.strings) && scan.strings[stringCursor][1] <= match[0] {
+				stringCursor++
+			}
+			if stringCursor < len(scan.strings) && match[0] >= scan.strings[stringCursor][0] {
+				continue
+			}
+			// the argument of a url() is a url, not a rule: an @import inside
+			// it is text, and the url match itself starts at the span start
+			for urlCursor < len(scan.urls) && scan.urls[urlCursor][1] <= match[0] {
+				urlCursor++
+			}
+			if urlCursor < len(scan.urls) && match[0] > scan.urls[urlCursor][0] && match[0] < scan.urls[urlCursor][1] {
+				continue
+			}
+			// firstSubmatch skips the whole match, which it keeps in its first slot
+			groups := []string{css[match[0]:match[1]]}
+			for i := 2; i < len(match); i += 2 {
+				if match[i] < 0 {
+					groups = append(groups, "")
+					continue
+				}
+				groups = append(groups, css[match[i]:match[i+1]])
+			}
+			// decode before trimming: a capture that ends with a line
+			// continuation would otherwise keep the backslash it stands for
+			if value := strings.TrimSpace(decodeCSSEscapes(firstSubmatch(groups))); isCrawlableReference(value) {
+				urls = append(urls, value)
+			}
+		}
+	}
+	return append(urls, cssImageSetReferences(css)...)
+}
+
+// cssImageSetReferences returns the images an image-set() function selects
+// between. An argument is either a url(...), which cssURLRegex already finds,
+// or a quoted string, which no other pattern in this file reads.
+//
+// The arguments of every function come from one pass over the text: the close of
+// each opening parenthesis is recorded as it is met, so a long attribute costs
+// one walk rather than one walk per candidate. The quoted strings are read from
+// the same scan that knows about comments and url tokens, so a quote in a
+// comment is not a candidate and a url( inside a candidate is not a function.
+func cssImageSetReferences(css string) []string {
+	matches := cssImageSetRegex.FindAllStringIndex(css, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	closes := cssParenthesisCloses(css)
+	var urls []string
+	for _, match := range matches {
+		open := match[1] - 1
+		close, ok := closes[open]
+		if !ok {
+			continue
+		}
+		args := css[open+1 : close]
+		scan := scanCSS(args)
+		mask := string(cssSyntaxMask(args))
+		// the token before each position, from one forward pass: looking back
+		// over the blanked strings per argument costs the square of the text
+		before := cssPrecedingTokens(mask)
+		urlCursor := 0
+		for _, span := range scan.strings {
+			for urlCursor < len(scan.urls) && scan.urls[urlCursor][1] <= span[0] {
+				urlCursor++
+			}
+			if urlCursor < len(scan.urls) && span[0] >= scan.urls[urlCursor][0] {
+				// the argument of a url(), already read by cssURLRegex
+				continue
+			}
+			// type("image/avif") names a format, not a file, and a comment may
+			// sit between the function name and its argument
+			if isCSSFunctionArgument(mask, before, span[0], "type(") {
+				continue
+			}
+			value := args[span[0]+1 : span[1]]
+			if span[1]-span[0] > 1 && args[span[1]-1] == args[span[0]] {
+				value = args[span[0]+1 : span[1]-1]
+			}
+			if value := decodeCSSEscapes(value); isCrawlableReference(value) {
 				urls = append(urls, value)
 			}
 		}
 	}
 	return urls
+}
+
+// cssPrecedingTokens returns, for every position of css, the index of the last
+// non-space byte before it, or -1 when there is none.
+func cssPrecedingTokens(css string) []int {
+	before := make([]int, len(css)+1)
+	last := -1
+	for i := 0; i < len(css); i++ {
+		before[i] = last
+		if strings.IndexByte(" \t\n\r\f", css[i]) < 0 {
+			last = i
+		}
+	}
+	before[len(css)] = last
+	return before
+}
+
+// isCSSFunctionArgument reports whether the token at pos in css is the argument
+// of the named CSS function, reading the token before it from the table the
+// caller built in one pass.
+func isCSSFunctionArgument(css string, before []int, pos int, function string) bool {
+	if pos < 0 || pos >= len(before) {
+		return false
+	}
+	end := before[pos] + 1
+	if end < len(function) {
+		return false
+	}
+	return strings.EqualFold(css[end-len(function):end], function)
+}
+
+// cssParenthesisCloses records the index of the parenthesis that closes each
+// opening parenthesis of css, in one pass over the syntax only: a parenthesis
+// in a comment, a string or a url token is text, and the close of an opening
+// parenthesis that has none in the text is left out.
+func cssParenthesisCloses(css string) map[int]int {
+	mask := cssSyntaxMask(css)
+	closes := make(map[int]int)
+	var open []int
+	for i := 0; i < len(mask); i++ {
+		switch mask[i] {
+		case '(':
+			open = append(open, i)
+		case ')':
+			if n := len(open); n > 0 {
+				closes[open[n-1]] = i
+				open = open[:n-1]
+			}
+		}
+	}
+	return closes
 }
 
 // isCrawlableReference filters values that are not a URL to request
@@ -324,7 +617,7 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 						match[g] = attribute.Val[loc[2*g]:loc[2*g+1]]
 					}
 				}
-				if value := decodeJSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
+				if value := strings.TrimSpace(decodeJSEscapes(firstSubmatch(match))); isCrawlableReference(value) {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, goquery.NodeName(item), attribute.Key, resp))
 				}
 			}
