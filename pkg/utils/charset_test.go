@@ -40,6 +40,14 @@ func TestDecodeTextBody(t *testing.T) {
 		require.Equal(t, `<a href="/x">x</a>`, DecodeTextBody(body, "text/html; charset=utf-8"))
 	})
 
+	t.Run("a stateful encoding is decoded even when its bytes are ascii", func(t *testing.T) {
+		// ISO-2022-JP writes 世界 as ESC $ B @ $ 3 & ESC ( B: every byte is
+		// ASCII, so the body being valid UTF-8 says nothing about the text.
+		body := "<a href=\"/\x1b$B@$3&\x1b(B\">x</a>"
+		decoded := DecodeTextBody(body, "text/html; charset=iso-2022-jp")
+		require.Contains(t, decoded, `href="/世界"`)
+	})
+
 	t.Run("a utf-8 body is returned as it is", func(t *testing.T) {
 		body := `<html><body><a href="/中文">x</a></body></html>`
 		require.Equal(t, body, DecodeTextBody(body, "text/html; charset=utf-8"))

@@ -113,6 +113,14 @@ func needsCharsetDecoding(content, contentType string) bool {
 	if enc == encoding.Nop || strings.EqualFold(name, "utf-8") {
 		return false
 	}
+	// A stateful encoding such as ISO-2022-JP writes its non-ASCII text between
+	// escape sequences, so a body of it can be all ASCII and still not be the
+	// text the page means: 世界 is ESC $ B @ $ 3 & ESC ( B. An escape byte
+	// therefore rules out the shortcut, whatever the rest of the bytes look
+	// like.
+	if strings.ContainsRune(content, 0x1b) {
+		return true
+	}
 	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(content) {
 		return false
 	}
