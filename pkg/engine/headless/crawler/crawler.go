@@ -513,9 +513,6 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		currentPageHash = newPageHash
 	}
 
-	// FIXME: TODO: Restrict the navigation using scope manager and only
-	// proceed with actions if the scope is allowed
-
 	// Check the action and do actions based on action type
 	if c.diagnostics != nil {
 		if err := c.diagnostics.LogAction(action); err != nil {

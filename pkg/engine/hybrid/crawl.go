@@ -128,6 +128,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	} else {
 		patterns = append(patterns, blocker.Patterns(c.blockedResources)...)
 	}
+	patterns = append(patterns, blocker.NavigationPattern())
 	pageRouter.SetPattern(patterns...)
 
 	xhrRequests := []navigation.Request{}
@@ -136,6 +137,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	handlerPage, cancelHandlers := page.WithCancel()
 	waitRouter := pageRouter.Start(func(e *proto.FetchRequestPaused) error {
 		if e.ResponseStatusCode == nil && e.ResponseErrorReason == "" {
+			inScope := func(u string) bool { return c.ValidateScope(u, s.Hostname) }
+			if blocker.IsOutOfScopeNavigation(handlerPage, e, s.URL.String(), inScope) {
+				return blocker.Fail(handlerPage, e)
+			}
 			if slices.Contains(c.blockedResources, e.ResourceType) {
 				return blocker.Fail(handlerPage, e)
 			}
