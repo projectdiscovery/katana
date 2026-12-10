@@ -148,6 +148,11 @@ func TestSurfaceBodyParamNamesReadTheBodyNotTheContentType(t *testing.T) {
 	xmlDocument := &navigation.Request{Method: "POST", URL: "https://example.com/api", Body: "<root><a>1</a></root>", Headers: map[string]string{"Content-Type": "text/xml"}}
 	require.Empty(t, bodyParamNames(xmlDocument))
 
+	// a generated form whose first control starts with [ encodes a body that
+	// opens with [ and still names its fields
+	bracketed := &navigation.Request{Method: "POST", URL: "https://example.com/form", Tag: "form", Body: "[foo]=1&bar=2", Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}}
+	require.ElementsMatch(t, []string{"[foo]", "bar"}, bodyParamNames(bracketed))
+
 	// an escaped name is one field, whichever reading finds it
 	escaped := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a+b=1", Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}}
 	require.Equal(t, []string{"a b"}, bodyParamNames(escaped))

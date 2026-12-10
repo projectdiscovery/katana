@@ -91,8 +91,13 @@ func bodyParamNames(nr *navigation.Request) []string {
 		}
 		return names
 	}
-	if document := strings.TrimLeft(nr.Body, " \t\r\n\f"); strings.HasPrefix(document, "{") || strings.HasPrefix(document, "[") {
-		return nil
+	// a generated form always url-encodes its body, and ParamEncode leaves a
+	// name's brackets unescaped, so a form whose first control is [foo] opens
+	// with [ and is still a form
+	if nr.Tag != "form" {
+		if document := strings.TrimLeft(nr.Body, " \t\r\n\f"); strings.HasPrefix(document, "{") || strings.HasPrefix(document, "[") {
+			return nil
+		}
 	}
 	return formFieldNames(nr.Body)
 }
