@@ -106,6 +106,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// out of scope: the browser is handed an empty document instead, so the
 	// external host is never requested and the redirect itself is the result
 	var oosRedirect atomic.Pointer[navigation.Response]
+	// disabledRedirect holds the navigated URL's own redirect when redirects
+	// are disabled: the request is aborted instead of followed, navigation
+	// fails at once, and the redirect itself is the result
+	var disabledRedirect atomic.Pointer[navigation.Response]
 	var redirectScopeValidator func(u *url.URL) bool
 	if c.Options.ScopeManager != nil {
 		redirectScopeValidator = func(u *url.URL) bool {
@@ -293,7 +297,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		// recorded so the crawl does not end with "hybrid: response is nil".
 		if !matchOriginalURL && !parse && !isBlockedDoc {
 			if c.Options.Options.DisableRedirects && statusCode >= 300 && statusCode <= 399 {
-				return nil
+				return fetchAbortRequest(handlerPage, e)
 			}
 			return FetchContinueRequest(handlerPage, e)
 		}
@@ -361,9 +365,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			enqueue(navigationRequests...)
 		}
 
-		// do not continue following the request if it's a redirect and redirects are disabled
+		// A redirect is not followed when redirects are disabled. Abort it: a
+		// request left paused holds the page until the visit times out.
 		if c.Options.Options.DisableRedirects && resp.IsRedirect() {
-			return nil
+			if matchOriginalURL {
+				disabledRedirect.Store(resp)
+			}
+			return fetchAbortRequest(handlerPage, e)
 		}
 		return FetchContinueRequest(handlerPage, e)
 	})
@@ -448,8 +456,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 	err = page.Navigate(request.URL)
 	if err != nil {
-		if c.Options.Options.DisableRedirects && response.IsRedirect() {
-			return response, nil
+		if redirect := disabledRedirect.Load(); redirect != nil {
+			return redirect, nil
 		}
 		return nil, errkit.Wrap(err, "hybrid: could not navigate target")
 	}
