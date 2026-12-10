@@ -271,27 +271,51 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 			return ufileValue(parsed)
 		}
 	case "key":
-		values := make([]string, 0, len(parsed.Query()))
-		for k := range parsed.Query() {
-			values = append(values, k)
-		}
-		return strings.Join(values, "\n")
+		keys, _ := orderedQuery(parsed)
+		return strings.Join(keys, "\n")
 	case "value":
-		values := make([]string, 0, len(parsed.Query()))
-		for _, v := range parsed.Query() {
-			values = append(values, v...)
+		keys, query := orderedQuery(parsed)
+		values := make([]string, 0, len(keys))
+		for _, k := range keys {
+			values = append(values, query[k]...)
 		}
 		return strings.Join(values, "\n")
 	case "kv":
-		values := make([]string, 0, len(parsed.Query()))
-		for k, v := range parsed.Query() {
-			for _, value := range v {
+		keys, query := orderedQuery(parsed)
+		values := make([]string, 0, len(keys))
+		for _, k := range keys {
+			for _, value := range query[k] {
 				values = append(values, strings.Join([]string{k, value}, "="))
 			}
 		}
 		return strings.Join(values, "\n")
 	}
 	return ""
+}
+
+// orderedQuery returns the query keys in the order they first appear in the
+// URL, with the values of each key. url.Values is a map, so ranging over it
+// gives a different order on every run.
+func orderedQuery(u *url.URL) ([]string, url.Values) {
+	query := u.Query()
+	keys := make([]string, 0, len(query))
+	seen := make(map[string]struct{}, len(query))
+	for _, pair := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		if _, ok := query[key]; !ok {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	return keys, query
 }
 
 func getValueForCustomField(output *Result) []fieldOutput {
