@@ -241,11 +241,16 @@ func (r *Runner) Close() error {
 }
 
 func (r *Runner) SaveState(resumeFilename string) error {
-	runnerState := &RunnerState{InFlightUrls: r.state.InFlightUrls}
+	// The in-flight set is read once, and the seeds that are saved are filtered
+	// against that same reading: a seed that finishes while the checkpoint is
+	// assembled would otherwise be written with its state but without being in
+	// flight, and a resume only crawls the seeds that are.
+	inFlight := r.state.InFlightUrls.GetAll()
+	runnerState := &RunnerState{InFlightUrls: capturedInFlight(inFlight)}
 	if cp, ok := r.crawler.(checkpointer); ok {
 		seeds := cp.Checkpoint()
 		for seed := range seeds {
-			if _, inFlight := r.state.InFlightUrls.Get(seed); !inFlight {
+			if _, running := inFlight[seed]; !running {
 				delete(seeds, seed)
 			}
 		}
@@ -262,6 +267,16 @@ func (r *Runner) SaveState(resumeFilename string) error {
 	}
 	// WriteFile keeps the mode of a file that already exists
 	return os.Chmod(resumeFilename, 0o600)
+}
+
+// capturedInFlight copies the in-flight seeds so the resume file carries the
+// set as it was read, not the live map as it is when the file is marshalled.
+func capturedInFlight(inFlight map[string]struct{}) *mapsutil.SyncLockMap[string, struct{}] {
+	captured := mapsutil.NewSyncLockMap[string, struct{}]()
+	for seed := range inFlight {
+		_ = captured.Set(seed, struct{}{})
+	}
+	return captured
 }
 
 func expandCIDRInputValue(value string) []string {
