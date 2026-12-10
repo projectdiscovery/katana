@@ -37,6 +37,10 @@ type Headless struct {
 	pathTries  map[string]*utils.PathTrie
 	pathTrieMu sync.Mutex
 
+	// domainPages is the -mdp budget of the whole crawl: every identity
+	// spends from it, so -mdp caps a host once rather than once per identity.
+	domainPages *sync.Map
+
 	debugger *CrawlDebugger
 
 	hooks Hooks
@@ -54,6 +58,7 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 		logger:         logger,
 		options:        options,
 		activeCrawlers: make(map[*crawler.Crawler]struct{}),
+		domainPages:    &sync.Map{},
 	}
 	if options.Options.FilterSimilar {
 		headless.pathTrie = utils.NewPathTrie(options.Options.FilterSimilarThreshold)
@@ -223,6 +228,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		ChromiumPath:            h.options.Options.SystemChromePath,
 		MaxDepth:                h.options.Options.MaxDepth,
 		MaxDomainPages:          h.options.Options.MaxDomainPages,
+		DomainPages:             h.domainPages,
 		ShowBrowser:             h.options.Options.ShowBrowser,
 		MaxCrawlDuration:        h.options.Options.CrawlDuration,
 		MaxFailureCount:         h.options.Options.MaxFailureCount,

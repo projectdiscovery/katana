@@ -127,6 +127,10 @@ type Options struct {
 	// MaxDomainPages caps how many pages of one host the crawl navigates to
 	// (-mdp). The seed takes the first slot. Zero is unlimited.
 	MaxDomainPages int
+	// DomainPages is the -mdp budget shared by every crawler of one crawl, one
+	// per identity, so the cap holds for the whole crawl. Nil gives this
+	// crawler its own budget.
+	DomainPages *sync.Map
 
 	// LinkIdentityBudget is how many near-duplicate doors (same
 	// cartography.LinkKey) to enqueue. Zero or less disables the check.
@@ -1084,6 +1088,10 @@ func (c *Crawler) reserveDomainPage(host string) bool {
 	if c.options.MaxDomainPages <= 0 {
 		return true
 	}
-	val, _ := c.domainPages.LoadOrStore(strings.ToLower(host), &atomic.Int64{})
+	pages := &c.domainPages
+	if c.options.DomainPages != nil {
+		pages = c.options.DomainPages
+	}
+	val, _ := pages.LoadOrStore(strings.ToLower(host), &atomic.Int64{})
 	return val.(*atomic.Int64).Add(1) <= int64(c.options.MaxDomainPages)
 }

@@ -1,6 +1,7 @@
 package crawler
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
@@ -40,4 +41,16 @@ func TestAllowsNavigationDoesNotGateRewalkSteps(t *testing.T) {
 	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
 	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/a")), "the budget is spent")
 	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeLeftClick, Input: "#next"}), "a replayed click step is not gated")
+}
+
+// Identities of one crawl share the -mdp budget: the second identity cannot
+// navigate to a page the first one already spent the host's last slot on.
+func TestAllowsNavigationSharesBudgetAcrossIdentities(t *testing.T) {
+	shared := &sync.Map{}
+	first := &Crawler{options: Options{MaxDomainPages: 2, DomainPages: shared}}
+	second := &Crawler{options: Options{MaxDomainPages: 2, DomainPages: shared}}
+
+	require.True(t, first.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
+	require.True(t, second.allowsNavigation(loadURLAction("https://example.com/a")), "the second slot is allowed")
+	require.False(t, first.allowsNavigation(loadURLAction("https://example.com/b")), "the host budget of two is spent across identities")
 }
