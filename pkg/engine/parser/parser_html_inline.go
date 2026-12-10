@@ -149,14 +149,24 @@ func cssReferenceURLs(css string) []string {
 // cssImageSetReferences returns the images an image-set() function selects
 // between. An argument is either a url(...), which cssURLRegex already finds,
 // or a quoted string, which no other pattern in this file reads.
+//
+// The arguments of every function come from one pass over the text: the close of
+// each opening parenthesis is recorded as it is met, so a long attribute costs
+// one walk rather than one walk per candidate.
 func cssImageSetReferences(css string) []string {
+	matches := cssImageSetRegex.FindAllStringIndex(css, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	closes := cssParenthesisCloses(css)
 	var urls []string
-	for _, match := range cssImageSetRegex.FindAllStringIndex(css, -1) {
-		args, ok := cssFunctionArguments(css, match[1]-1)
+	for _, match := range matches {
+		open := match[1] - 1
+		close, ok := closes[open]
 		if !ok {
 			continue
 		}
-		args = cssURLRegex.ReplaceAllString(args, "")
+		args := cssURLRegex.ReplaceAllString(css[open+1:close], "")
 		for _, match := range cssStringRegex.FindAllStringSubmatchIndex(args, -1) {
 			// type("image/avif") names a format, not a file
 			if isCSSFunctionArgument(args, match[0], "type(") {
@@ -187,12 +197,14 @@ func isCSSFunctionArgument(css string, pos int, function string) bool {
 	return strings.EqualFold(css[start-len(function):start], function)
 }
 
-// cssFunctionArguments returns the text between the parenthesis of a CSS
-// function and its matching close, counting nested parenthesis and skipping
-// quoted strings so a parenthesis inside them does not close the function.
-func cssFunctionArguments(css string, open int) (string, bool) {
-	depth := 0
-	for i := open; i < len(css); i++ {
+// cssParenthesisCloses records the index of the parenthesis that closes each
+// opening parenthesis of css, in one pass, counting nested parenthesis and
+// skipping quoted strings so a parenthesis inside them does not close a
+// function. An opening parenthesis with no close in the text is left out.
+func cssParenthesisCloses(css string) map[int]int {
+	closes := make(map[int]int)
+	var open []int
+	for i := 0; i < len(css); i++ {
 		switch css[i] {
 		case '"', '\'':
 			quote := css[i]
@@ -203,19 +215,16 @@ func cssFunctionArguments(css string, open int) (string, bool) {
 				}
 				i++
 			}
-			if i >= len(css) {
-				return "", false
-			}
 		case '(':
-			depth++
+			open = append(open, i)
 		case ')':
-			depth--
-			if depth == 0 {
-				return css[open+1 : i], true
+			if n := len(open); n > 0 {
+				closes[open[n-1]] = i
+				open = open[:n-1]
 			}
 		}
 	}
-	return "", false
+	return closes
 }
 
 // isCrawlableReference filters values that are not a URL to request
