@@ -21,6 +21,7 @@ type KnownFiles struct {
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
 	robots     *robotsTxtCrawler
+	git        *gitIndexCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
@@ -52,6 +53,9 @@ func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
 	if k.robots != nil {
 		k.robots.maxBodySize = maxBodySize
 	}
+	if k.git != nil {
+		k.git.maxBodySize = maxBodySize
+	}
 }
 
 // SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
@@ -80,10 +84,17 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	case "sitemapxml":
 		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
+	case "git":
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.git.Visit)
 	default:
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
+		// git goes before sitemap.xml: a missing sitemap is an error, and the
+		// first error ends RequestWithContext
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.git.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
