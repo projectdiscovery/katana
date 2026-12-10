@@ -430,3 +430,25 @@ func TestSitemapReferencesDifferingByQueryAreFetchedSeparately(t *testing.T) {
 	require.EqualValues(t, 2, childHits.Load())
 	require.Len(t, requests, 2)
 }
+
+func TestInvalidSitemapFragmentDoesNotBlockValidChild(t *testing.T) {
+	var childHits atomic.Int64
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			_, _ = fmt.Fprintf(w, `<sitemapindex><sitemap><loc>%[1]s/child.xml#%%zz</loc></sitemap><sitemap><loc>%[1]s/child.xml</loc></sitemap></sitemapindex>`, ts.URL)
+		case "/child.xml":
+			childHits.Add(1)
+			_, _ = fmt.Fprintf(w, `<urlset><url><loc>%s/page</loc></url></urlset>`, ts.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, childHits.Load())
+	require.Len(t, requests, 1)
+}

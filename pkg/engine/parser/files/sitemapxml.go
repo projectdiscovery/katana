@@ -186,13 +186,13 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
-	entry := fetchedSitemap(ctx, requestURL)
-	if entry == nil {
-		entry = markFetched(ctx, requestURL, depth)
-	}
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
+	}
+	entry := fetchedSitemap(ctx, requestURL)
+	if entry == nil {
+		entry = markFetched(ctx, requestURL, depth)
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
