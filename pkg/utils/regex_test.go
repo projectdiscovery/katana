@@ -148,6 +148,9 @@ func TestExtractEndpointsDecodesUnicodeEscapes(t *testing.T) {
 		{"absolute url", `{api:"https:\u002F\u002Fexample.com\u002Fv1\u002Fusers"}`, []string{"https://example.com/v1/users"}},
 		{"query characters", `{u:"\u002Fsearch.php\u003Fq=1\u0026page=2"}`, []string{"/search.php?q=1&page=2"}},
 		{"double escaped inside a JS string", `JSON.parse('{"cart":"\\u002Fapi\\u002Fcart"}')`, []string{"/api/cart"}},
+		{"double escaped inside a double-quoted JS string", `JSON.parse("{\"cart\":\"\\u002Fapi\\u002Fcart\"}")`, []string{"/api/cart"}},
+		{"escaped dollar before brace does not become template syntax", "fetch(`/search.php?q=prefix\\u0024{token}&page=1`)", []string{"/search.php?q=prefix\\u0024{token}&page=1"}},
+		{"escaped slash before genuine template interpolation", "fetch(`/api\\u002Fusers\\u002F${id}`)", []string{"/api/users/"}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

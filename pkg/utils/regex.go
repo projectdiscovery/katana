@@ -32,7 +32,7 @@ var (
 	JsC2 = `|((\.{0,2}/)[a-zA-Z0-9\-_/\\%]+(?:/|\\)[a-zA-Z0-9\-_]{3,}` + jsQuery + `)`
 	JsC3 = `|((\.{0,2})[a-zA-Z0-9\-_/\\%]{3,}/)`
 	JsB1 = `)`
-	JsA1 = `(?:"|'|` + "`" + `|\s)`
+	JsA1 = `(?:\\?"|'|` + "`" + `|\s)`
 	// relativeEndpointsRegex is the regex to find endpoints in js files.
 	relativeEndpointsRegex = regexp.MustCompile(JsA0 + JsB0 + JsC0 + JsC1 + JsC2 + JsC3 + JsB1 + JsA1)
 )
@@ -89,15 +89,23 @@ func unescapeURLChars(data string) string {
 }
 
 // unicodeEscapeRegex takes the extra backslashes of an escape that is escaped
-// again, as in a JSON document held in a JS string literal.
-var unicodeEscapeRegex = regexp.MustCompile(`\\+u([0-9a-fA-F]{4})`)
+// again, as in a JSON document held in a JS string literal. An optional
+// trailing '{' is matched so \u0024{ is not decoded into template interpolation
+// syntax "${" before resolveTemplateLiterals runs.
+var unicodeEscapeRegex = regexp.MustCompile(`\\+u([0-9a-fA-F]{4})\{?`)
 
 func decodeURLCharEscape(escape string) string {
-	code, err := strconv.ParseUint(escape[len(escape)-4:], 16, 16)
-	if err != nil || !isURLChar(rune(code)) {
+	suffix := ""
+	hexPart := escape
+	if strings.HasSuffix(escape, "{") {
+		suffix = "{"
+		hexPart = escape[:len(escape)-1]
+	}
+	code, err := strconv.ParseUint(hexPart[len(hexPart)-4:], 16, 16)
+	if err != nil || !isURLChar(rune(code)) || (rune(code) == '$' && suffix == "{") {
 		return escape
 	}
-	return string(rune(code))
+	return string(rune(code)) + suffix
 }
 
 func isURLChar(r rune) bool {
