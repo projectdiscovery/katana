@@ -1,0 +1,156 @@
+package standard
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/output"
+	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// gbkPage is a page that declares GBK and writes its two references as GBK
+// bytes: 中文 in the path of one, café in the other.
+const gbkPage = `<html><body><a href="/` + "\xd6\xd0\xce\xc4" + `">path</a>` +
+	`<a href="/caf` + "\xa8\xa6" + `">accent</a></body></html>`
+
+func newCharsetCrawler(t *testing.T, onResult func(output.Result)) *Crawler {
+	t.Helper()
+	if onResult == nil {
+		onResult = func(output.Result) {}
+	}
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:            2,
+		FieldScope:          "rdn",
+		BodyReadSize:        math.MaxInt,
+		Timeout:             5,
+		Retries:             0,
+		Concurrency:         1,
+		Parallelism:         1,
+		Strategy:            "breadth-first",
+		Silent:              true,
+		DisableUniqueFilter: true,
+		OnResult:            onResult,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	return crawler
+}
+
+// A reference is written in the charset of the page it is on. Reading a GBK
+// page as UTF-8 asked the server for the bytes of the GBK text, which is a
+// different URL than the one a browser requests.
+func TestCrawlRequestsReferencesDecodedWithThePageCharset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			_, _ = w.Write([]byte(gbkPage))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, srv.URL+"/%E4%B8%AD%E6%96%87",
+		"the path a browser reads from the GBK page")
+	require.Contains(t, urls, srv.URL+"/caf%C3%A9",
+		"the accented path a browser reads from the GBK page")
+	for _, u := range urls {
+		require.NotContains(t, u, "%D6%D0", "the GBK bytes of the path are not a URL")
+		require.NotContains(t, u, "%A8%A6", "the GBK bytes of the accent are not a URL")
+	}
+}
+
+// The text the parsers read is decoded, and the bytes the server sent are what
+// a stored response keeps.
+func TestMakeRequestDecodesTheBodyAndKeepsTheSentBytes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=gbk")
+		_, _ = w.Write([]byte(gbkPage))
+	}))
+	t.Cleanup(srv.Close)
+
+	crawler := newCharsetCrawler(t, nil)
+	session, err := crawler.NewCrawlSessionWithURL(srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(session.CancelFunc)
+
+	resp, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: srv.URL})
+	require.NoError(t, err)
+
+	require.Contains(t, resp.Body, "中文", "the body is read as the charset the page declares")
+	require.Contains(t, resp.Body, "café")
+	require.NotContains(t, resp.Body, "\xd6\xd0\xce\xc4", "the body is not left as raw GBK bytes")
+	require.Contains(t, resp.Raw, "\xd6\xd0\xce\xc4", "the stored response keeps the bytes the server sent")
+
+	href, ok := resp.Reader.Find("a").First().Attr("href")
+	require.True(t, ok)
+	require.Equal(t, srv.URL+"/%E4%B8%AD%E6%96%87", resp.AbsoluteURL(href))
+}
+
+// A charset declared only by a meta tag is the one a browser uses when the
+// header names none.
+func TestMakeRequestUsesTheMetaCharset(t *testing.T) {
+	page := "<html><head><meta charset=\"windows-1251\"></head>" +
+		"<body><a href=\"/\xef\xf0\xe8\xe2\xe5\xf2\">cyrillic</a></body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	t.Cleanup(srv.Close)
+
+	crawler := newCharsetCrawler(t, nil)
+	session, err := crawler.NewCrawlSessionWithURL(srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(session.CancelFunc)
+
+	resp, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: srv.URL})
+	require.NoError(t, err)
+
+	href, ok := resp.Reader.Find("a").First().Attr("href")
+	require.True(t, ok)
+	require.Equal(t, srv.URL+"/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82", resp.AbsoluteURL(href))
+}
+
+// A binary body has no text to decode, and rewriting it would hide the format
+// the content-type sniff reads from its magic bytes.
+func TestMakeRequestLeavesABinaryBodyAlone(t *testing.T) {
+	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte(png))
+	}))
+	t.Cleanup(srv.Close)
+
+	crawler := newCharsetCrawler(t, nil)
+	session, err := crawler.NewCrawlSessionWithURL(srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(session.CancelFunc)
+
+	resp, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: srv.URL})
+	require.NoError(t, err)
+	require.Equal(t, png, resp.Body)
+}
