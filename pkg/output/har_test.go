@@ -169,6 +169,42 @@ func TestHARWriterRedactsSensitiveFormValues(t *testing.T) {
 	require.Equal(t, "password=%5BREDACTED%5D&username=bob", postData.Text)
 }
 
+// Rails and PHP style names put the credential in the last bracket segment.
+func TestHARWriterRedactsBracketedFormNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/login", "ok")
+	result.Request.Method = http.MethodPost
+	result.Request.Body = "user[password]=katanaP%40ssw0rd1&user[name]=bob&session[token]=t0k3n&password=hunter2"
+	result.Response.Resp.Request.Method = http.MethodPost
+	result.Response.Resp.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.NotContains(t, postData.Text, "katanaP")
+	require.NotContains(t, postData.Text, "t0k3n")
+	require.NotContains(t, postData.Text, "hunter2")
+	require.Contains(t, postData.Text, "user%5Bname%5D=bob")
+}
+
+func TestHARSensitiveParamLastBracketSegment(t *testing.T) {
+	for name, want := range map[string]bool{
+		"user[password]":     true,
+		"session[token]":     true,
+		"user[access_token]": true,
+		"password[]":         true,
+		"user[password][]":   true,
+		"user[name]":         false,
+		"password_hint":      false,
+		"[]":                 false,
+	} {
+		require.Equal(t, want, harSensitiveParam(name), name)
+	}
+}
+
 func TestHARWriterRedactsSensitiveJSONValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crawl.har")
 	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})

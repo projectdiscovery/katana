@@ -51,8 +51,15 @@ var harSensitiveParams = map[string]struct{}{
 	"token":         {},
 }
 
+// harSensitiveParam reports whether a parameter name is a credential. For a
+// bracketed name such as user[password] or session[token], the last segment
+// is the name that matters, so the prefix does not hide it.
 func harSensitiveParam(name string) bool {
-	compact := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(strings.TrimSuffix(name, "[]")))
+	name = strings.TrimSuffix(name, "[]")
+	if open := strings.LastIndex(name, "["); open >= 0 && strings.HasSuffix(name, "]") {
+		name = name[open+1 : len(name)-1]
+	}
+	compact := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(name))
 	_, ok := harSensitiveParams[compact]
 	return ok
 }
