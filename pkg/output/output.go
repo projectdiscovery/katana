@@ -131,7 +131,11 @@ func New(options Options) (Writer, error) {
 		writer.storeFields = append(writer.storeFields, strings.Split(options.StoreFields, ",")...)
 	}
 	if options.OutputFile != "" {
-		output, err := newFileOutputWriter(options.OutputFile)
+		outputPath, err := noClobberPath(options.OutputFile, options.NoClobber)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create output file")
+		}
+		output, err := newFileOutputWriter(outputPath)
 		if err != nil {
 			return nil, errkit.Wrap(err, "output: could not create output file")
 		}
@@ -173,7 +177,11 @@ func New(options Options) (Writer, error) {
 		}
 	}
 	if options.ErrorLogFile != "" {
-		errorFile, err := newFileOutputWriter(options.ErrorLogFile)
+		errorPath, err := noClobberPath(options.ErrorLogFile, options.NoClobber)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create error file")
+		}
+		errorFile, err := newFileOutputWriter(errorPath)
 		if err != nil {
 			return nil, errkit.Wrap(err, "output: could not create error file")
 		}
@@ -181,7 +189,11 @@ func New(options Options) (Writer, error) {
 		writer.errorFile = errorFile
 	}
 	if options.HARFile != "" {
-		har, err := newHARWriter(options.HARFile, options.OmitBody)
+		harPath, err := noClobberPath(options.HARFile, options.NoClobber)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create HAR file")
+		}
+		har, err := newHARWriter(harPath, options.OmitBody)
 		if err != nil {
 			return nil, errkit.Wrap(err, "output: could not create HAR file")
 		}
@@ -370,6 +382,67 @@ func (w *StandardWriter) Close() error {
 // GetResultCount returns the number of results written
 func (w *StandardWriter) GetResultCount() int64 {
 	return atomic.LoadInt64(&w.resultCount)
+}
+
+// noClobberPath is path, or the free sibling createFileNameNoClobber reserves
+// when -no-clobber must keep the file a previous run wrote.
+func noClobberPath(path string, noClobber bool) (string, error) {
+	if !noClobber {
+		return path, nil
+	}
+	reserved, err := createFileNameNoClobber(path)
+	if err != nil {
+		return "", err
+	}
+	if reserved != path {
+		gologger.Warning().Msgf("-no-clobber: %s exists, writing to %s", path, reserved)
+	}
+	return reserved, nil
+}
+
+// maxClobberNames bounds the numbered siblings createFileNameNoClobber tries
+// before it gives up.
+const maxClobberNames = 1000
+
+// createFileNameNoClobber reserves and returns the file a run writes to for
+// path: path itself when nothing is there, otherwise the first free numbered
+// sibling, out.jsonl then out-1.jsonl, out-2.jsonl and so on. The reservation
+// is the create, with O_EXCL, so a concurrent run cannot be handed the same
+// file and a candidate that appears between the check and the create is not
+// reused.
+func createFileNameNoClobber(path string) (string, error) {
+	extension := filepath.Ext(path)
+	base := strings.TrimSuffix(path, extension)
+	for i := 0; i <= maxClobberNames; i++ {
+		candidate := path
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", base, i, extension)
+		}
+		reserved, err := reserveFile(candidate)
+		if err != nil {
+			return "", err
+		}
+		if reserved {
+			return candidate, nil
+		}
+	}
+	return "", errkit.New("could not find a free name for " + path)
+}
+
+// reserveFile creates name exclusively, reporting false when it is taken.
+func reserveFile(name string) (bool, error) {
+	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	switch {
+	case err == nil:
+		if closeErr := file.Close(); closeErr != nil {
+			return false, errkit.Wrap(closeErr, "could not close reserved file")
+		}
+		return true, nil
+	case os.IsExist(err):
+		return false, nil
+	default:
+		return false, errkit.Wrap(err, "could not reserve "+name)
+	}
 }
 
 // createDirNameNoClobber reserves and returns a store directory for dir: dir
