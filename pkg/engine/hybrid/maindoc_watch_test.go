@@ -233,3 +233,4 @@ func TestMainDocWatcher_FailedNowReasonMatchesVerdict(t *testing.T) {
 		}
 	}
 }
+

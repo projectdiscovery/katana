@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
@@ -82,8 +84,27 @@ func storeFields(output *Result, storeFields []string, dir string) {
 	}
 }
 
+var (
+	storedFieldFilesMu sync.Mutex
+	storedFieldFiles   = map[string]struct{}{}
+)
+
+// StoredFieldFiles returns the paths of the files -store-field wrote to in
+// this run, sorted.
+func StoredFieldFiles() []string {
+	storedFieldFilesMu.Lock()
+	defer storedFieldFilesMu.Unlock()
+	paths := make([]string, 0, len(storedFieldFiles))
+	for p := range storedFieldFiles {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 func appendToFileField(dir string, parsed *url.URL, field, data string) {
-	file, err := os.OpenFile(path.Join(dir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field)), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+	filePath := path.Join(dir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field))
+	file, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return
 	}
@@ -93,8 +114,17 @@ func appendToFileField(dir string, parsed *url.URL, field, data string) {
 		}
 	}()
 
-	_, _ = file.WriteString(data)
-	_, _ = file.Write([]byte("\n"))
+	if _, err := file.WriteString(data); err != nil {
+		return
+	}
+	if _, err := file.Write([]byte("\n")); err != nil {
+		return
+	}
+	// record the file only once the write landed: a file this run could not
+	// append to is not one of ours, and cleanup must not rewrite it
+	storedFieldFilesMu.Lock()
+	storedFieldFiles[filePath] = struct{}{}
+	storedFieldFilesMu.Unlock()
 }
 
 // formatField formats output results based on fields from fieldNames
