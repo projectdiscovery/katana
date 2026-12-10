@@ -197,6 +197,8 @@ type Options struct {
 	OmitRaw bool
 	// OmitBody omits the response body from the output
 	OmitBody bool
+	// HARFile is the file to write requests and responses to in HAR format
+	HARFile string
 	// ChromeDataDir : 	Specify the --user-data-dir to chrome binary to preserve sessions
 	ChromeDataDir string
 	// HeadlessNoIncognito specifies if chrome should be started without incognito mode
