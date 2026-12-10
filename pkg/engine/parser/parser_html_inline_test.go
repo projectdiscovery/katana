@@ -121,6 +121,11 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			want: []string{"/img.png"},
 		},
 		{
+			name: "an @import inside a url argument is text",
+			css:  ".a{background:url(\"/@import 'fake.css'\")}",
+			want: []string{"/@import 'fake.css'"},
+		},
+		{
 			name: "a trailing line continuation leaves no backslash in the url",
 			css:  ".a{background:url(\"/img.png\\\n\")}",
 			want: []string{"/img.png"},
@@ -162,5 +167,15 @@ func BenchmarkCSSReferenceURLsWithStrings(b *testing.B) {
 				_ = cssReferenceURLs(css)
 			}
 		})
+	}
+}
+
+// a long list of quoted image-set arguments must not cost the square of its
+// length: the descriptor check reads the preceding token from one pass
+func BenchmarkCSSImageSetQuotedArguments(b *testing.B) {
+	css := "image-set(" + strings.Repeat("\"x\" ", 20000) + ")"
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = cssReferenceURLs(css)
 	}
 }

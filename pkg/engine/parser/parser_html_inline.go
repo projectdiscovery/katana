@@ -274,12 +274,20 @@ func cssReferenceURLs(css string) []string {
 	// in order, so the check costs one cursor rather than one pass per match.
 	scan := scanCSS(css)
 	for _, regex := range []*regexp.Regexp{cssURLRegex, cssImportRegex} {
-		stringCursor := 0
+		stringCursor, urlCursor := 0, 0
 		for _, match := range regex.FindAllStringSubmatchIndex(css, -1) {
 			for stringCursor < len(scan.strings) && scan.strings[stringCursor][1] <= match[0] {
 				stringCursor++
 			}
 			if stringCursor < len(scan.strings) && match[0] >= scan.strings[stringCursor][0] {
+				continue
+			}
+			// the argument of a url() is a url, not a rule: an @import inside
+			// it is text, and the url match itself starts at the span start
+			for urlCursor < len(scan.urls) && scan.urls[urlCursor][1] <= match[0] {
+				urlCursor++
+			}
+			if urlCursor < len(scan.urls) && match[0] > scan.urls[urlCursor][0] && match[0] < scan.urls[urlCursor][1] {
 				continue
 			}
 			// firstSubmatch skips the whole match, which it keeps in its first slot
@@ -326,6 +334,9 @@ func cssImageSetReferences(css string) []string {
 		args := css[open+1 : close]
 		scan := scanCSS(args)
 		mask := string(cssSyntaxMask(args))
+		// the token before each position, from one forward pass: looking back
+		// over the blanked strings per argument costs the square of the text
+		before := cssPrecedingTokens(mask)
 		urlCursor := 0
 		for _, span := range scan.strings {
 			for urlCursor < len(scan.urls) && scan.urls[urlCursor][1] <= span[0] {
@@ -337,7 +348,7 @@ func cssImageSetReferences(css string) []string {
 			}
 			// type("image/avif") names a format, not a file, and a comment may
 			// sit between the function name and its argument
-			if isCSSFunctionArgument(mask, span[0], "type(") {
+			if isCSSFunctionArgument(mask, before, span[0], "type(") {
 				continue
 			}
 			value := args[span[0]+1 : span[1]]
@@ -352,17 +363,33 @@ func cssImageSetReferences(css string) []string {
 	return urls
 }
 
-// isCSSFunctionArgument reports whether the token at pos in css is the argument
-// of the named CSS function, looking back over the space before it.
-func isCSSFunctionArgument(css string, pos int, function string) bool {
-	start := pos
-	for start > 0 && strings.IndexByte(" \t\n\r\f", css[start-1]) >= 0 {
-		start--
+// cssPrecedingTokens returns, for every position of css, the index of the last
+// non-space byte before it, or -1 when there is none.
+func cssPrecedingTokens(css string) []int {
+	before := make([]int, len(css)+1)
+	last := -1
+	for i := 0; i < len(css); i++ {
+		before[i] = last
+		if strings.IndexByte(" \t\n\r\f", css[i]) < 0 {
+			last = i
+		}
 	}
-	if start < len(function) {
+	before[len(css)] = last
+	return before
+}
+
+// isCSSFunctionArgument reports whether the token at pos in css is the argument
+// of the named CSS function, reading the token before it from the table the
+// caller built in one pass.
+func isCSSFunctionArgument(css string, before []int, pos int, function string) bool {
+	if pos < 0 || pos >= len(before) {
 		return false
 	}
-	return strings.EqualFold(css[start-len(function):start], function)
+	end := before[pos] + 1
+	if end < len(function) {
+		return false
+	}
+	return strings.EqualFold(css[end-len(function):end], function)
 }
 
 // cssParenthesisCloses records the index of the parenthesis that closes each
