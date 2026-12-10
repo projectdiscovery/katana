@@ -54,6 +54,18 @@ type checkpointer interface {
 	SetResumeVisited([]string)
 }
 
+// resumeVisitedKeys returns the URLs a resumed run treats as seen before any
+// seed starts: those of the seeds that already completed, plus the visited keys
+// of every saved seed. The unique filter is shared by all seeds, so a seed that
+// is still running must not fetch a URL a not-yet-started seed had completed.
+func resumeVisitedKeys(state *RunnerState) []string {
+	visited := append([]string{}, state.Visited...)
+	for _, seed := range state.Seeds {
+		visited = append(visited, seed.Visited...)
+	}
+	return visited
+}
+
 // New returns a new crawl runner structure
 func New(options *types.Options) (*Runner, error) {
 	var (
@@ -79,7 +91,7 @@ func New(options *types.Options) (*Runner, error) {
 		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
 		resumeSeeds = runnerState.Seeds
-		resumeVisited = runnerState.Visited
+		resumeVisited = resumeVisitedKeys(runnerState)
 	}
 	options.ConfigureOutput()
 	showBanner()

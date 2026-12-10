@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/types"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	"github.com/stretchr/testify/require"
 )
@@ -71,4 +72,30 @@ func TestRunnerStateRoundTripKeepsFinishedVisited(t *testing.T) {
 	got := &RunnerState{}
 	require.NoError(t, json.Unmarshal(data, got))
 	require.Equal(t, state.Visited, got.Visited)
+}
+
+// A resumed run shares one unique filter across every seed, so a seed that is
+// still running must not fetch a URL a not-yet-started seed had completed.
+func TestResumeTreatsEverySavedSeedVisitedAsSeen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	state := &RunnerState{
+		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
+		Seeds: map[string]*common.SeedState{
+			"https://a.example": {Visited: []string{"https://a.example/from-a"}},
+			"https://b.example": {Visited: []string{"https://b.example/from-b"}},
+		},
+	}
+	require.NoError(t, state.InFlightUrls.Set("https://a.example", struct{}{}))
+	require.NoError(t, state.InFlightUrls.Set("https://b.example", struct{}{}))
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	r, err := New(&types.Options{Resume: path, DisableUpdateCheck: true, Silent: true, MaxDepth: 2})
+	require.NoError(t, err)
+	require.NotNil(t, r)
+	t.Cleanup(func() { _ = r.Close() })
+
+	require.False(t, r.crawlerOptions.UniqueFilter.UniqueURL("https://b.example/from-b"),
+		"a URL saved as visited by another seed is already seen")
 }
