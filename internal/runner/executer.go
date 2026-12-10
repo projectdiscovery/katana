@@ -73,7 +73,11 @@ func addSchemeIfNotExists(inputURL string) string {
 	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}
-	parsed, err := urlutil.Parse(inputURL)
+	toParse := inputURL
+	if i := strings.Index(inputURL, urlutil.SchemeSeparator); i != -1 && strings.Contains(inputURL[:i], "/") {
+		toParse = urlutil.HTTPS + urlutil.SchemeSeparator + inputURL
+	}
+	parsed, err := urlutil.Parse(toParse)
 	if err != nil {
 		gologger.Warning().Msgf("input %v is not a valid url got %v", inputURL, err)
 		return inputURL
