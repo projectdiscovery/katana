@@ -1,9 +1,11 @@
 // Package blocker stops a headless browser from downloading resource types a
-// crawl has no use for, such as images, media and fonts.
+// crawl has no use for, such as images, media and fonts, and from navigating
+// to URLs outside the crawl scope.
 package blocker
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -45,6 +47,45 @@ func Patterns(types []proto.NetworkResourceType) []*proto.FetchRequestPattern {
 		})
 	}
 	return patterns
+}
+
+// NavigationPattern pauses document requests before they are sent, so where
+// the page navigates, through a link, a script or a redirect, can be checked
+// against the crawl scope.
+func NavigationPattern() *proto.FetchRequestPattern {
+	return &proto.FetchRequestPattern{
+		URLPattern:   "*",
+		ResourceType: proto.NetworkResourceTypeDocument,
+		RequestStage: proto.FetchRequestStageRequest,
+	}
+}
+
+// IsOutOfScopeNavigation reports whether a paused request-stage event is the
+// page's main frame leaving the crawl scope. Frames and subresources are left
+// alone, the page needs them to render. The seed is always allowed, so a crawl
+// starts even when no in-scope pattern admits it.
+func IsOutOfScopeNavigation(page *rod.Page, e *proto.FetchRequestPaused, seed string, inScope func(string) bool) bool {
+	if e.ResourceType != proto.NetworkResourceTypeDocument || e.FrameID != page.FrameID || inScope == nil {
+		return false
+	}
+	return !inScope(e.Request.URL) && !sameURL(seed, e.Request.URL)
+}
+
+// sameURL compares two URLs without their fragment, which a request never
+// carries, and with an empty path read as "/".
+func sameURL(a, b string) bool {
+	normalize := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		u.Fragment = ""
+		if u.Path == "" {
+			u.Path = "/"
+		}
+		return u.String()
+	}
+	return normalize(a) == normalize(b)
 }
 
 // Fail aborts a paused request as blocked by the client.

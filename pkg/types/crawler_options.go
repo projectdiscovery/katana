@@ -150,6 +150,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		OmitBody:              options.OmitBody,
 		FieldConfig:           options.FieldConfig,
 		ErrorLogFile:          options.ErrorLogFile,
+		HARFile:               options.HARFile,
 		MatchRegex:            options.MatchRegex,
 		FilterRegex:           options.FilterRegex,
 		ExtensionValidator:    extensionsValidator,

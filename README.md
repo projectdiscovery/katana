@@ -134,7 +134,7 @@ CONFIGURATION:
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -jsl, -jsluice                enable jsluice parsing in javascript file (memory intensive)
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git), a minimum depth of 3 is required to ensure all known files are properly crawled.
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
@@ -248,6 +248,7 @@ OUTPUT:
    -sfd, -store-field-dir string     store per-host field to custom directory
    -or, -omit-raw                    omit raw requests/responses from jsonl output
    -ob, -omit-body                   omit response body from jsonl output
+   -har string                       write requests and responses to a HAR file (credentials redacted)
    -lof, -list-output-fields         list available fields for jsonl output format
    -eof, -exclude-output-fields      exclude fields from jsonl output
    -j, -jsonl                        write output in jsonl format
@@ -681,7 +682,7 @@ katana -u https://tesla.com -ct 2
 
 *`-known-files`*
 ----
-Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks.
+Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list.
 
 ```
 katana -u https://tesla.com -kf robotstxt,sitemapxml
@@ -905,7 +906,7 @@ CONFIGURATION:
    -d, -depth int                maximum depth to crawl (default 3)
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -ct, -crawl-duration int      maximum duration to crawl the target for
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git)
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
@@ -1338,6 +1339,15 @@ katana_response/www.iana.org/bfc096e6dd93b993ca8918bf4c08fdc707a70723.txt http:/
 **Note:**
 
 *`-store-response` option is not supported in `-headless` mode.*
+
+*`-har`*
+----
+
+The `-har` option writes every fetched request and response to a HAR 1.2 file, which tools such as ZAP, Caido, Postman, mitmproxy and browser devtools can import. Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are replaced with `[REDACTED]`. `-omit-body` leaves response bodies out, and `-max-response-size` caps them.
+
+```console
+katana -u https://example.com -har crawl.har
+```
 
 *`-list-output-fields`*
 ----

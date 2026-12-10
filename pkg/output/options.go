@@ -22,6 +22,7 @@ type Options struct {
 	StoreFieldDir         string
 	FieldConfig           string
 	ErrorLogFile          string
+	HARFile               string
 	MatchRegex            []*regexp.Regexp
 	FilterRegex           []*regexp.Regexp
 	ExtensionValidator    *extensions.Validator
