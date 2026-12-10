@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -53,6 +54,10 @@ type CrawlerOptions struct {
 	ContentSimilarity *similarity.Index
 	// ScopeManager is a manager for validating crawling scope
 	ScopeManager *scope.Manager
+	// NetworkPolicy is the -exclude policy. It is checked for every discovered
+	// URL, not only for the seed targets, so a host the user excluded is never
+	// requested.
+	NetworkPolicy *networkpolicy.NetworkPolicy
 	// Dialer is instance of the dialer for global crawler
 	Dialer *fastdialer.Dialer
 	// Wappalyzer instance for technologies detection

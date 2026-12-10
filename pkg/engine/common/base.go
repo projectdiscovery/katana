@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/rod"
@@ -138,6 +139,16 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 	}
 	for _, nr := range navigationRequests {
 		if nr.URL == "" || !utils.IsURL(nr.URL) {
+			if s.Options.Options.OnSkipURL != nil {
+				s.Options.Options.OnSkipURL(nr.URL)
+			}
+			continue
+		}
+
+		// A host the -exclude policy denies is never requested, wherever it was
+		// discovered. The seed targets are checked in the runner; this is the
+		// gate for every link, redirect and form action the crawl uncovers.
+		if !ValidateNetworkPolicy(s.Options.NetworkPolicy, nr.URL) {
 			if s.Options.Options.OnSkipURL != nil {
 				s.Options.Options.OnSkipURL(nr.URL)
 			}
@@ -297,6 +308,19 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 // ValidateScope checks whether a given URL is within the allowed crawling scope
 // based on the configured scope rules and the root hostname.
 // Returns true if the URL passes scope validation, false otherwise.
+// ValidateNetworkPolicy checks the host (with port, if present) of rawURL
+// against np so -exclude matches hosts rather than URL paths.
+func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool {
+	if np == nil {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return np.Validate(rawURL)
+	}
+	return np.Validate(u.Host)
+}
+
 func (s *Shared) ValidateScope(URL string, root string) bool {
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
@@ -825,8 +849,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	}
 	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
-	if s.Options.ScopeManager != nil {
+	if s.Options.ScopeManager != nil || s.Options.NetworkPolicy != nil {
 		scopeValidator = func(u *url.URL) bool {
+			if s.Options.NetworkPolicy != nil && !ValidateNetworkPolicy(s.Options.NetworkPolicy, u.String()) {
+				return false
+			}
+			if s.Options.ScopeManager == nil {
+				return true
+			}
 			validated, err := s.Options.ScopeManager.Validate(u, hostname)
 			if err != nil {
 				return false
