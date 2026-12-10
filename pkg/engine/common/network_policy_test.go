@@ -2,8 +2,12 @@ package common
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
 	"github.com/projectdiscovery/networkpolicy"
@@ -65,4 +69,62 @@ func TestEnqueueKeepsURLsWithoutExcludePolicy(t *testing.T) {
 	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "http://10.0.0.1/admin", Depth: 1})
 
 	require.Equal(t, 1, q.Len())
+}
+
+// -exclude is a host filter: a deny regex must match the host (with port), not
+// the URL path.
+func TestEnqueueExcludeMatchesHostNotPath(t *testing.T) {
+	shared, _ := newTestShared(3)
+	shared.Options.NetworkPolicy = newExcludePolicy(t, "admin")
+	q, _ := queue.New("depth-first")
+
+	shared.Enqueue(q,
+		&navigation.Request{Method: http.MethodGet, URL: "http://127.0.0.1:8000/admin/panel", Depth: 1},
+		&navigation.Request{Method: http.MethodGet, URL: "http://admin.example.com/page", Depth: 1},
+	)
+
+	require.Equal(t, 1, q.Len())
+	item := <-q.Pop()
+	require.NotNil(t, item)
+	require.Equal(t, "http://127.0.0.1:8000/admin/panel", item.(*navigation.Request).URL)
+}
+
+// HTTP redirects to an excluded host must not be followed by the session client
+// even when no scope manager is configured (-ns).
+func TestCrawlSessionDoesNotFollowRedirectToExcludedHost(t *testing.T) {
+	var excludedHits int32
+	excluded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&excludedHits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer excluded.Close()
+
+	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, excluded.URL+"/redirected", http.StatusFound)
+	}))
+	defer seed.Close()
+
+	excludedURL, err := url.Parse(excluded.URL)
+	require.NoError(t, err)
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	shared, _ := newTestShared(3)
+	shared.Options.Dialer = dialer
+	shared.Options.Options.Strategy = "depth-first"
+	shared.Options.Options.Timeout = 5
+	shared.Options.NetworkPolicy = newExcludePolicy(t, excludedURL.Host)
+
+	session, err := shared.NewCrawlSessionWithURL(seed.URL)
+	require.NoError(t, err)
+	defer session.Close()
+
+	resp, err := session.HttpClient.Get(seed.URL + "/r")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, http.StatusFound, resp.StatusCode, "redirect to excluded host must not be followed")
+	require.Equal(t, int32(0), atomic.LoadInt32(&excludedHits), "excluded host must not receive any request")
 }

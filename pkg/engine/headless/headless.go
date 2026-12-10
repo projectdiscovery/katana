@@ -148,7 +148,7 @@ func validateScopeFunc(h *Headless, URL string) browser.ScopeValidator {
 	return func(s string) bool {
 		// the -exclude policy applies to every URL the browser is asked to
 		// visit, not only to the seed target
-		if h.options.NetworkPolicy != nil && !h.options.NetworkPolicy.Validate(s) {
+		if !common.ValidateNetworkPolicy(h.options.NetworkPolicy, s) {
 			return false
 		}
 		if h.options.ScopeManager == nil {
