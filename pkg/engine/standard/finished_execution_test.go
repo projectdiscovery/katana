@@ -59,7 +59,9 @@ func TestFinishedSetExcludesARequestCancelledBeforeItWasMade(t *testing.T) {
 	close(srv.release)
 	time.Sleep(300 * time.Millisecond)
 	cancel()
-	<-done
+	// the run ends because it was cancelled, and that is the only error the
+	// crawl reports here
+	require.ErrorIs(t, <-done, context.Canceled)
 
 	require.Equal(t, []string{"/"}, srv.takeHits(), "the child is never requested")
 
