@@ -25,6 +25,11 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	// Single Host
 	retryablehttpOptions := retryablehttp.DefaultOptionsSingle
 	retryablehttpOptions.RetryMax = options.Retries
+	// the client built from these options takes its timeout from them, so the
+	// -timeout value has to be set here as well as on the http.Client
+	if options.Timeout > 0 {
+		retryablehttpOptions.Timeout = time.Duration(options.Timeout) * time.Second
+	}
 	transport := &http.Transport{
 		DialContext: dialer.Dial,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

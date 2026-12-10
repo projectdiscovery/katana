@@ -397,11 +397,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	reqHost := common.RequestHost(req.URL, crawlSession.Hostname)
 	takeDone := make(chan struct{})
 	go func() {
-		if c.Options.HostRateLimit != nil {
-			c.TakeHostRateLimit(reqHost)
-		} else if c.Options.RateLimit != nil {
-			c.Options.RateLimit.Take()
-		}
+		c.TakeRateLimits(reqHost)
 		close(takeDone)
 	}()
 	select {
