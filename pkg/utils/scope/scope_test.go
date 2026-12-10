@@ -236,3 +236,32 @@ func TestValidateRootHostnameCaseInsensitive(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRootWithoutDomainName(t *testing.T) {
+	tests := []struct {
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"dn", "http://localhost:8080/", "localhost", true},
+		{"dn", "http://api.localhost/", "localhost", true},
+		{"dn", "https://example.com/", "localhost", false},
+		{"dn", "https://example.com/", "intranet", false},
+		{"dn", "http://10.0.0.1/", "10.0.0.1", true},
+		{"dn", "https://cdn0.example.com/", "10.0.0.1", false},
+		{"dn", "https://example.com/", "::1", false},
+		{"rdn", "https://cdn0.example.com/", "10.0.0.1", false},
+		{"rdn", "http://10.0.0.1/", "10.0.0.1", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, _ := url.Parse(tt.target)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}
