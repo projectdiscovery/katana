@@ -836,7 +836,9 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if inScope {
 				s.Output(req, nil, nil)
 			}
-			crawlSession.Queue.Done()
+			// released like any other popped item: Done alone would leave it
+			// tracked as in flight and a resumed run would report it again
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 
