@@ -108,17 +108,23 @@ func appendToFileField(dir string, parsed *url.URL, field, data string) {
 	if err != nil {
 		return
 	}
-	storedFieldFilesMu.Lock()
-	storedFieldFiles[filePath] = struct{}{}
-	storedFieldFilesMu.Unlock()
 	defer func() {
 		if err := file.Close(); err != nil {
 			gologger.Error().Msgf("Error closing file: %v\n", err)
 		}
 	}()
 
-	_, _ = file.WriteString(data)
-	_, _ = file.Write([]byte("\n"))
+	if _, err := file.WriteString(data); err != nil {
+		return
+	}
+	if _, err := file.Write([]byte("\n")); err != nil {
+		return
+	}
+	// record the file only once the write landed: a file this run could not
+	// append to is not one of ours, and cleanup must not rewrite it
+	storedFieldFilesMu.Lock()
+	storedFieldFiles[filePath] = struct{}{}
+	storedFieldFilesMu.Unlock()
 }
 
 // formatField formats output results based on fields from fieldNames

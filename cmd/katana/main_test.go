@@ -67,6 +67,22 @@ func TestDedupeStoredFieldsLeavesFilesTheRunDidNotWrite(t *testing.T) {
 	}
 }
 
+// a file the run opened but could not append to is not one of the files it
+// wrote, so cleanup must not register it
+func TestStoredFieldFilesSkipsAFileItCouldNotWrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fields")
+	target := filepath.Join(dir, "https_example.com_url.txt")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	// a full device accepts the open and fails the write
+	if err := os.Symlink("/dev/full", target); err != nil {
+		t.Skip("no /dev/full on this platform")
+	}
+
+	storeURLs(t, dir, "url", "https://example.com/a")
+
+	require.NotContains(t, output.StoredFieldFiles(), target)
+}
+
 func splitLines(s string) []string {
 	var out []string
 	start := 0
