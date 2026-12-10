@@ -141,6 +141,9 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// one set for the whole run, so robots.txt and sitemap.xml do not fetch
+	// the same sitemap twice
+	ctx = withFetchedSitemaps(ctx)
 	for _, visitor := range k.parsers {
 		navRequests, err := visitor(ctx, URL)
 		navigationRequests = append(navigationRequests, navRequests...)

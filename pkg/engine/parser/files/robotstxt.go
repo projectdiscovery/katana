@@ -77,6 +77,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	// robots.txt can declare sitemap locations via "Sitemap:" directives;
 	// fetch and parse them so their URLs are discovered as well.
 	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
+	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	for _, sitemapURL := range parseSitemapDirectives(body) {
 		if err := ctx.Err(); err != nil {
