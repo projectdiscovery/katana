@@ -394,6 +394,15 @@ func openOutputFile(path string, noClobber bool) (string, *os.File, error) {
 		}
 		return path, file, nil
 	}
+	// Non-regular files such as /dev/null or /dev/stdout cannot be clobbered
+	// and must not be turned into numbered siblings.
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+		file, err := os.Create(path)
+		if err != nil {
+			return "", nil, err
+		}
+		return path, file, nil
+	}
 	name, file, err := createFileNameNoClobber(path)
 	if err != nil {
 		return "", nil, err
