@@ -280,6 +280,26 @@ func TestHARWriterRedactsBodyWithoutContentType(t *testing.T) {
 	require.Equal(t, `{"token":"[REDACTED]","user":"bob"}`, entries[1].Request.PostData.Text)
 }
 
+func TestHARWriterUsesOriginalContentTypeAfterRedirect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/login", "ok")
+	result.Request.Method = http.MethodPost
+	// A 302 or 303 drops Content-Type from the request that carries the
+	// response, but the original request still names the body's format. This
+	// body is also a valid JSON string, so sniffing it would keep it whole.
+	result.Request.Body = `"&password=secret"`
+	result.Request.Headers = map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.NotContains(t, postData.Text, "secret")
+	require.Contains(t, postData.Text, "password=%5BREDACTED%5D")
+}
+
 func TestHARWriterKeepsJSONStringBodyWithoutContentType(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crawl.har")
 	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})

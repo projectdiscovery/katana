@@ -386,6 +386,11 @@ func (w *harWriter) entry(result *Result) harEntry {
 		contentType := harHeaderValue(request.Headers, "Content-Type")
 		redactType := contentType
 		if redactType == "" {
+			// The original request may still name the body's format even when
+			// the request that carries the response lost it to a redirect.
+			redactType = harOriginalContentType(result.Request.Headers)
+		}
+		if redactType == "" {
 			redactType = harGuessContentType(result.Request.Body)
 		}
 		request.PostData = &harPostData{
@@ -462,6 +467,18 @@ func harQuery(query url.Values) []harNameValue {
 		}
 	}
 	return values
+}
+
+// harOriginalContentType reads a header from the request the crawler recorded
+// before it followed any redirect. Go drops Content-Type from the request after
+// a 302 or 303, so this is the only place the original type survives.
+func harOriginalContentType(headers map[string]string) string {
+	for name, value := range headers {
+		if strings.EqualFold(name, "Content-Type") {
+			return value
+		}
+	}
+	return ""
 }
 
 func harHeaderValue(headers []harNameValue, name string) string {
