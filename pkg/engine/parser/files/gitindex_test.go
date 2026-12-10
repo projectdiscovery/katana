@@ -156,3 +156,45 @@ func TestKnownFilesAllReadsGitIndexWithoutSitemap(t *testing.T) {
 	}
 	require.Equal(t, []string{server.URL + "/admin/login.php"}, got)
 }
+
+func TestParseGitIndexCapsPathLengthAndRejectsMisalignedFlags(t *testing.T) {
+	// v4 index with a path exceeding maxGitIndexPathLen must stop cleanly
+	longPath := strings.Repeat("a", 5000)
+	require.Empty(t, parseGitIndex(buildGitIndex(4, false, longPath)))
+
+	// Entry whose flags length does not match actual path length (e.g. SHA-256 index) is rejected
+	bad := buildGitIndex(2, false, "index.php")
+	binary.BigEndian.PutUint16(bad[12+60:12+62], 3) // wrong length
+	require.Empty(t, parseGitIndex(bad))
+}
+
+func TestGitIndexCrawlerTransportErrorDoesNotAbortSitemap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.git/index":
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		case "/sitemap.xml":
+			_, _ = w.Write([]byte(`<urlset><url><loc>` + "http://" + r.Host + `/from-sitemap</loc></url></urlset>`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.RetryMax = 0
+	knownFiles := New(retryablehttp.NewClient(opts), "all")
+	navigationRequests, err := knownFiles.RequestWithContext(context.Background(), server.URL)
+	require.NoError(t, err)
+	var got []string
+	for _, req := range navigationRequests {
+		got = append(got, req.URL)
+	}
+	require.Contains(t, got, server.URL+"/from-sitemap")
+}

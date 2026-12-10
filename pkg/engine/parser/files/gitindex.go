@@ -48,7 +48,11 @@ func (g *gitIndexCrawler) Visit(ctx context.Context, URL string) (navigationRequ
 
 	resp, err := g.httpclient.Do(req)
 	if err != nil {
-		return nil, errkit.Wrap(err, "gitindexcrawler: could not do request")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		gologger.Debug().Msgf("gitindexcrawler: could not fetch %s: %v", URL+"/.git/index", err)
+		return nil, nil
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -113,10 +117,13 @@ func parseGitIndex(data []byte) []string {
 	count := binary.BigEndian.Uint32(data[8:12])
 
 	const (
-		statAndHashSize = 60
-		extendedFlag    = 0x4000
+		statAndHashSize      = 60
+		extendedFlag         = 0x4000
+		maxGitIndexPathLen   = 4096
+		maxGitIndexPathBytes = 32 << 20
 	)
 	var paths []string
+	totalBytes := 0
 	previous := ""
 	offset := 12
 	for i := uint32(0); i < count; i++ {
@@ -125,7 +132,8 @@ func parseGitIndex(data []byte) []string {
 		if offset > len(data) {
 			break
 		}
-		if binary.BigEndian.Uint16(data[offset-2:offset])&extendedFlag != 0 {
+		flags := binary.BigEndian.Uint16(data[offset-2 : offset])
+		if flags&extendedFlag != 0 {
 			offset += 2
 		}
 		prefix := ""
@@ -145,7 +153,13 @@ func parseGitIndex(data []byte) []string {
 		if end < 0 {
 			break
 		}
+		if len(prefix)+end > maxGitIndexPathLen {
+			break
+		}
 		path := prefix + string(data[offset:offset+end])
+		if nameLen := int(flags & 0xFFF); nameLen < 0xFFF && nameLen != len(path) {
+			break
+		}
 		offset += end + 1
 		if version != 4 {
 			// v2 and v3 pad each entry with NULs to a multiple of 8 bytes
@@ -156,6 +170,10 @@ func parseGitIndex(data []byte) []string {
 		}
 		// a file in a merge conflict has one entry per stage
 		if path != previous {
+			totalBytes += len(path)
+			if totalBytes > maxGitIndexPathBytes {
+				break
+			}
 			paths = append(paths, path)
 		}
 		previous = path
