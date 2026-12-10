@@ -30,9 +30,11 @@ import (
 // the error writer), and the crawl continues with the next request. Return nil
 // for failures that should not cost the page. Callbacks must not panic.
 type Hooks struct {
-	// BeforeNavigate is invoked after the tab is created and the configured
-	// headers/user agent are applied, and before request interception starts
-	// and the page navigates to req.URL. It is the place for per-page setup
+	// BeforeNavigate is invoked after the tab is created and the user agent
+	// is applied, and before request interception starts and the page
+	// navigates to req.URL. The other configured headers are added to in-scope
+	// requests by the interception, so requests the hook itself makes do not
+	// carry them. It is the place for per-page setup
 	// such as page.SetCookies or page.EvalOnNewDocument.
 	BeforeNavigate func(ctx context.Context, page *rod.Page, req *navigation.Request) error
 

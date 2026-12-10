@@ -19,7 +19,6 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	folderutil "github.com/projectdiscovery/utils/folder"
 	pprofutils "github.com/projectdiscovery/utils/pprof"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/projectdiscovery/utils/structs"
@@ -67,7 +66,8 @@ func main() {
 			return
 		}
 		gologger.Error().Msgf("could not create runner: %s\n", err)
-		os.Exit(0)
+		// a runner that could not be created is a failed run, not a quiet no-op
+		os.Exit(1)
 	}
 	defer func() {
 		if err := katanaRunner.Close(); err != nil {
@@ -94,9 +94,7 @@ func main() {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
 	}
 
-	// Deduplicate lines in each file in the store-field-dir
-	storeFieldDir := "katana_field"
-	_ = folderutil.DedupeLinesInFiles(storeFieldDir)
+	dedupeStoredFields()
 
 	// Remove the resume file if it exists
 	if fileutil.FileExists(resumeFilename) {
@@ -107,6 +105,17 @@ func main() {
 }
 
 const defaultBodyReadSize = 4 * 1024 * 1024
+
+// dedupeStoredFields removes duplicate lines from the per-host files written
+// by -store-field. The files are opened in append mode, so repeated runs
+// accumulate duplicates. Only the files this run wrote to are cleaned: a
+// custom -store-field-dir can hold other files, even ones named like the
+// stored ones, and those are left as they are.
+func dedupeStoredFields() {
+	for _, path := range output.StoredFieldFiles() {
+		_ = fileutil.DedupeLines(path)
+	}
+}
 
 func readFlags() (*goflags.FlagSet, error) {
 	flagSet := goflags.NewFlagSet()
@@ -126,11 +135,13 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.BoolVarP(&options.ScrapeJSResponses, "js-crawl", "jc", false, "enable endpoint parsing / crawling in javascript files and their source maps"),
 		flagSet.BoolVarP(&options.ScrapeJSLuiceResponses, "jsluice", "jsl", false, "enable jsluice parsing in javascript file (memory intensive)"),
 		flagSet.DurationVarP(&options.CrawlDuration, "crawl-duration", "ct", 0, "maximum duration to crawl the target for (s, m, h, d) (default s)"),
-		flagSet.EnumVarP(&options.KnownFiles, "known-files", "kf", goflags.EnumVariable(0), "enable crawling of known files (all,robotstxt,sitemapxml), a minimum depth of 3 is required to ensure all known files are properly crawled.", goflags.AllowdTypes{
+		flagSet.EnumVarP(&options.KnownFiles, "known-files", "kf", goflags.EnumVariable(0), "enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.", goflags.AllowdTypes{
 			"":           goflags.EnumVariable(0),
 			"all":        goflags.EnumVariable(1),
 			"robotstxt":  goflags.EnumVariable(2),
 			"sitemapxml": goflags.EnumVariable(3),
+			"git":        goflags.EnumVariable(4),
+			"wellknown":  goflags.EnumVariable(5),
 		}),
 		flagSet.IntVarP(&options.BodyReadSize, "max-response-size", "mrs", defaultBodyReadSize, "maximum response size to read"),
 		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait for request in seconds"),
@@ -184,6 +195,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.IntVarP(&options.BrowserAgents, "browser-agents", "ba", 1, "number of isolated chrome instances for hybrid crawling (max 8)"),
 		flagSet.BoolVarP(&options.UseInstalledChrome, "system-chrome", "sc", false, "use local installed chrome browser instead of katana installed"),
 		flagSet.BoolVarP(&options.ShowBrowser, "show-browser", "sb", false, "show the browser on the screen with headless mode"),
+		flagSet.StringSliceVarP(&options.BlockResources, "block-resources", "bres", nil, "resource types the headless browser does not download (image, media, font)", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.HeadlessOptionalArguments, "headless-options", "ho", nil, "start headless chrome with additional options", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.HeadlessNoSandbox, "no-sandbox", "nos", false, "start headless chrome in --no-sandbox mode"),
 		flagSet.StringVarP(&options.ChromeDataDir, "chrome-data-dir", "cdd", "", "path to store chrome browser data"),
@@ -277,6 +289,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.StringVarP(&options.StoreFieldDir, "store-field-dir", "sfd", "", "store per-host field to custom directory"),
 		flagSet.BoolVarP(&options.OmitRaw, "omit-raw", "or", false, "omit raw requests/responses from jsonl output"),
 		flagSet.BoolVarP(&options.OmitBody, "omit-body", "ob", false, "omit response body from jsonl output"),
+		flagSet.StringVar(&options.HARFile, "har", "", "write requests and responses to a HAR file (credentials redacted)"),
 		flagSet.BoolVarP(&options.ListOutputFields, "list-output-fields", "lof", false, "list of fields to output in jsonl format"),
 		flagSet.StringSliceVarP(&options.ExcludeOutputFields, "exclude-output-fields", "eof", nil, "exclude fields from jsonl output", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.JSON, "jsonl", "j", false, "write output in jsonl format"),

@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
  - **Knowledge base** - ML page-type / form classification (auto-downloaded model)
@@ -133,7 +134,7 @@ CONFIGURATION:
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -jsl, -jsluice                enable jsluice parsing in javascript file (memory intensive)
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml), a minimum depth of 3 is required to ensure all known files are properly crawled.
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
@@ -176,6 +177,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
@@ -246,6 +248,7 @@ OUTPUT:
    -sfd, -store-field-dir string     store per-host field to custom directory
    -or, -omit-raw                    omit raw requests/responses from jsonl output
    -ob, -omit-body                   omit response body from jsonl output
+   -har string                       write requests and responses to a HAR file (credentials redacted)
    -lof, -list-output-fields         list available fields for jsonl output format
    -eof, -exclude-output-fields      exclude fields from jsonl output
    -j, -jsonl                        write output in jsonl format
@@ -402,6 +405,7 @@ HEADLESS:
    -hl, -headless                    enable headless hybrid crawling (experimental)
    -sc, -system-chrome               use local installed chrome browser instead of katana installed
    -sb, -show-browser                show the browser on the screen with headless mode
+   -bres, -block-resources string[]  resource types the headless browser does not download (image, media, font)
    -ho, -headless-options string[]   start headless chrome with additional options
    -nos, -no-sandbox                 start headless chrome in --no-sandbox mode
    -cdd, -chrome-data-dir string     path to store chrome browser data
@@ -661,7 +665,7 @@ katana -u https://tesla.com -d 5
 
 Option to enable JavaScript file parsing + crawling the endpoints discovered in JavaScript files, disabled as default.
 
-When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` or `-em` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
+When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
 ```
 katana -u https://tesla.com -jc
@@ -678,7 +682,7 @@ katana -u https://tesla.com -ct 2
 
 *`-known-files`*
 ----
-Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default.
+Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list.
 
 ```
 katana -u https://tesla.com -kf robotstxt,sitemapxml
@@ -902,7 +906,7 @@ CONFIGURATION:
    -d, -depth int                maximum depth to crawl (default 3)
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -ct, -crawl-duration int      maximum duration to crawl the target for
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml)
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)
    -timeout int                  time to wait for request in seconds (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
@@ -1203,7 +1207,7 @@ katana -u https://tesla.com -rl 100
 
 *`-rate-limit-minute`*
 -----
-Maximum requests per minute, applied globally across all hosts.
+Maximum requests per minute, applied globally across all hosts. When both `-rl` and `-rlm` are set, each window is enforced, so `-rl 1 -rlm 30` allows one request per second and 30 per minute.
 
 ```
 katana -u https://tesla.com -rlm 500
@@ -1211,7 +1215,7 @@ katana -u https://tesla.com -rlm 500
 
 *`-host-rate-limit`*
 -----
-Maximum requests per second per host. Each host gets its own rate limit bucket, so a slow host won't throttle fast ones. Replaces the global rate limit when set. Katana also backs off automatically with exponential delay and jitter when a host returns 429 or 503.
+Maximum requests per second per host. Each host gets its own rate limit bucket, so a slow host won't throttle fast ones. Replaces the global rate limit when set; set `-rl` or `-rlm` as well to keep a global cap on top of the per-host one. Katana also backs off automatically with exponential delay and jitter when a host returns 429 or 503.
 
 ```console
 katana -u https://tesla.com -hrl 50
@@ -1335,6 +1339,15 @@ katana_response/www.iana.org/bfc096e6dd93b993ca8918bf4c08fdc707a70723.txt http:/
 **Note:**
 
 *`-store-response` option is not supported in `-headless` mode.*
+
+*`-har`*
+----
+
+The `-har` option writes every fetched request and response to a HAR 1.2 file, which tools such as ZAP, Caido, Postman, mitmproxy and browser devtools can import. Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are replaced with `[REDACTED]`. `-omit-body` leaves response bodies out, and `-max-response-size` caps them.
+
+```console
+katana -u https://example.com -har crawl.har
+```
 
 *`-list-output-fields`*
 ----

@@ -8,6 +8,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -41,6 +42,8 @@ type Crawler struct {
 	browser *rod.Browser
 	// hooks holds the optional per-page lifecycle callbacks; see SetHooks.
 	hooks Hooks
+	// blockedResources are the resource types the browser does not download.
+	blockedResources []proto.NetworkResourceType
 	// cookies shares cookies between agents. It is nil with one agent.
 	cookies *cookieStore
 	// proxyAuth holds the credentials from the -proxy URL, answered to proxy
@@ -70,6 +73,10 @@ func ownsBrowser(browser *rod.Browser, chromeLauncher *launcher.Launcher) bool {
 
 // New returns a new standard crawler instance
 func New(options *types.CrawlerOptions) (*Crawler, error) {
+	blockedResources, err := blocker.ResourceTypes(options.Options.BlockResources)
+	if err != nil {
+		return nil, errkit.Wrap(err, "hybrid")
+	}
 	agentsCount := hybridBrowserAgents(options.Options)
 	if agentsCount > 1 {
 		gologger.Info().Msgf("hybrid: using %d browser agents (max %d)", agentsCount, maxHybridBrowserAgents)
@@ -100,10 +107,11 @@ func New(options *types.CrawlerOptions) (*Crawler, error) {
 	}
 
 	crawler := &Crawler{
-		Shared:    shared,
-		agents:    agents,
-		browser:   agents[0].browser,
-		proxyAuth: utils.ParseProxyCredentials(options.Options.Proxy),
+		Shared:           shared,
+		agents:           agents,
+		browser:          agents[0].browser,
+		proxyAuth:        utils.ParseProxyCredentials(options.Options.Proxy),
+		blockedResources: blockedResources,
 	}
 	if crawler.proxyAuth != nil {
 		for _, agent := range agents {
@@ -389,11 +397,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	reqHost := common.RequestHost(req.URL, crawlSession.Hostname)
 	takeDone := make(chan struct{})
 	go func() {
-		if c.Options.HostRateLimit != nil {
-			c.TakeHostRateLimit(reqHost)
-		} else if c.Options.RateLimit != nil {
-			c.Options.RateLimit.Take()
-		}
+		c.TakeRateLimits(reqHost)
 		close(takeDone)
 	}()
 	select {

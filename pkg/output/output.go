@@ -26,12 +26,12 @@ import (
 )
 
 const (
-	indexFile          = "index.txt"
-	DefaultResponseDir = "katana_response"
+	indexFile            = "index.txt"
+	DefaultResponseDir   = "katana_response"
+	defaultStoreFieldDir = "katana_field"
 )
 
 var (
-	storeFieldDir    = "katana_field"
 	decolorizerRegex = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
 )
 
@@ -57,10 +57,12 @@ type StandardWriter struct {
 	outputMutex           *sync.Mutex
 	storeResponse         bool
 	storeResponseDir      string
+	storeFieldDir         string
 	noClobber             bool
 	omitRaw               bool
 	omitBody              bool
 	errorFile             *fileWriter
+	har                   *harWriter
 	matchRegex            []*regexp.Regexp
 	filterRegex           []*regexp.Regexp
 	extensionValidator    *extensions.Validator
@@ -83,6 +85,7 @@ func New(options Options) (Writer, error) {
 		outputMutex:           &sync.Mutex{},
 		storeResponse:         options.StoreResponse,
 		storeResponseDir:      options.StoreResponseDir,
+		storeFieldDir:         options.StoreFieldDir,
 		noClobber:             options.NoClobber,
 		omitRaw:               options.OmitRaw,
 		omitBody:              options.OmitBody,
@@ -95,8 +98,8 @@ func New(options Options) (Writer, error) {
 		filterPageType:        options.FilterPageType,
 	}
 
-	if options.StoreFieldDir != "" {
-		storeFieldDir = options.StoreFieldDir
+	if writer.storeFieldDir == "" {
+		writer.storeFieldDir = defaultStoreFieldDir
 	}
 	// if fieldConfig empty get the default file
 	if options.FieldConfig == "" {
@@ -121,7 +124,7 @@ func New(options Options) (Writer, error) {
 		}
 	}
 	if options.StoreFields != "" {
-		_ = os.MkdirAll(storeFieldDir, os.ModePerm)
+		_ = os.MkdirAll(writer.storeFieldDir, os.ModePerm)
 		if err := validateFieldNames(options.StoreFields); err != nil {
 			return nil, errkit.Wrap(err, "output: could not validate store fields")
 		}
@@ -177,6 +180,13 @@ func New(options Options) (Writer, error) {
 
 		writer.errorFile = errorFile
 	}
+	if options.HARFile != "" {
+		har, err := newHARWriter(options.HARFile, options.OmitBody)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create HAR file")
+		}
+		writer.har = har
+	}
 	if options.OutputTemplate != "" {
 		writer.outputTemplate, err = fasttemplate.NewTemplate(options.OutputTemplate, "{{", "}}")
 		if err != nil {
@@ -198,7 +208,7 @@ func (w *StandardWriter) Write(result *Result) error {
 	}
 
 	if len(w.storeFields) > 0 {
-		storeFields(result, w.storeFields)
+		storeFields(result, w.storeFields, w.storeFieldDir)
 	}
 
 	if !w.extensionValidator.ValidatePath(result.Request.URL) {
@@ -220,6 +230,12 @@ func (w *StandardWriter) Write(result *Result) error {
 			}
 		}
 	}
+	if w.har != nil {
+		if err := w.har.Write(result); err != nil {
+			return errkit.Wrap(err, "output: could not write HAR entry")
+		}
+	}
+
 	var data []byte
 	var err error
 
@@ -342,6 +358,11 @@ func (w *StandardWriter) Close() error {
 	}
 	if w.errorFile != nil {
 		if err := w.errorFile.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if w.har != nil {
+		if err := w.har.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

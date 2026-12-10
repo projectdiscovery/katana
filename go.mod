@@ -13,7 +13,6 @@ require (
 	github.com/json-iterator/go v1.1.12
 	github.com/lmittmann/tint v1.0.6
 	github.com/logrusorgru/aurora v2.0.3+incompatible
-	github.com/lukasbob/srcset v0.0.0-20190730101422-86b742e617f3
 	github.com/mfonda/simhash v0.0.0-20151007195837-79f94a1100d6
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/pkg/errors v0.9.1
@@ -23,7 +22,7 @@ require (
 	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/hmap v0.0.107
-	github.com/projectdiscovery/jsluice v0.0.0-20261020151924-eaf407744890
+	github.com/projectdiscovery/jsluice v0.0.0-20261208164911-6c7a78c4a0d4
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/networkpolicy v0.1.60
 	github.com/projectdiscovery/ratelimit v0.1.1

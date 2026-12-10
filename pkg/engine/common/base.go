@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math"
 	"math/rand/v2"
@@ -84,6 +85,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
+		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
 		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
 	}
 
@@ -108,9 +110,10 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 //  3. Depth filtering - skips URLs exceeding MaxDepth before uniqueness check
 //     to prevent caching URLs that would be rejected, allowing them to be
 //     processed if discovered later at valid depths via different paths
-//  4. Uniqueness filtering - prevents duplicate URL crawling
-//  5. Cycle detection - identifies URLs stuck in redirect loops
-//  6. Scope validation - ensures URLs belong to the allowed crawl scope
+//  4. Scope validation - ensures URLs belong to the allowed crawl scope
+//  5. Uniqueness filtering - prevents duplicate URL crawling; consumed only
+//     for accepted visits, so a rejected discovery never marks a URL seen
+//  6. Cycle detection - identifies URLs stuck in redirect loops
 //
 // For in-scope URLs, the method also handles path climbing when enabled,
 // extracting and enqueuing parent directory paths.
@@ -124,22 +127,46 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		reqUrl := nr.RequestURL()
-		if s.Options.Options.IgnoreQueryParams {
-			reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
-		}
-		if s.Options.Options.FilterSimilar {
-			reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
-		}
+		reqUrl := s.uniqueKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
 			continue
 		}
 
 		// When maximum depth is exceeded, output discovered URLs without enqueuing
-		// them for visiting. Uniqueness is intentionally not consumed here so that
-		// URLs can still be visited if later discovered at a valid depth via another path.
+		// them for visiting. Uniqueness is intentionally not consumed on the raw URL
+		// here (namespaced keys are stored in the disk-backed unique filter instead)
+		// so that URLs can still be visited if later discovered at a valid depth.
 		if nr.Depth > s.Options.Options.MaxDepth {
+			// A custom-fields carrier exists only to deliver the fields the
+			// parser extracted from a fetched page, at that page's own URL and
+			// the child depth. It is never queued, so the visit of that URL
+			// must not swallow it; it dedupes on its own key so repeated
+			// discoveries of the same fields still report once.
+			if len(nr.CustomFields) > 0 {
+				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+					s.Output(nr, nil, ErrMaxDepthReached)
+				}
+				continue
+			}
+			// a URL already accepted for a visit gets its real result, so it
+			// needs no beyond-depth line; the unique filter is consumed only
+			// on acceptance, making it the one dedupe path for visited URLs
+			if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
+				continue
+			}
+			// out of scope URLs are not reported, unless asked for
+			if !s.ValidateScope(nr.URL, nr.RootHostname) {
+				if s.Options.Options.DisplayOutScope {
+					if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+						s.Output(nr, nil, ErrOutOfScope)
+					}
+				}
+				continue
+			}
+			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
+				continue
+			}
 			s.Output(nr, nil, ErrMaxDepthReached)
 			continue
 		}
@@ -153,6 +180,22 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			}
 		}
 
+		// skip crawling if the endpoint is not in scope
+		inScope := s.ValidateScope(nr.URL, nr.RootHostname)
+		if !inScope {
+			// if the user requested anyway out of scope items
+			// they are sent to output without visiting, once even when the
+			// URL is also linked beyond the max depth. The rejection does not
+			// consume the raw URL in the unique filter: a URL out of scope for
+			// one target can still be in scope for another.
+			if s.Options.Options.DisplayOutScope {
+				if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+					s.Output(nr, nil, ErrOutOfScope)
+				}
+			}
+			continue
+		}
+
 		// Ignore blank URL items and only work on unique items
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
@@ -162,55 +205,62 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		// skip crawling if the endpoint is not in scope
-		inScope := s.ValidateScope(nr.URL, nr.RootHostname)
-		if !inScope {
-			// if the user requested anyway out of scope items
-			// they are sent to output without visiting
-			if s.Options.Options.DisplayOutScope {
-				s.Output(nr, nil, ErrOutOfScope)
-			}
+		queue.Push(nr, s.priority(nr))
+
+		s.enqueueParents(queue, nr)
+	}
+}
+
+// uniqueKey is the key a request is deduplicated by, after the query and
+// similarity options are applied.
+func (s *Shared) uniqueKey(nr *navigation.Request) string {
+	reqUrl := nr.RequestURL()
+	if s.Options.Options.IgnoreQueryParams {
+		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
+	}
+	if s.Options.Options.FilterSimilar {
+		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
+	}
+	return reqUrl
+}
+
+// enqueueParents queues the parent paths of nr when path climbing is on.
+func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
+	if !s.Options.Options.PathClimb {
+		return
+	}
+	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
+		if !utils.IsURL(extractedParentURL) {
 			continue
 		}
 
-		queue.Push(nr, s.priority(nr))
-
-		if s.Options.Options.PathClimb {
-			extractedParentURLs := utils.ExtractParentPaths(nr.URL)
-			for _, extractedParentURL := range extractedParentURLs {
-				if !utils.IsURL(extractedParentURL) {
-					continue
-				}
-
-				checkURL := extractedParentURL
-				if s.Options.Options.FilterSimilar {
-					checkURL = utils.FingerprintURL(checkURL, s.PathTrie)
-				}
-				if !s.Options.UniqueFilter.UniqueURL(checkURL) {
-					continue
-				}
-				if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
-					continue
-				}
-
-				parentDepth := nr.Depth
-				if parentDepth > 0 {
-					parentDepth--
-				}
-
-				// a parent directory is fetched with GET: the method of the
-				// request that led to it may be a POST whose body it lacks
-				parentReq := &navigation.Request{
-					Method:       http.MethodGet,
-					URL:          extractedParentURL,
-					Depth:        parentDepth,
-					RootHostname: nr.RootHostname,
-					Source:       nr.Source,
-					Tag:          "path-climb",
-				}
-				queue.Push(parentReq, s.priority(parentReq))
-			}
+		checkURL := extractedParentURL
+		if s.Options.Options.FilterSimilar {
+			checkURL = utils.FingerprintURL(checkURL, s.PathTrie)
 		}
+		if !s.Options.UniqueFilter.UniqueURL(checkURL) {
+			continue
+		}
+		if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
+			continue
+		}
+
+		parentDepth := nr.Depth
+		if parentDepth > 0 {
+			parentDepth--
+		}
+
+		// a parent directory is fetched with GET: the method of the request that
+		// led to it may be a POST whose body it lacks
+		parentReq := &navigation.Request{
+			Method:       http.MethodGet,
+			URL:          extractedParentURL,
+			Depth:        parentDepth,
+			RootHostname: nr.RootHostname,
+			Source:       nr.Source,
+			Tag:          "path-climb",
+		}
+		queue.Push(parentReq, s.priority(parentReq))
 	}
 }
 
@@ -408,6 +458,21 @@ type hostRateLimitKey struct {
 	host    string
 }
 
+// TakeRateLimits waits for the global rate limits and the per-host rate limit
+// of host, for each one that is set.
+func (s *Shared) TakeRateLimits(host string) {
+	if s.Options == nil {
+		return
+	}
+	if s.Options.RateLimit != nil {
+		s.Options.RateLimit.Take()
+	}
+	if s.Options.RateLimitMinute != nil {
+		s.Options.RateLimitMinute.Take()
+	}
+	s.TakeHostRateLimit(host)
+}
+
 // TakeHostRateLimit takes one token for host, serializing initial bucket
 // creation so concurrent first requests to an unregistered host share one
 // AutoLimiter bucket.
@@ -504,6 +569,10 @@ type CrawlSession struct {
 	// surface stops the crawl when new pages stop adding surface, nil when
 	// -stale-pages is not set
 	surface *surfaceTracker
+
+	// redirects holds the targets of redirects the http client followed, by
+	// URL, until the response it ended up with is reported for them
+	redirects sync.Map
 }
 
 // inScopeSurface keeps the requests the crawl would follow: links it would not
@@ -661,10 +730,18 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Headers:       utils.FlattenHeaders(resp.Header),
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
-		navigationRequests := s.Options.Parser.ParseResponse(navigationResponse)
+		found := s.Options.Parser.ParseResponse(navigationResponse)
+		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
+		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
+			// reported with the response the client follows to, see Do
+			crawlSession.redirects.Store(key, target)
+			if target.Depth <= s.Options.Options.MaxDepth {
+				s.enqueueParents(queue, target)
+			}
+		}
 		// a redirect response is a page of its own: what it links to is surface
 		// the final response may not repeat
-		s.ObservePage(crawlSession, navigationRequests)
+		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
 	}, scopeValidator)
 	if err != nil {
@@ -685,6 +762,68 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		HttpClient: httpclient,
 	}
 	return crawlSession, nil
+}
+
+// splitFollowedRedirect separates the Location target of a redirect response
+// from the requests found in it, in the Location header or in the body link most
+// servers add, when the http client is about to follow it. The followed
+// response is the one that gets parsed, so queueing the target as well would
+// request it a second time. It also returns the URL the client will request,
+// without its fragment.
+func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator) (kept []*navigation.Request, target *navigation.Request, key string) {
+	location := resp.Header.Get("Location")
+	if location == "" || resp.Request == nil {
+		return found, nil, ""
+	}
+	next, err := resp.Request.URL.Parse(location)
+	if err != nil || (inScope != nil && !inScope(next)) {
+		return found, nil, ""
+	}
+	next.Fragment = ""
+	key = next.String()
+	for _, nr := range found {
+		// a request carrying custom fields is not the same request as the
+		// Location one, even at the same URL: the fields are the only place
+		// its match survives, and the followed response may not repeat them
+		if nr.URL != key || len(nr.CustomFields) > 0 {
+			kept = append(kept, nr)
+		} else if target == nil || nr.Attribute == "location" {
+			target = nr
+		}
+	}
+	return kept, target, key
+}
+
+// reportFollowedRedirects reports the targets the http client followed redirects
+// to. The final target carries the response the client ended up with, so its
+// status, headers and body reach the output filters like any other result; a
+// target in the middle of a chain has no response of its own.
+func (s *Shared) reportFollowedRedirects(crawlSession *CrawlSession, resp *navigation.Response, err error) {
+	if resp == nil || resp.Resp == nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.URL != "" {
+			if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+				parsed.Fragment = ""
+				if value, ok := crawlSession.redirects.LoadAndDelete(parsed.String()); ok {
+					s.Output(value.(*navigation.Request), nil, err)
+				}
+			}
+		}
+		return
+	}
+	for r := resp.Resp; r != nil && r.Request != nil; r = r.Request.Response {
+		u := *r.Request.URL
+		u.Fragment = ""
+		value, ok := crawlSession.redirects.LoadAndDelete(u.String())
+		if !ok {
+			continue
+		}
+		if r == resp.Resp {
+			s.Output(value.(*navigation.Request), resp, nil)
+		} else {
+			s.Output(value.(*navigation.Request), nil, nil)
+		}
+	}
 }
 
 // DoRequestFunc is a function type for executing navigation requests.
@@ -750,6 +889,15 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			crawlSession.Queue.Done()
 			continue
 		}
+		// A plain HTTP request cannot open a WebSocket, so the endpoint is
+		// reported as found rather than fetched.
+		if utils.IsWebSocketURL(req.URL) {
+			if inScope {
+				s.Output(req, nil, nil)
+			}
+			crawlSession.Queue.Done()
+			continue
+		}
 
 		wg.Add()
 		go func() {
@@ -769,11 +917,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			// bounded by Close() and acceptable.
 			takeDone := make(chan struct{})
 			go func() {
-				if s.Options.HostRateLimit != nil {
-					s.TakeHostRateLimit(reqHost)
-				} else if s.Options.RateLimit != nil {
-					s.Options.RateLimit.Take()
-				}
+				s.TakeRateLimits(reqHost)
 				close(takeDone)
 			}()
 			select {
@@ -815,6 +959,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if inScope {
 				s.Output(req, resp, err)
 			}
+			s.reportFollowedRedirects(crawlSession, resp, err)
 
 			if resp != nil && s.StopForBlock(resp.Resp, req.URL) {
 				return
@@ -857,11 +1002,7 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	host := RequestHost(u.String(), "")
 	takeDone := make(chan struct{})
 	go func() {
-		if s.Options.HostRateLimit != nil {
-			s.TakeHostRateLimit(host)
-		} else if s.Options.RateLimit != nil {
-			s.Options.RateLimit.Take()
-		}
+		s.TakeRateLimits(host)
 		close(takeDone)
 	}()
 	select {
@@ -880,4 +1021,15 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// depthIdentity keys the beyond-depth report dedupe. RequestURL is empty for
+// methods other than GET/POST, so PUT, PATCH and friends fall back to a
+// method-aware identity; otherwise every one of them would share one entry
+// and suppress each other.
+func depthIdentity(nr *navigation.Request, reqUrl string) string {
+	if reqUrl != "" {
+		return reqUrl
+	}
+	return nr.Method + "\x00" + nr.URL + "\x00" + nr.Body
 }
