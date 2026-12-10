@@ -108,3 +108,22 @@ func TestObservePageReportsEarlierCancellation(t *testing.T) {
 	require.True(t, shared.ObservePage(session, nil))
 	require.ErrorIs(t, session.Err(), context.Canceled)
 }
+
+// A body that is not a form names no parameter. Reading a JSON document as a
+// query string made the whole payload one parameter, so every distinct payload
+// looked like new surface and -stale-pages never stopped.
+func TestSurfaceBodyParamNamesFollowContentType(t *testing.T) {
+	jsonBody := &navigation.Request{Method: "POST", URL: "https://example.com/api", Body: `{"a":1,"b":2}`, Headers: map[string]string{"Content-Type": "application/json"}}
+	require.Empty(t, bodyParamNames(jsonBody))
+
+	urlencoded := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a=1&c=2", Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(urlencoded))
+
+	plainQuery := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a=1&c=2", Headers: map[string]string{"Content-Type": "text/plain"}}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(plainQuery))
+	plainLines := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a=1\r\nc=2\r\n", Headers: map[string]string{"Content-Type": "text/plain"}}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(plainLines))
+
+	noType := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a=1&c=2"}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(noType))
+}

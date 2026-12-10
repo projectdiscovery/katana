@@ -68,7 +68,11 @@ func bodyParamNames(nr *navigation.Request) []string {
 			contentType = value
 		}
 	}
-	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil && strings.HasPrefix(mediaType, "multipart/") {
+	mediaType, params := "", map[string]string{}
+	if parsed, parsedParams, err := mime.ParseMediaType(contentType); err == nil {
+		mediaType, params = parsed, parsedParams
+	}
+	if strings.HasPrefix(mediaType, "multipart/") {
 		var names []string
 		reader := multipart.NewReader(strings.NewReader(nr.Body), params["boundary"])
 		for {
@@ -82,13 +86,43 @@ func bodyParamNames(nr *navigation.Request) []string {
 		}
 		return names
 	}
-	body, err := url.ParseQuery(nr.Body)
-	if err != nil {
+	if mediaType != "" && mediaType != "application/x-www-form-urlencoded" && mediaType != "text/plain" {
+		// a JSON, XML or binary body carries a document, not fields: reading it
+		// as a query string made the whole payload one parameter, so every
+		// distinct payload looked like new surface and -stale-pages never stopped
 		return nil
 	}
-	names := make([]string, 0, len(body))
-	for name := range body {
+	return formFieldNames(nr.Body)
+}
+
+// formFieldNames returns the field names of a form body. A urlencoded body is
+// read as a query string; a text/plain body is one name=value pair per line, and
+// the builder writes a urlencoded body under that content type too, so both
+// readings are taken.
+func formFieldNames(body string) []string {
+	names := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
 		names = append(names, name)
+	}
+	if values, err := url.ParseQuery(body); err == nil {
+		for name := range values {
+			add(name)
+		}
+	}
+	for _, line := range strings.Split(body, "\n") {
+		name, _, found := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+		if !found {
+			continue
+		}
+		add(strings.TrimSpace(name))
 	}
 	return names
 }
