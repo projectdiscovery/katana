@@ -2,6 +2,7 @@ package utils
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,9 @@ func SameOrigin(baseURL, reqURL string) bool {
 
 func effectivePort(u *url.URL) string {
 	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
+			return strconv.FormatUint(n, 10)
+		}
 		return p
 	}
 	switch strings.ToLower(u.Scheme) {
