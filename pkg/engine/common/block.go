@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/types"
 )
 
 const cloudflareChallenge = "Cloudflare challenge"
@@ -60,28 +61,55 @@ func (s *Shared) StopForBlock(resp *http.Response, requested string) bool {
 	if protection == "" {
 		return false
 	}
-	s.warnBlocked(RespondingHost(resp, requested), protection)
+	s.warnBlocked(RespondingHost(resp, requested), protection, BlockedURL(resp, requested))
 	return true
 }
 
 // warnBlocked tells the user once per host, so a blocked crawl does not end
-// with a bare 403 and no reason. Info level, because warnings need -v.
-func (s *Shared) warnBlocked(host, protection string) {
-	alreadyHeadless := s.Options != nil && s.Options.Options != nil && (s.Options.Options.Headless || s.Options.Options.HeadlessHybrid)
-	ReportBlock(&s.blockWarned, host, protection, alreadyHeadless)
+// with a bare 403 and no reason. Info level, because warnings need -v. A
+// library caller learns of it through Options.OnBlocked.
+func (s *Shared) warnBlocked(host, protection, blockedURL string) {
+	var options *types.Options
+	if s.Options != nil {
+		options = s.Options.Options
+	}
+	alreadyHeadless := options != nil && (options.Headless || options.HeadlessHybrid)
+	if ReportBlock(&s.blockWarned, host, protection, alreadyHeadless) {
+		NotifyBlocked(options, host, protection, blockedURL)
+	}
 }
 
-// ReportBlock tells the user once per host that bot protection rejected it.
-// alreadyHeadless suppresses the -headless hint, which only helps a crawl
-// that is not already running a browser.
-func ReportBlock(warned *sync.Map, host, protection string, alreadyHeadless bool) {
+// ReportBlock tells the user once per host that bot protection rejected it,
+// and reports whether this was the first time for host. alreadyHeadless
+// suppresses the -headless hint, which only helps a crawl that is not
+// already running a browser.
+func ReportBlock(warned *sync.Map, host, protection string, alreadyHeadless bool) bool {
 	if warned == nil {
-		return
+		return false
 	}
 	if _, seen := warned.LoadOrStore(host, struct{}{}); seen {
-		return
+		return false
 	}
 	gologger.Info().Msgf("%s is blocked by %s%s", host, protection, blockHint(protection, alreadyHeadless))
+	return true
+}
+
+// NotifyBlocked calls options.OnBlocked, if set. Callers invoke it once per
+// host, when ReportBlock returns true.
+func NotifyBlocked(options *types.Options, host, protection, blockedURL string) {
+	if options == nil || options.OnBlocked == nil {
+		return
+	}
+	options.OnBlocked(types.BlockedHost{Host: host, Protection: protection, URL: blockedURL})
+}
+
+// BlockedURL is the URL that answered resp, after any redirects, or requested
+// when the response has no request URL.
+func BlockedURL(resp *http.Response, requested string) string {
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
+		return resp.Request.URL.String()
+	}
+	return requested
 }
 
 func blockHint(protection string, alreadyHeadless bool) string {
