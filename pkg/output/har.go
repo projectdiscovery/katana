@@ -2,6 +2,7 @@ package output
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -97,13 +98,29 @@ func newHARWriter(path string, omitBody bool) (*harWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	creator, _ := json.Marshal(map[string]string{"name": "katana", "version": buildVersion()})
 	w := &harWriter{file: file, writer: bufio.NewWriter(file), omitBody: omitBody}
-	if _, err := w.writer.WriteString(`{"log":{"version":"1.2","creator":` + string(creator) + `,"entries":[`); err != nil {
+	if _, err := w.writer.Write(harPrefix()); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
 	return w, nil
+}
+
+// harPrefix is the log object up to its open entries array; entries are
+// streamed after it and Close appends the closing brackets.
+func harPrefix() []byte {
+	var head struct {
+		Log struct {
+			Version string            `json:"version"`
+			Creator map[string]string `json:"creator"`
+			Entries []harEntry        `json:"entries"`
+		} `json:"log"`
+	}
+	head.Log.Version = "1.2"
+	head.Log.Creator = map[string]string{"name": "katana", "version": buildVersion()}
+	head.Log.Entries = []harEntry{}
+	data, _ := json.Marshal(head)
+	return bytes.TrimSuffix(data, []byte("]}}"))
 }
 
 func buildVersion() string {
