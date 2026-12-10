@@ -19,7 +19,6 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	folderutil "github.com/projectdiscovery/utils/folder"
 	pprofutils "github.com/projectdiscovery/utils/pprof"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	"github.com/projectdiscovery/utils/structs"
@@ -95,9 +94,7 @@ func main() {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
 	}
 
-	// Deduplicate lines in each file in the store-field-dir
-	storeFieldDir := "katana_field"
-	_ = folderutil.DedupeLinesInFiles(storeFieldDir)
+	dedupeStoredFields()
 
 	// Remove the resume file if it exists
 	if fileutil.FileExists(resumeFilename) {
@@ -108,6 +105,17 @@ func main() {
 }
 
 const defaultBodyReadSize = 4 * 1024 * 1024
+
+// dedupeStoredFields removes duplicate lines from the per-host files written
+// by -store-field. The files are opened in append mode, so repeated runs
+// accumulate duplicates. Only the files this run wrote to are cleaned: a
+// custom -store-field-dir can hold other files, even ones named like the
+// stored ones, and those are left as they are.
+func dedupeStoredFields() {
+	for _, path := range output.StoredFieldFiles() {
+		_ = fileutil.DedupeLines(path)
+	}
+}
 
 func readFlags() (*goflags.FlagSet, error) {
 	flagSet := goflags.NewFlagSet()
