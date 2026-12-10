@@ -36,10 +36,17 @@ func (w *fileWriter) Write(data []byte) error {
 	return err
 }
 
-// Close closes the underlying writer flushing everything to disk
+// Close closes the underlying writer flushing everything to disk. The flush is
+// where buffered results reach the file, so its error is returned: a full disk
+// or a closed file would otherwise be reported as a clean close and leave a
+// truncated output file behind.
 func (w *fileWriter) Close() error {
-	_ = w.writer.Flush()
+	flushErr := w.writer.Flush()
 	//nolint:errcheck // we don't care whether sync failed or succeeded.
 	w.file.Sync()
-	return w.file.Close()
+	closeErr := w.file.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
 }

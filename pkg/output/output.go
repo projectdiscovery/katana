@@ -372,26 +372,28 @@ func (w *StandardWriter) WriteErr(errMessage *Error) error {
 	return nil
 }
 
-// Close closes the output writer
+// Close closes the output writer. Both files are closed even when the first
+// close fails: the error log buffers its records too, so a results flush that
+// failed must not stop those records from being written or leave the file
+// handle open. Every failure is reported.
 func (w *StandardWriter) Close() error {
+	var errs []error
 	if w.outputFile != nil {
-		err := w.outputFile.Close()
-		if err != nil {
-			return err
+		if err := w.outputFile.Close(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if w.errorFile != nil {
-		err := w.errorFile.Close()
-		if err != nil {
-			return err
+		if err := w.errorFile.Close(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if w.har != nil {
 		if err := w.har.Close(); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // GetResultCount returns the number of results written
