@@ -8,9 +8,11 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod"
 	"github.com/projectdiscovery/rod/lib/cdp"
 	"github.com/projectdiscovery/rod/lib/launcher"
@@ -40,8 +42,14 @@ type Crawler struct {
 	browser *rod.Browser
 	// hooks holds the optional per-page lifecycle callbacks; see SetHooks.
 	hooks Hooks
+	// blockedResources are the resource types the browser does not download.
+	blockedResources []proto.NetworkResourceType
 	// cookies shares cookies between agents. It is nil with one agent.
 	cookies *cookieStore
+	// proxyAuth holds the credentials from the -proxy URL, answered to proxy
+	// auth challenges by the browser-level Fetch handler on each agent. It is
+	// nil when the proxy URL carries no userinfo.
+	proxyAuth *utils.ProxyCredentials
 }
 
 // proxyBypassList returns the Chrome proxy bypass list to use for proxy.
@@ -65,6 +73,10 @@ func ownsBrowser(browser *rod.Browser, chromeLauncher *launcher.Launcher) bool {
 
 // New returns a new standard crawler instance
 func New(options *types.CrawlerOptions) (*Crawler, error) {
+	blockedResources, err := blocker.ResourceTypes(options.Options.BlockResources)
+	if err != nil {
+		return nil, errkit.Wrap(err, "hybrid")
+	}
 	agentsCount := hybridBrowserAgents(options.Options)
 	if agentsCount > 1 {
 		gologger.Info().Msgf("hybrid: using %d browser agents (max %d)", agentsCount, maxHybridBrowserAgents)
@@ -95,9 +107,19 @@ func New(options *types.CrawlerOptions) (*Crawler, error) {
 	}
 
 	crawler := &Crawler{
-		Shared:  shared,
-		agents:  agents,
-		browser: agents[0].browser,
+		Shared:           shared,
+		agents:           agents,
+		browser:          agents[0].browser,
+		proxyAuth:        utils.ParseProxyCredentials(options.Options.Proxy),
+		blockedResources: blockedResources,
+	}
+	if crawler.proxyAuth != nil {
+		for _, agent := range agents {
+			if err := common.StartProxyAuth(agent.browser, crawler.proxyAuth); err != nil {
+				cleanup()
+				return nil, errkit.Wrap(err, "hybrid: could not enable proxy auth")
+			}
+		}
 	}
 	if len(agents) > 1 {
 		crawler.cookies = newCookieStore()
@@ -198,7 +220,9 @@ func launchBrowserAgent(options *types.CrawlerOptions, index int) (*browserAgent
 		// reaches a browser attached through ChromeWSUrl, because the chrome
 		// launcher -- its only proxy path -- does not run in that case.
 		res, err := proto.TargetCreateBrowserContext{
-			ProxyServer: options.Options.Proxy,
+			// Chrome ignores userinfo here, and proxy authentication is answered
+			// through the browser-level Fetch auth challenge instead.
+			ProxyServer: utils.StripProxyUserinfo(options.Options.Proxy),
 			// "<-loopback>" SUBTRACTS Chrome's implicit proxy bypass; see
 			// proxyBypassList. Only applied when a proxy was actually requested.
 			ProxyBypassList: proxyBypassList(options.Options.Proxy),
@@ -472,9 +496,11 @@ func buildChromeLauncher(options *types.CrawlerOptions, dataStore string) (*laun
 		}
 	} else if options.Options.SystemChromePath != "" {
 		chromeLauncher.Bin(options.Options.SystemChromePath)
-	} else if !options.Options.ShowBrowser && chromeshell.Supported() {
+	} else if !options.Options.ShowBrowser && chromeshell.Supported() && utils.ParseProxyCredentials(options.Options.Proxy) == nil {
 		// Prefer chrome-headless-shell on linux/amd64 for headless crawls; skip
-		// when headed since the shell binary cannot show a UI.
+		// when headed since the shell binary cannot show a UI. The shell never
+		// raises a Fetch proxy-auth challenge, so a credentialed proxy needs a
+		// full chrome binary.
 		if shellPath, err := chromeshell.Ensure(); err == nil {
 			chromeLauncher.Bin(shellPath)
 		}
@@ -491,10 +517,13 @@ func buildChromeLauncher(options *types.CrawlerOptions, dataStore string) (*laun
 	}
 
 	if options.Options.Proxy != "" {
-		proxyURL, err := urlutil.Parse(options.Options.Proxy)
+		proxyURL, err := urlutil.Parse(utils.StripProxyUserinfo(options.Options.Proxy))
 		if err != nil {
 			return nil, err
 		}
+		// Chrome ignores userinfo in --proxy-server and the flag would expose
+		// the credentials in the browser's command line; proxy authentication
+		// is answered through the Fetch auth challenge instead.
 		chromeLauncher.Set("proxy-server", proxyURL.String())
 		// Same implicit-bypass problem as the browser-context path above: without
 		// this, a launched Chrome ignores the proxy for loopback targets.

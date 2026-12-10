@@ -1,0 +1,59 @@
+package parser
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestHTMLInlineReferenceParsers(t *testing.T) {
+	const base = "https://example.com"
+	tests := []struct {
+		name string
+		html string
+		want []string
+	}{
+		{"style element url and import", `<style>.a{background:url(/img/bg.png)} @import "/css/theme.css"; @import url('/css/more.css');</style>`,
+			[]string{base + "/css/more.css", base + "/css/theme.css", base + "/img/bg.png"}},
+		{"style attribute", `<div style="background-image: url('/img/inline.png')"></div>`, []string{base + "/img/inline.png"}},
+		{"style quoted with spaces", `<p style='background: url( "/img/q.png" )'></p>`, []string{base + "/img/q.png"}},
+		{"style data uri and fragment ignored", `<style>.a{background:url(data:image/png;base64,AAAA)} .b{filter:url(#blur)}</style>`, nil},
+		{"onclick location href", `<button onclick="location.href='/go/next'">x</button>`, []string{base + "/go/next"}},
+		{"onclick window location assign", `<a onmouseover="window.location = &quot;/go/two&quot;">x</a>`, []string{base + "/go/two"}},
+		{"onclick location assign and replace", `<b onclick="location.assign('/a/one');location.replace('/a/two')">x</b>`, []string{base + "/a/one", base + "/a/two"}},
+		{"onclick window open", `<span onclick="window.open('/popup/page', '_blank')">x</span>`, []string{base + "/popup/page"}},
+		{"method calls named open are not navigations", `<a onclick="xhr.open('POST','/api/x')">x</a><b onclick="modal.open('login')">y</b><i onclick="document.open('/doc/x')">z</i>`, nil},
+		{"location of another object is not a navigation", `<a onclick="user.location = 'Berlin'">x</a><b onclick="this.map.location='Paris'">y</b>`, nil},
+		{"location assign on another object", `<a onclick="store.location.assign('Rome')">x</a>`, nil},
+		{"navigation on window document self top parent", `<a onclick="top.location.href='/t/one'">x</a><b onclick="parent.location='/t/two'">y</b><i onclick="self.location.assign('/t/three')">z</i><u onclick="document.location='/t/four'">w</u><s onclick="window.location.replace('/t/five')">v</s>`,
+			[]string{base + "/t/five", base + "/t/four", base + "/t/one", base + "/t/three", base + "/t/two"}},
+		{"reopen is not open", `<a onclick="reopen('/dialog')">x</a><b onclick="mylocation = '/nav'">y</b><i onclick="xwindow.open('/z')">z</i>`, nil},
+		{"whitespace in a navigation", `<a onclick="location . href = '/ws/a'">x</a><b onclick="location.assign ( '/ws/b' )">y</b><i onclick="window . open ('/ws/c')">z</i>`,
+			[]string{base + "/ws/a", base + "/ws/b", base + "/ws/c"}},
+		{"js string escapes are decoded", `<a onclick="location.href='/go\x2fnext'">x</a><b onclick="location.href='/u\u0073/two'">y</b><i onclick="location.href='\/three'">z</i>`,
+			[]string{base + "/go/next", base + "/three", base + "/us/two"}},
+		{"css escapes are decoded", `<style>.a{background:url(/img/hero\20 large.png)} @import "/css/theme\2e css"; .b{background:url("/q/a\2f b.png")}</style>`,
+			[]string{base + "/css/theme.css", base + "/img/hero%20large.png", base + "/q/a/b.png"}},
+		{"social meta key from name when property is another", `<meta property="og:title" name="twitter:url" content="/share/x">`, []string{base + "/share/x"}},
+		{"social meta emitted once when both match", `<meta property="og:url" name="twitter:url" content="/share/y">`, []string{base + "/share/y"}},
+		{"onload without navigation", `<body onload="init('/not/a/nav')">`, nil},
+		{"concatenated expressions are not emitted as a prefix", `<a onclick="location.href='/api/' + 'users'">x</a><b onclick="location.assign('/b/' + id)">y</b><i onclick="window.open('/c/'.concat(x))">z</i><u onclick="location = '/d' + '/e'">w</u>`, nil},
+		{"complete literal followed by more statements", `<a onclick="location.href='/ok/one'; return false">x</a><b onclick="window.open('/ok/two')">y</b><i onclick="if (a) { location = '/ok/three' }">z</i>`, []string{base + "/ok/one", base + "/ok/three", base + "/ok/two"}},
+		{"newline then a new statement ends the expression", "<a onclick=\"location = '/nl/one'\nreturn false\">x</a><b onclick=\"location.assign('/nl/two') // go\nreturn false\">y</b>", []string{base + "/nl/one", base + "/nl/two"}},
+		{"newline then a continuation does not", "<a onclick=\"location = '/nc/one'\n+ id\">x</a><b onclick=\"location.href = '/nc/two'\n  .concat(x)\">y</b>", nil},
+		{"comments after the literal are skipped", `<a onclick="location.assign('/cm/one' /* tracking */)">x</a><b onclick="location.assign('/cm/two' /* a */ + id)">y</b><i onclick="location.assign('/cm/three' /* a */ /* b */, x)">z</i>`, []string{base + "/cm/one", base + "/cm/three"}},
+		{"line-commented navigations are not emitted", `<a onclick="location='/lc/real' // location='/lc/fake'">x</a><b onclick="location.assign('/lc/two') // go">y</b>`, []string{base + "/lc/real", base + "/lc/two"}},
+		{"block-commented navigations are not emitted", `<a onclick="/* location='/bc/hidden' */ location = '/bc/shown'">x</a>`, []string{base + "/bc/shown"}},
+		{"navigation right after a block comment", `<a onclick="/* track */location='/adj/ok'">x</a><b onclick="x=1;/* a */window.open('/adj/two')">y</b>`, []string{base + "/adj/ok", base + "/adj/two"}},
+		{"regex literals are not comments", `<a onclick="if (/^https?:\/\//.test(v)) location='/rx/next'">x</a><b onclick="return /[/]+\/a/gi.test(v) || location.assign('/rx/two')">y</b>`, []string{base + "/rx/next", base + "/rx/two"}},
+		{"line separators end a line comment", "<a onclick=\"// note\u2028location='/ls/one'\">x</a><b onclick=\"// note\u2029location.assign('/ls/two')\">y</b>", []string{base + "/ls/one", base + "/ls/two"}},
+		{"javascript url ignored", `<i onclick="location.href='javascript:void(0)'">x</i>`, nil},
+		{"og and twitter meta", `<meta property="og:url" content="/share/page"><meta property="og:image" content="https://cdn.example.net/a.png"><meta name="twitter:image" content="/tw/a.png"><meta property="og:title" content="/not/a/url">`,
+			[]string{"https://cdn.example.net/a.png", base + "/share/page", base + "/tw/a.png"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, parseHTMLURLs(t, tc.html))
+		})
+	}
+}

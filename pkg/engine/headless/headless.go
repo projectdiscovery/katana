@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/captcha"
 	_ "github.com/projectdiscovery/katana/pkg/engine/headless/captcha/capsolver"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
@@ -137,6 +138,27 @@ func newLogger(options *types.CrawlerOptions) *slog.Logger {
 	return logger
 }
 
+// validateHostScopeFunc is validateScopeFunc without the URL pattern rules.
+func validateHostScopeFunc(h *Headless, URL string) browser.ScopeValidator {
+	parsedURL, err := url.Parse(URL)
+	if err != nil {
+		return func(string) bool { return true }
+	}
+	rootHostname := parsedURL.Hostname()
+
+	return func(s string) bool {
+		if h.options.ScopeManager == nil {
+			return true
+		}
+		parsed, err := url.Parse(s)
+		if err != nil {
+			return false
+		}
+		validated, err := h.options.ScopeManager.ValidateHost(parsed, rootHostname)
+		return err == nil && validated
+	}
+}
+
 func validateScopeFunc(h *Headless, URL string) browser.ScopeValidator {
 	parsedURL, err := url.Parse(URL)
 	if err != nil {
@@ -212,6 +234,10 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	customHeaders := h.options.Options.ParseCustomHeaders()
+	blockedResources, err := blocker.ResourceTypes(h.options.Options.BlockResources)
+	if err != nil {
+		return err
+	}
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -227,6 +253,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		MaxBrowsers:             1,
 		PageMaxTimeout:          30 * time.Second,
 		ScopeValidator:          scopeValidator,
+		HostScopeValidator:      validateHostScopeFunc(h, URL),
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
 		RootURL:                 URL,
@@ -243,6 +270,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		ChromeWSHeaders:         chromeWSHeaders,
 		DOMWaitTime:             h.options.Options.DOMWaitTime,
 		MaxScrollSteps:          h.options.Options.MaxScrollSteps,
+		BlockResources:          blockedResources,
 		RewalkSample:            h.options.Options.RewalkSample,
 		LinkIdentityBudget:      h.options.Options.LinkIdentityBudget,
 		ExplosionBudget:         h.options.Options.ExplosionBudget,

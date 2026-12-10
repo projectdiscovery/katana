@@ -214,7 +214,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		options.KnowledgeBase = true
 	}
 	if options.KnowledgeBase {
-		classifier, err := dit.New()
+		classifier, err := newDitClassifier()
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not init dit classifier")
 		}
@@ -274,6 +274,23 @@ func (c *CrawlerOptions) Close() error {
 func (c *CrawlerOptions) ValidatePath(path string) bool {
 	if c.ExtensionsValidator != nil {
 		return c.ExtensionsValidator.ValidatePath(path)
+	}
+	return true
+}
+
+// ValidateCrawlPath reports whether a URL may be requested while crawling. The
+// -em list limits the output, not the crawl (see Validator.ValidateCrawlPath).
+func (c *CrawlerOptions) ValidateCrawlPath(path string) bool {
+	if c.ExtensionsValidator != nil {
+		return c.ExtensionsValidator.ValidateCrawlPath(path)
+	}
+	return true
+}
+
+// ValidateSourceMapPath is ValidateCrawlPath for a source map that a script names.
+func (c *CrawlerOptions) ValidateSourceMapPath(path string) bool {
+	if c.ExtensionsValidator != nil {
+		return c.ExtensionsValidator.ValidateSourceMapPath(path)
 	}
 	return true
 }

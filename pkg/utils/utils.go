@@ -2,6 +2,8 @@ package utils
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/lukasbob/srcset"
@@ -201,35 +203,52 @@ func ReplaceAllQueryParam(reqUrl, val string) string {
 		return reqUrl
 	}
 	params := u.Query()
+	var keys []string
 	params.Iterate(func(key string, value []string) bool {
-		params.Set(key, "")
+		keys = append(keys, key)
 		return true
 	})
+	// the key must not depend on the order the parameters were written in
+	sort.Strings(keys)
+	for _, key := range keys {
+		params.Del(key)
+	}
+	for _, key := range slices.Compact(keys) {
+		params.Set(key, "")
+	}
 	u.RawQuery = params.Encode()
 	return u.String()
 }
 
-// ExtractParentPaths returns all path directories for a given URL
+// ExtractParentPaths returns all path directories for a given URL.
+//
+// The parents are built from the escaped path, so a %2F, %3F or %23 in a
+// segment stays part of that segment instead of becoming a separator, a query
+// or a fragment of the parent URL, and a space stays %20. Empty and "." segments
+// are dropped and ".." removes the segment before it, so the parents of
+// /a//b/./c/../d are /a/b and /a, with no empty or dotted directory among them.
+// A URL with no scheme or host has no parents to request.
 func ExtractParentPaths(rawurl string) []string {
 	u, err := urlutil.Parse(rawurl)
-	if err != nil {
-		return nil
-	}
-	path := u.Path
-	if path == "" || path == "/" {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil
 	}
 
-	path = strings.Trim(path, "/")
-	parts := strings.Split(path, "/")
-	if len(parts) == 0 {
-		return nil
+	var parts []string
+	for _, part := range strings.Split(u.EscapedPath(), "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if len(parts) > 0 {
+				parts = parts[:len(parts)-1]
+			}
+		default:
+			parts = append(parts, part)
+		}
 	}
 	urls := []string{}
 	for i := len(parts) - 1; i > 0; i-- {
-		if parentPath := strings.Join(parts[:i], "/"); parentPath != "" {
-			urls = append(urls, fmt.Sprintf("%s://%s/%s", u.Scheme, u.Host, parentPath))
-		}
+		urls = append(urls, fmt.Sprintf("%s://%s/%s", u.Scheme, u.Host, strings.Join(parts[:i], "/")))
 	}
 	return urls
 }

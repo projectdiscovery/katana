@@ -63,7 +63,7 @@ func TestE2E_Crawl_FollowsHiddenDropdownLinks(t *testing.T) {
 	c, err := crawler.New(crawler.Options{
 		Context:          ctx,
 		MaxBrowsers:      1,
-		MaxDepth:         3,
+		MaxDepth:         1,
 		MaxCrawlDuration: 3 * time.Minute,
 		PageMaxTimeout:   15 * time.Second,
 		PageLoadStrategy: "load",

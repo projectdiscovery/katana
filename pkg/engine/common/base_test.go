@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sync"
@@ -23,9 +24,9 @@ func newMockFilter() *mockFilter {
 	return &mockFilter{seen: make(map[string]bool)}
 }
 
-func (f *mockFilter) Close()                          {}
-func (f *mockFilter) UniqueContent(_ []byte) bool     { return true }
-func (f *mockFilter) IsCycle(_ string) bool            { return false }
+func (f *mockFilter) Close()                      {}
+func (f *mockFilter) UniqueContent(_ []byte) bool { return true }
+func (f *mockFilter) IsCycle(_ string) bool       { return false }
 func (f *mockFilter) UniqueURL(url string) bool {
 	if f.seen[url] {
 		return false
@@ -33,6 +34,8 @@ func (f *mockFilter) UniqueURL(url string) bool {
 	f.seen[url] = true
 	return true
 }
+
+func (f *mockFilter) HasURL(url string) bool { return f.seen[url] }
 
 type mockWriter struct {
 	mu      sync.Mutex
@@ -221,4 +224,35 @@ func TestEnqueueDomainPageBudget(t *testing.T) {
 
 		require.Equal(t, 100, q.Len())
 	})
+}
+
+func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	shared, writer := newTestShared(2, func(o *types.Options) { o.Concurrency = 2 })
+	shared.hostBackoffs = newTestBackoffCache()
+	q, err := queue.New("depth-first")
+	require.NoError(t, err)
+	for _, u := range []string{"wss://example.com/socket", "https://example.com/page"} {
+		q.Push(&navigation.Request{Method: http.MethodGet, URL: u, SkipValidation: true}, 0)
+	}
+	session := &CrawlSession{Ctx: ctx, CancelFunc: cancel, Hostname: "example.com", Queue: q}
+
+	var requested []string
+	var mu sync.Mutex
+	err = shared.Do(session, func(_ *CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+		mu.Lock()
+		requested = append(requested, req.URL)
+		mu.Unlock()
+		return &navigation.Response{StatusCode: http.StatusOK}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://example.com/page"}, requested)
+
+	var written []string
+	for _, r := range writer.results {
+		written = append(written, r.Request.URL)
+	}
+	require.ElementsMatch(t, []string{"wss://example.com/socket", "https://example.com/page"}, written)
 }
