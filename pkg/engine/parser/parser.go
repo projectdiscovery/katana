@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/utils"
+	"github.com/projectdiscovery/katana/pkg/utils/destructive"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"golang.org/x/net/html"
@@ -778,7 +779,7 @@ func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
 // <input type="image">. The formaction URL is always discovered; the form
 // submission itself is only simulated when automatic form filling is enabled,
 // asking d about fields the rules cannot fill
-func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) ResponseParserFunc {
+func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, allowDestructive bool) ResponseParserFunc {
 	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 		resp.Reader.Find(`button[formaction], input[type="submit" i][formaction], input[type="image" i][formaction]`).Each(func(i int, item *goquery.Selection) {
 			src, ok := item.Attr("formaction")
@@ -823,6 +824,12 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider) Re
 			}
 			if method != http.MethodGet && method != http.MethodPost {
 				method = http.MethodGet
+			}
+
+			// the same refusal as the form parser: a submission to a target the
+			// destructive gate refuses is not built
+			if !allowDestructive && destructive.Target(actionURL) {
+				return
 			}
 
 			req := &navigation.Request{
@@ -938,9 +945,9 @@ func bodyHtmlDoctypeTagParser(resp *navigation.Response) (navigationRequests []*
 }
 
 // bodyFormTagParser parses forms from response, asking d about fields the rules cannot fill
-func bodyFormTagParser(d decider.Decider) ResponseParserFunc {
+func bodyFormTagParser(d decider.Decider, allowDestructive bool) ResponseParserFunc {
 	return func(resp *navigation.Response) []*navigation.Request {
-		return parseForms(deciderContext(resp), resp, d)
+		return parseForms(deciderContext(resp), resp, d, allowDestructive)
 	}
 }
 
@@ -955,7 +962,7 @@ func deciderContext(resp *navigation.Response) context.Context {
 	return context.Background()
 }
 
-func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider) (navigationRequests []*navigation.Request) {
+func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider, allowDestructive bool) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
 		href, _ := item.Attr("action")
 		encType, ok := item.Attr("enctype")
@@ -1010,6 +1017,13 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			actionURL = documentURL(href, resp)
 		}
 		if actionURL == "" {
+			return
+		}
+		// submitting a form changes state, so a target the destructive gate
+		// refuses is not submitted here either: the headless engine already
+		// refuses to fill and submit that form, and every engine parses its
+		// forms through this function
+		if !allowDestructive && destructive.Target(actionURL) {
 			return
 		}
 
