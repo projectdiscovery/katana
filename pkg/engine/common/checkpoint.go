@@ -79,12 +79,12 @@ type checkpointSession struct {
 	// resumed is the state the session was restored from. It stays the
 	// checkpoint of the seed until the session is ready.
 	resumed *SeedState
-	// dropped holds the URLs that were handed to a worker and released
-	// without a request, because the run ended while the request waited out a
-	// delay or a rate limit. They were accepted for the queue but never
-	// fetched, so they must not be promoted to the completed set: a resumed
-	// run would skip a URL that was never requested.
-	dropped map[string]struct{}
+	// dropped holds the requests that were handed to a worker and released
+	// without being made, because the run ended while they waited out a delay
+	// or a rate limit. They were accepted for the queue but never fetched, so
+	// they are kept pending in the checkpoint and left out of the completed
+	// set: a resumed run has to request them.
+	dropped map[string]*navigation.Request
 }
 
 func (c *checkpointSession) markVisited(url string) {
@@ -149,7 +149,7 @@ func (s *Shared) trackSession(seed string, q *queue.Queue) {
 		return
 	}
 	q.EnableTracking()
-	session := &checkpointSession{queue: q, visited: make(map[string]struct{}), dropped: make(map[string]struct{})}
+	session := &checkpointSession{queue: q, visited: make(map[string]struct{}), dropped: make(map[string]*navigation.Request)}
 	s.checkpoint.mu.Lock()
 	s.checkpoint.sessions[seed] = session
 	s.checkpoint.byQueue[q] = session
@@ -272,9 +272,10 @@ func (s *Shared) markVisited(q *queue.Queue, url string) {
 	}
 }
 
-// markDropped records a URL that was handed to a worker and released without
-// a request, so the completed set does not claim it was fetched.
-func (s *Shared) markDropped(q *queue.Queue, url string) {
+// markDropped records a request that was handed to a worker and released
+// without being made, so the completed set does not claim it was fetched and
+// the checkpoint keeps it pending for the resume.
+func (s *Shared) markDropped(q *queue.Queue, url string, request *navigation.Request) {
 	if s.checkpoint == nil {
 		return
 	}
@@ -283,7 +284,7 @@ func (s *Shared) markDropped(q *queue.Queue, url string) {
 	s.checkpoint.mu.Unlock()
 	if session != nil {
 		session.mu.Lock()
-		session.dropped[url] = struct{}{}
+		session.dropped[url] = request
 		session.mu.Unlock()
 	}
 }
@@ -345,6 +346,16 @@ func (s *Shared) Checkpoint() map[string]*SeedState {
 		state.Visited = make([]string, 0, len(session.visited))
 		for url := range session.visited {
 			state.Visited = append(state.Visited, url)
+		}
+		// a request that was dropped before it was made is not finished and is
+		// no longer in the queue, so it is carried here or the resume would
+		// mark it seen and never request it
+		for _, request := range session.dropped {
+			if _, dup := seen[request]; dup {
+				continue
+			}
+			seen[request] = struct{}{}
+			state.Pending = append(state.Pending, requestState(request))
 		}
 		session.mu.Unlock()
 		states[seed] = state
