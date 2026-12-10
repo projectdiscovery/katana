@@ -248,6 +248,7 @@ OUTPUT:
    -sfd, -store-field-dir string     store per-host field to custom directory
    -or, -omit-raw                    omit raw requests/responses from jsonl output
    -ob, -omit-body                   omit response body from jsonl output
+   -har string                       write requests and responses to a HAR file (credentials redacted)
    -lof, -list-output-fields         list available fields for jsonl output format
    -eof, -exclude-output-fields      exclude fields from jsonl output
    -j, -jsonl                        write output in jsonl format
@@ -1338,6 +1339,15 @@ katana_response/www.iana.org/bfc096e6dd93b993ca8918bf4c08fdc707a70723.txt http:/
 **Note:**
 
 *`-store-response` option is not supported in `-headless` mode.*
+
+*`-har`*
+----
+
+The `-har` option writes every fetched request and response to a HAR 1.2 file, which tools such as ZAP, Caido, Postman, mitmproxy and browser devtools can import. Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are replaced with `[REDACTED]`. `-omit-body` leaves response bodies out, and `-max-response-size` caps them.
+
+```console
+katana -u https://example.com -har crawl.har
+```
 
 *`-list-output-fields`*
 ----

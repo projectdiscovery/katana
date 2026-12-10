@@ -1,0 +1,262 @@
+package output
+
+import (
+	"bufio"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const harRedacted = "[REDACTED]"
+
+// harSensitiveHeaders hold credentials; a HAR file is meant to be shared
+// and imported into other tools, so their values never reach it.
+var harSensitiveHeaders = map[string]struct{}{
+	"authorization":       {},
+	"proxy-authorization": {},
+	"cookie":              {},
+	"set-cookie":          {},
+}
+
+type harNameValue struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type harPostData struct {
+	MimeType string `json:"mimeType"`
+	Text     string `json:"text"`
+}
+
+type harRequest struct {
+	Method      string         `json:"method"`
+	URL         string         `json:"url"`
+	HTTPVersion string         `json:"httpVersion"`
+	Cookies     []harNameValue `json:"cookies"`
+	Headers     []harNameValue `json:"headers"`
+	QueryString []harNameValue `json:"queryString"`
+	PostData    *harPostData   `json:"postData,omitempty"`
+	HeadersSize int            `json:"headersSize"`
+	BodySize    int            `json:"bodySize"`
+}
+
+type harContent struct {
+	Size     int    `json:"size"`
+	MimeType string `json:"mimeType"`
+	Text     string `json:"text,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
+}
+
+type harResponse struct {
+	Status      int            `json:"status"`
+	StatusText  string         `json:"statusText"`
+	HTTPVersion string         `json:"httpVersion"`
+	Cookies     []harNameValue `json:"cookies"`
+	Headers     []harNameValue `json:"headers"`
+	Content     harContent     `json:"content"`
+	RedirectURL string         `json:"redirectURL"`
+	HeadersSize int            `json:"headersSize"`
+	BodySize    int            `json:"bodySize"`
+}
+
+type harTimings struct {
+	Send    float64 `json:"send"`
+	Wait    float64 `json:"wait"`
+	Receive float64 `json:"receive"`
+}
+
+type harEntry struct {
+	StartedDateTime string      `json:"startedDateTime"`
+	Time            float64     `json:"time"`
+	Request         harRequest  `json:"request"`
+	Response        harResponse `json:"response"`
+	Cache           struct{}    `json:"cache"`
+	Timings         harTimings  `json:"timings"`
+}
+
+// harWriter streams entries so a long crawl never holds them in memory;
+// Close writes the closing brackets that make the file valid JSON.
+type harWriter struct {
+	mu       sync.Mutex
+	file     *os.File
+	writer   *bufio.Writer
+	omitBody bool
+	entries  int
+}
+
+func newHARWriter(path string, omitBody bool) (*harWriter, error) {
+	file, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	creator, _ := json.Marshal(map[string]string{"name": "katana", "version": buildVersion()})
+	w := &harWriter{file: file, writer: bufio.NewWriter(file), omitBody: omitBody}
+	if _, err := w.writer.WriteString(`{"log":{"version":"1.2","creator":` + string(creator) + `,"entries":[`); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
+func (w *harWriter) Write(result *Result) error {
+	if !result.HasResponse() {
+		return nil
+	}
+	data, err := json.Marshal(w.entry(result))
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.entries > 0 {
+		if err := w.writer.WriteByte(','); err != nil {
+			return err
+		}
+	}
+	w.entries++
+	_, err = w.writer.Write(data)
+	return err
+}
+
+func (w *harWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, err := w.writer.WriteString("]}}\n"); err != nil {
+		_ = w.file.Close()
+		return err
+	}
+	if err := w.writer.Flush(); err != nil {
+		_ = w.file.Close()
+		return err
+	}
+	return w.file.Close()
+}
+
+func (w *harWriter) entry(result *Result) harEntry {
+	resp := result.Response.Resp
+	started := result.Timestamp
+	if started.IsZero() {
+		started = time.Now()
+	}
+
+	request := harRequest{
+		Method:      result.Request.Method,
+		URL:         result.Request.URL,
+		Cookies:     []harNameValue{},
+		Headers:     harHeaders(nil),
+		QueryString: []harNameValue{},
+		HeadersSize: -1,
+		BodySize:    len(result.Request.Body),
+	}
+	if resp.Request != nil {
+		request.Method = resp.Request.Method
+		request.URL = resp.Request.URL.String()
+		request.Headers = harHeaders(resp.Request.Header)
+		request.QueryString = harQuery(resp.Request.URL.Query())
+	} else if len(result.Request.Headers) > 0 {
+		header := http.Header{}
+		for name, value := range result.Request.Headers {
+			header.Set(name, value)
+		}
+		request.Headers = harHeaders(header)
+	}
+	if request.Method == "" {
+		request.Method = http.MethodGet
+	}
+	if result.Request.Body != "" {
+		request.PostData = &harPostData{
+			MimeType: harHeaderValue(request.Headers, "Content-Type"),
+			Text:     result.Request.Body,
+		}
+	}
+
+	httpVersion := resp.Proto
+	if httpVersion == "" {
+		httpVersion = "HTTP/1.1"
+	}
+	request.HTTPVersion = httpVersion
+
+	body := result.Response.Body
+	content := harContent{Size: len(body), MimeType: resp.Header.Get("Content-Type")}
+	if !w.omitBody {
+		if utf8.ValidString(body) {
+			content.Text = body
+		} else {
+			content.Text = base64.StdEncoding.EncodeToString([]byte(body))
+			content.Encoding = "base64"
+		}
+	}
+
+	return harEntry{
+		StartedDateTime: started.Format(time.RFC3339Nano),
+		Request:         request,
+		Response: harResponse{
+			Status:      resp.StatusCode,
+			StatusText:  http.StatusText(resp.StatusCode),
+			HTTPVersion: httpVersion,
+			Cookies:     []harNameValue{},
+			Headers:     harHeaders(resp.Header),
+			Content:     content,
+			RedirectURL: resp.Header.Get("Location"),
+			HeadersSize: -1,
+			BodySize:    len(body),
+		},
+	}
+}
+
+func harHeaders(header http.Header) []harNameValue {
+	values := []harNameValue{}
+	names := make([]string, 0, len(header))
+	for name := range header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, value := range header[name] {
+			if _, ok := harSensitiveHeaders[strings.ToLower(name)]; ok {
+				value = harRedacted
+			}
+			values = append(values, harNameValue{Name: name, Value: value})
+		}
+	}
+	return values
+}
+
+func harQuery(query url.Values) []harNameValue {
+	values := []harNameValue{}
+	names := make([]string, 0, len(query))
+	for name := range query {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, value := range query[name] {
+			values = append(values, harNameValue{Name: name, Value: value})
+		}
+	}
+	return values
+}
+
+func harHeaderValue(headers []harNameValue, name string) string {
+	for _, header := range headers {
+		if strings.EqualFold(header.Name, name) {
+			return header.Value
+		}
+	}
+	return ""
+}
