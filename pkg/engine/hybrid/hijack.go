@@ -95,3 +95,13 @@ func FetchContinueRequest(page *rod.Page, e *proto.FetchRequestPaused) error {
 	}
 	return m.Call(page)
 }
+
+// fetchAbortRequest fails a paused request as aborted, so the browser stops
+// waiting for it
+func fetchAbortRequest(page *rod.Page, e *proto.FetchRequestPaused) error {
+	m := proto.FetchFailRequest{
+		RequestID:   e.RequestID,
+		ErrorReason: proto.NetworkErrorReasonAborted,
+	}
+	return m.Call(page)
+}
