@@ -72,9 +72,22 @@ func NewResponseParser() *Parser {
 		{bodyParser, bodyHtmlManifestTagParser},
 		{bodyParser, bodyHtmlDoctypeTagParser},
 		{bodyParser, bodyHtmxAttrParser},
+		{bodyParser, bodyLazyResourceParser},
+		{bodyParser, bodyCiteTagParser},
+		{bodyParser, bodySvgReferenceParser},
+		{bodyParser, bodyBgsoundTagParser},
+		{bodyParser, bodyCSSURLParser},
+		{bodyParser, bodyEventHandlerParser},
+		{bodyParser, bodySocialMetaParser},
 
 		// custom field regex parser
 		{bodyParser, customFieldRegexParser},
+
+		// API description parsers
+		{contentParser, openAPISpecParser},
+
+		// WebSocket endpoints in page and script content
+		{contentParser, webSocketURLParser},
 	}
 }
 
@@ -1081,6 +1094,14 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		if !ok {
 			return
 		}
+		// a refresh target is a URL of any shape, "0; url=/next" included,
+		// which the endpoint regex does not match without a file extension
+		if equiv, _ := item.Attr("http-equiv"); strings.EqualFold(strings.TrimSpace(equiv), "refresh") {
+			if target := utils.ParseRefreshTag(header); target != "" {
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "refresh", resp))
+				return
+			}
+		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
 			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
@@ -1154,6 +1175,112 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
+}
+
+// scriptJSFileSourceMapParser queues the source map a script names in its
+// SourceMap header or sourceMappingURL comment. A data: map is read in place.
+func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	mapURL := utils.SourceMapURL(resp.Resp.Header, resp.Body)
+	if mapURL == "" {
+		return
+	}
+	if data, ok := utils.DecodeSourceMapDataURI(mapURL); ok {
+		return sourceMapEndpoints(data, resp)
+	}
+	return []*navigation.Request{
+		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+	}
+}
+
+// sourceMapParser parses endpoints from the original sources a source map
+// embeds, which minified scripts no longer show.
+func sourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	// A map named by a SourceMap header may be served without a .map path.
+	looksLikeMap := strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)
+	if !looksLikeMap && !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") {
+		return
+	}
+	return sourceMapEndpoints([]byte(body), resp)
+}
+
+// sourceMapEndpoints tags the endpoints "sourcemap" with a "regex" attribute,
+// so that unlike the map request itself they keep the default extension filter.
+func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	contents, err := utils.SourceMapContents(data)
+	if err != nil {
+		gologger.Debug().Msgf("could not parse source map from %s: %v", resp.Resp.Request.URL, err)
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, content := range contents {
+		for _, item := range utils.ExtractRelativeEndpoints(content) {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+		}
+	}
+	return
+}
+
+// openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	body := strings.TrimSpace(resp.Body)
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	// cheap checks first, so ordinary pages are never YAML-decoded
+	isYAMLFile := strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")
+	if !strings.HasPrefix(body, "{") && !isYAMLFile {
+		return
+	}
+	if !strings.Contains(body, "paths") || (!strings.Contains(body, "openapi") && !strings.Contains(body, "swagger")) {
+		return
+	}
+	endpoints, ok := utils.OpenAPIEndpoints([]byte(body))
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range endpoints {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
+	}
+	return
+}
+
+func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
+	}
+	return
+}
+
+// isJavaScriptContentType reports whether a Content-Type header identifies JavaScript.
+func isJavaScriptContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
+	}
+	switch strings.ToLower(mediaType) {
+	case "application/javascript", "text/javascript",
+		"application/x-javascript", "text/x-javascript",
+		"application/ecmascript", "text/ecmascript":
+		return true
+	}
+	return false
 }
 
 // isTextualMediaType reports whether a parsed MIME type is worth regex-scraping

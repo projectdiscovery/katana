@@ -61,22 +61,20 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(via) == 10 {
 				return errkit.New("stopped after 10 redirects")
 			}
+			// A redirect to a host that is out of scope is not followed: the
+			// request would reach a host the user excluded, and its body would
+			// be reported as the page of the in-scope URL. The redirect response
+			// is returned as it is, so its Location is still discovered and
+			// goes through the scope check like any other link.
+			if len(scopeValidator) > 0 && scopeValidator[0] != nil && !scopeValidator[0](req.URL) {
+				return http.ErrUseLastResponse
+			}
 			depth, ok := req.Context().Value(navigation.Depth{}).(int)
 			if !ok {
 				depth = 2
 			}
 			if redirectCallback != nil {
 				redirectCallback(req.Response, depth)
-			}
-			if len(scopeValidator) > 0 && scopeValidator[0] != nil {
-				if !scopeValidator[0](req.URL) {
-					customHeaders := options.ParseCustomHeaders()
-					for k := range customHeaders {
-						delete(req.Header, k)
-						req.Header.Del(k)
-					}
-					req.Header.Del("Cookie")
-				}
 			}
 			return nil
 		},

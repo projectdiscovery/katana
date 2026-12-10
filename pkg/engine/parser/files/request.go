@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -19,6 +20,7 @@ type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
+	robots     *robotsTxtCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
@@ -44,6 +46,14 @@ func (l *requestLimit) wait(ctx context.Context, rawURL string) error {
 	return l.fn(ctx, parsed)
 }
 
+// SetMaxBodySize tightens how much of a robots.txt is read. RFC 9309 asks for
+// at least 500 KiB, so this can only lower the cap, never raise it.
+func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
+	if k.robots != nil {
+		k.robots.maxBodySize = maxBodySize
+	}
+}
+
 // SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
 func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
 	k.limit.fn = limiter
@@ -65,12 +75,14 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	switch files {
 	case "robotstxt":
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
 		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	default:
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
@@ -129,4 +141,23 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 		}
 	}
 	return
+}
+
+// userinfoPrefix returns the "user:pass@" part of a URL, or "" when it has
+// none, so requests built from the origin keep the credentials of the seed.
+func userinfoPrefix(u *url.URL) string {
+	if u.User == nil {
+		return ""
+	}
+	return u.User.String() + "@"
+}
+
+// originURL returns the scheme, credentials and host of the seed URL.
+// robots.txt and sitemap.xml are looked up at the root of the origin, so a seed
+// such as https://example.com/app/?a=1 must not become /app/?a=1/robots.txt.
+func originURL(URL string) string {
+	if u, err := url.Parse(URL); err == nil && u.Scheme != "" && u.Host != "" {
+		return u.Scheme + "://" + userinfoPrefix(u) + u.Host
+	}
+	return strings.TrimSuffix(URL, "/")
 }

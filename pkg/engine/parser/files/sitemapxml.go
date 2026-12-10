@@ -88,7 +88,8 @@ type sitemapXmlCrawler struct {
 
 // Visit visits the provided URL with file crawlers
 func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	URL = strings.TrimSuffix(URL, "/")
+	seedSitemap := seedPathSitemapURL(URL)
+	URL = originURL(URL)
 	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	// scope the seed fetch's redirects the same way referenced sitemaps are
@@ -99,7 +100,42 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 			return r.scope(u, root)
 		})
 	}
-	seed := fmt.Sprintf("%s/sitemap.xml", URL)
+	navigationRequests, err = r.fetchSeedSitemap(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root)
+	if seedSitemap == "" {
+		return navigationRequests, err
+	}
+	// a seed with a path also gets the sitemap under that path, such as
+	// /app/sitemap.xml, next to the one at the root. One of them being
+	// missing is not an error as long as the other one was read.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return navigationRequests, ctxErr
+	}
+	seedRequests, seedErr := r.fetchSeedSitemap(ctx, seedSitemap, root)
+	navigationRequests = append(navigationRequests, seedRequests...)
+	if seedErr == nil {
+		err = nil
+	}
+	return navigationRequests, err
+}
+
+// seedPathSitemapURL returns the sitemap.xml under the path of the seed URL,
+// without its query or fragment, or "" when the seed has no path beyond the
+// root.
+func seedPathSitemapURL(URL string) string {
+	u, err := url.Parse(URL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if path == "" {
+		return ""
+	}
+	return u.Scheme + "://" + userinfoPrefix(u) + u.Host + path + "/sitemap.xml"
+}
+
+// fetchSeedSitemap reads one seed sitemap, reusing the entry of a sitemap that
+// was already fetched in this run instead of requesting it again.
+func (r *sitemapXmlCrawler) fetchSeedSitemap(ctx context.Context, seed, root string) ([]*navigation.Request, error) {
 	if entry := fetchedSitemap(ctx, seed); entry != nil {
 		return r.revisit(ctx, entry, root, 0)
 	}

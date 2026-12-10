@@ -50,6 +50,14 @@ func (s *Simple) UniqueURL(url string) bool {
 	return true
 }
 
+// HasURL returns true if the URL was already seen, without marking it
+func (s *Simple) HasURL(url string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, found := s.data.Get(url)
+	return found
+}
+
 // UniqueContent returns true if the content is unique
 func (s *Simple) UniqueContent(data []byte) bool {
 	hash := md5.Sum([]byte(data))
