@@ -84,7 +84,7 @@ func endsExpression(rest string) bool {
 func firstSubmatch(match []string) string {
 	for _, group := range match[1:] {
 		if group != "" {
-			return strings.TrimSpace(group)
+			return group
 		}
 	}
 	return ""
@@ -291,7 +291,9 @@ func cssReferenceURLs(css string) []string {
 				}
 				groups = append(groups, css[match[i]:match[i+1]])
 			}
-			if value := decodeCSSEscapes(firstSubmatch(groups)); isCrawlableReference(value) {
+			// decode before trimming: a capture that ends with a line
+			// continuation would otherwise keep the backslash it stands for
+			if value := strings.TrimSpace(decodeCSSEscapes(firstSubmatch(groups))); isCrawlableReference(value) {
 				urls = append(urls, value)
 			}
 		}
@@ -568,7 +570,7 @@ func bodyEventHandlerParser(resp *navigation.Response) (navigationRequests []*na
 						match[g] = attribute.Val[loc[2*g]:loc[2*g+1]]
 					}
 				}
-				if value := decodeJSEscapes(firstSubmatch(match)); isCrawlableReference(value) {
+				if value := strings.TrimSpace(decodeJSEscapes(firstSubmatch(match))); isCrawlableReference(value) {
 					navigationRequests = append(navigationRequests, newDocumentRequest(value, goquery.NodeName(item), attribute.Key, resp))
 				}
 			}

@@ -121,6 +121,16 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			want: []string{"/img.png"},
 		},
 		{
+			name: "a trailing line continuation leaves no backslash in the url",
+			css:  ".a{background:url(\"/img.png\\\n\")}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a trailing line continuation leaves no backslash in an @import",
+			css:  "@import \"/img.css\\\n\";",
+			want: []string{"/img.css"},
+		},
+		{
 			name: "a line continuation inside an unquoted url joins the two halves",
 			css:  ".a{background:url(/im\\\ng.png)}",
 			want: []string{"/img.png"},
