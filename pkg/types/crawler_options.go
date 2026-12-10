@@ -90,11 +90,12 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 	}
 
 	parserOptions := &parser.Options{
-		AutomaticFormFill:      options.AutomaticFormFill,
-		FormDecider:            formDecider(aiDecider),
-		ScrapeJSLuiceResponses: options.ScrapeJSLuiceResponses,
-		ScrapeJSResponses:      options.ScrapeJSResponses,
-		DisableRedirects:       options.DisableRedirects,
+		AutomaticFormFill:       options.AutomaticFormFill,
+		FormDecider:             formDecider(aiDecider),
+		ScrapeJSLuiceResponses:  options.ScrapeJSLuiceResponses,
+		ScrapeJSResponses:       options.ScrapeJSResponses,
+		DisableRedirects:        options.DisableRedirects,
+		AllowDestructiveActions: options.AllowDestructiveActions,
 	}
 
 	responseParser := parser.NewResponseParser()

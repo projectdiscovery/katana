@@ -1,141 +1,45 @@
 package crawler
 
 import (
-	"net/url"
-	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
+	"github.com/projectdiscovery/katana/pkg/utils/destructive"
 	"github.com/projectdiscovery/rod"
 )
 
-// destructiveActionWords are the words of actions that change state
-// irreversibly or leave the session whatever they are found in: deleting,
-// cancelling, logging out and sending messages. A crawler that clicks every
-// control must not trigger them.
-var destructiveActionWords = []string{
-	`delete`, `deletes`, `destroy`, `erase`, `wipe`, `purge`,
-	`deactivate`, `terminate`, `revoke`, `unsubscribe`,
-	`cancel (?:my |the |your )?(?:subscription|order|account|membership|booking|plan)`,
-	`close (?:my |the |your )?account`,
-	`log ?out`, `log ?off`, `sign ?out`, `sign ?off`,
-	`send`,
-}
-
-// destructiveLabelWords are words that name a destructive action as the label
-// of a control but also appear in ordinary url paths, such as
-// /blog/transfer-learning-guide or /pay-per-click, so the path of a url is not
-// checked for them.
-var destructiveLabelWords = []string{
-	`remove`,
-	`pay`, `pay now`, `purchase`, `buy now`, `checkout`, `place order`,
-	`confirm (?:the |your )?(?:order|purchase|payment)`,
-	`transfer`, `withdraw`, `donate`,
-}
-
-func wordsPattern(groups ...[]string) *regexp.Regexp {
-	var words []string
-	for _, group := range groups {
-		words = append(words, group...)
-	}
-	return regexp.MustCompile(`\b(` + strings.Join(words, `|`) + `)\b`)
-}
-
-var (
-	// destructiveWords matches labels, ids and names.
-	destructiveWords = wordsPattern(destructiveActionWords, destructiveLabelWords)
-	// destructivePathWords matches the path of a url.
-	destructivePathWords = wordsPattern(destructiveActionWords)
-)
-
-// destructiveTargetSegments are path segments that, as a whole, name a payment
-// or purchase action. They are checked in the target of a form, which is posted
-// to an endpoint (/payments/purchase), and not in a link, whose path may be
-// prose (/blog/transfer-learning-guide, which no segment equals).
-var destructiveTargetSegments = map[string]struct{}{
-	"pay": {}, "payment": {}, "payments": {}, "purchase": {}, "purchases": {},
-	"checkout": {}, "buy": {}, "buy-now": {}, "pay-now": {}, "place-order": {},
-	"transfer": {}, "transfers": {}, "withdraw": {}, "withdrawal": {}, "withdrawals": {},
-	"donate": {}, "donation": {}, "donations": {}, "remove": {},
-	"confirm-order": {}, "confirm-payment": {}, "confirm-purchase": {},
-}
-
-// maxLabelLen keeps the text of large containers, which hold the words of the
-// whole page, from being read as the label of a single control.
-const maxLabelLen = 60
-
-// normalizeLabel lower-cases s and turns separators such as "_", "-" and "."
-// into spaces. With camel set it also splits camelCase, so the identifier
-// "btnDeleteUser" reads as "btn delete user"; a display label such as "PayPal"
-// must not be split, or it reads as "pay pal".
-func normalizeLabel(s string, camel bool) string {
-	var b strings.Builder
-	var prev rune
-	for _, r := range s {
-		switch {
-		case r == '_' || r == '-' || r == '.' || r == '/':
-			b.WriteRune(' ')
-		case camel && unicode.IsUpper(r) && unicode.IsLower(prev):
-			b.WriteRune(' ')
-			b.WriteRune(unicode.ToLower(r))
-		default:
-			b.WriteRune(unicode.ToLower(r))
-		}
-		prev = r
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
-}
+// The word lists and the predicates on a target live in pkg/utils/destructive,
+// so the engines that submit a form without a browser reach the same verdict as
+// the gates below.
 
 // isDestructiveLabel reports whether a display label, such as the text of a
 // button, names a destructive action.
 func isDestructiveLabel(s string) bool {
-	return s != "" && destructiveWords.MatchString(normalizeLabel(s, false))
+	return destructive.Label(s)
 }
 
 // isDestructiveIdentifier reports whether an identifier, such as an id, a name
 // or a url path, names a destructive action.
 func isDestructiveIdentifier(s string) bool {
-	return s != "" && destructiveWords.MatchString(normalizeLabel(s, true))
+	return destructive.Identifier(s)
 }
 
 // isDestructiveURL reports whether the path of a link or form target names a
 // destructive action, such as /logout or /account/delete.
 func isDestructiveURL(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	path := raw
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-	}
-	return destructivePathWords.MatchString(normalizeLabel(path, true))
+	return destructive.URL(raw)
 }
 
 // isDestructiveTarget reports whether a form posts to a destructive action: a
 // path that isDestructiveURL flags, or one with a segment that names a payment
 // or purchase.
 func isDestructiveTarget(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	if isDestructiveURL(raw) {
-		return true
-	}
-	path := raw
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-	}
-	for _, segment := range strings.Split(strings.ToLower(path), "/") {
-		if dot := strings.LastIndex(segment, "."); dot > 0 {
-			segment = segment[:dot]
-		}
-		if _, ok := destructiveTargetSegments[segment]; ok {
-			return true
-		}
-	}
-	return false
+	return destructive.Target(raw)
 }
+
+// maxLabelLen keeps the text of large containers, which hold the words of the
+// whole page, from being read as the label of a single control.
+const maxLabelLen = 60
 
 // isControl reports whether e is a control, whose whole text is its label. The
 // text of any other element may be that of a large container, which holds the
