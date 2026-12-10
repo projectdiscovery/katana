@@ -128,3 +128,29 @@ func TestStoreResponseReportsIndexWriteError(t *testing.T) {
 	err := writer.Write(redirectedResult("http://example.com/page", "http://example.com/page"))
 	require.Error(t, err)
 }
+
+// A result whose template renders nothing is not written, so its fields are
+// not stored either. With -sf url -ot '{{qurl}}', a URL without a query
+// renders empty, and the URL must not appear in the field file.
+func TestWriteStoreFieldsSkipsResultsWhoseTemplateRendersNothing(t *testing.T) {
+	dir := t.TempDir()
+	writer, err := New(Options{
+		OutputTemplate:     "{{qurl}}",
+		StoreFields:        "url",
+		StoreFieldDir:      dir,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+
+	require.Error(t, writer.Write(&Result{Request: &navigation.Request{URL: "http://example.com/page"}}))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "a result that renders nothing stores no field")
+
+	require.NoError(t, writer.Write(&Result{Request: &navigation.Request{URL: "http://example.com/page?a=1"}}))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(filepath.Join(dir, "http_example.com_url.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "http://example.com/page?a=1\n", string(data))
+}
