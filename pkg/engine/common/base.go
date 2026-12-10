@@ -294,11 +294,32 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 		Error:     errData,
 	}
 
+	// The standard engine reads at most -mrs bytes off the wire; the browser
+	// engines are handed the body whole, so the same limit is applied here.
+	CapResponseBody(result, s.Options.Options.BodyReadSize)
+
 	outputErr := s.Options.OutputWriter.Write(result)
 
 	if s.Options.Options.OnResult != nil && outputErr == nil {
 		s.Options.Options.OnResult(*result)
 	}
+}
+
+// CapResponseBody cuts a response body to the -mrs limit. The standard engine
+// reads at most BodyReadSize bytes off the wire, while the browser engines are
+// handed the body whole, so the limit has to be applied to what they write. The
+// result is copied rather than edited in place, because the caller keeps
+// parsing the response after writing it.
+func CapResponseBody(result *output.Result, maxBodySize int) {
+	if result == nil || result.Response == nil || maxBodySize <= 0 {
+		return
+	}
+	if len(result.Response.Body) <= maxBodySize {
+		return
+	}
+	response := *result.Response
+	response.Body = response.Body[:maxBodySize]
+	result.Response = &response
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
