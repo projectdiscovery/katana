@@ -200,3 +200,47 @@ func TestHARWriterKeepsPublicParameters(t *testing.T) {
 	require.Equal(t, "http://example.com/search?q=x&page=2", entry.Request.URL)
 	require.Equal(t, "q=x&page=2", entry.Request.PostData.Text)
 }
+
+func TestHARWriterRedactsMalformedFormBody(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	r1 := harResult("http://example.com/login", "ok")
+	r1.Request.Method = http.MethodPost
+	r1.Request.Body = "username=bob&password=hunter2&x=%zz"
+	r1.Response.Resp.Request.Method = http.MethodPost
+	r1.Response.Resp.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	require.NoError(t, writer.Write(r1))
+
+	r2 := harResult("http://example.com/login", "ok")
+	r2.Request.Method = http.MethodPost
+	r2.Request.Body = "username=bob&password=%zzsecret"
+	r2.Response.Resp.Request.Method = http.MethodPost
+	r2.Response.Resp.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	require.NoError(t, writer.Write(r2))
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, 2)
+	require.Equal(t, "password=%5BREDACTED%5D&username=bob", entries[0].Request.PostData.Text)
+	require.Equal(t, "username=bob&password=%5BREDACTED%5D", entries[1].Request.PostData.Text)
+}
+
+func TestHARWriterPreservesLargeJSONIntegers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	result := harResult("http://example.com/api", "ok")
+	result.Request.Method = http.MethodPost
+	result.Request.Body = `{"id":12345678901234567891,"token":"abc"}`
+	result.Response.Resp.Request.Method = http.MethodPost
+	result.Response.Resp.Request.Header.Set("Content-Type", "application/json")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.Equal(t, `{"id":12345678901234567891,"token":"[REDACTED]"}`, postData.Text)
+}

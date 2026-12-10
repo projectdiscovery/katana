@@ -97,16 +97,18 @@ func harRedactPostData(body, contentType string) string {
 	switch mediaType {
 	case "application/x-www-form-urlencoded":
 		values, err := url.ParseQuery(body)
+		if harRedactValues(values) {
+			return values.Encode()
+		}
 		if err != nil {
-			return body
+			return harRedactRawForm(body)
 		}
-		if !harRedactValues(values) {
-			return body
-		}
-		return values.Encode()
+		return body
 	case "application/json":
 		var payload any
-		if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		dec := json.NewDecoder(strings.NewReader(body))
+		dec.UseNumber()
+		if err := dec.Decode(&payload); err != nil {
 			return body
 		}
 		if !harRedactJSON(payload) {
@@ -119,6 +121,31 @@ func harRedactPostData(body, contentType string) string {
 		return string(redacted)
 	}
 	return body
+}
+
+func harRedactRawForm(body string) string {
+	parts := strings.Split(body, "&")
+	changed := false
+	for i, part := range parts {
+		key, _, hasEq := strings.Cut(part, "=")
+		decodedKey, err := url.QueryUnescape(key)
+		if err != nil {
+			decodedKey = key
+		}
+		if !harSensitiveParam(decodedKey) {
+			continue
+		}
+		if hasEq {
+			parts[i] = key + "=" + url.QueryEscape(harRedacted)
+		} else {
+			parts[i] = key
+		}
+		changed = true
+	}
+	if !changed {
+		return body
+	}
+	return strings.Join(parts, "&")
 }
 
 func harRedactJSON(value any) bool {
