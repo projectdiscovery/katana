@@ -60,6 +60,9 @@ type Shared struct {
 	blockWarned       sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
+	// checkpoint records the crawl sessions for resuming, nil unless the
+	// engine enabled it
+	checkpoint *checkpointer
 }
 
 // NewShared creates a new Shared instance with the provided crawler options.
@@ -119,6 +122,12 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 // extracting and enqueuing parent directory paths.
 // Out-of-scope URLs are sent to output if DisplayOutScope is enabled.
 func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.Request) {
+	if s.checkpoint != nil {
+		// a checkpoint is not taken between a URL being marked seen and its
+		// request being queued
+		s.checkpoint.capture.RLock()
+		defer s.checkpoint.capture.RUnlock()
+	}
 	for _, nr := range navigationRequests {
 		if nr.URL == "" || !utils.IsURL(nr.URL) {
 			if s.Options.Options.OnSkipURL != nil {
@@ -200,6 +209,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
 		}
+		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
 		if s.Options.UniqueFilter.IsCycle(nr.RequestURL()) {
 			continue
@@ -241,6 +251,7 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 		if !s.Options.UniqueFilter.UniqueURL(checkURL) {
 			continue
 		}
+		s.markVisited(queue, checkURL)
 		if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
 			continue
 		}
@@ -685,9 +696,20 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, err
 	}
-	queue.Push(&navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}, 0)
+	s.trackSession(URL, queue)
+	resumeState := s.takeResumeState(URL)
+	if resumeState != nil {
+		s.setSessionResumed(queue, resumeState)
+		s.restoreSeed(queue, resumeState)
+	} else {
+		root := &navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}
+		queue.Push(root, 0)
+		// the root is crawled: a resumed run must not request it again when a
+		// page links back to it
+		s.markVisited(queue, s.uniqueKey(root))
+	}
 
-	if s.KnownFiles != nil {
+	if s.KnownFiles != nil && resumeState == nil {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(ctx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
@@ -699,6 +721,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		s.Enqueue(queue, navigationRequests...)
 	}
+	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
 	if s.Options.ScopeManager != nil {
 		scopeValidator = func(u *url.URL) bool {
@@ -886,7 +909,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 		req, inScope, ok := s.AcceptRequest(crawlSession, item)
 		if !ok {
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 		// A plain HTTP request cannot open a WebSocket, so the endpoint is
@@ -895,14 +918,16 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if inScope {
 				s.Output(req, nil, nil)
 			}
-			crawlSession.Queue.Done()
+			// released like any other popped item: Done alone would leave it
+			// tracked as in flight and a resumed run would report it again
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 
 		wg.Add()
 		go func() {
 			defer wg.Done()
-			defer crawlSession.Queue.Done()
+			defer crawlSession.Queue.DoneItem(item)
 
 			reqHost := RequestHost(req.URL, crawlSession.Hostname)
 
@@ -922,12 +947,14 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}()
 			select {
 			case <-crawlSession.Ctx.Done():
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 				return
 			case <-takeDone:
 			}
 			s.ApplyBackoff(reqHost)
 
 			if crawlSession.Ctx.Err() != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 				return
 			}
 
@@ -935,6 +962,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.Delay > 0 {
 				select {
 				case <-crawlSession.Ctx.Done():
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 					return
 				case <-time.After(time.Duration(s.Options.Options.Delay) * time.Second):
 				}
@@ -943,6 +971,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.MaxDomainPages > 0 {
 				counter := s.DomainCounter(crawlSession.Hostname)
 				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 					return
 				}
 			}

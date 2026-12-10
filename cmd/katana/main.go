@@ -377,14 +377,15 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		for range c {
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
-			if err := runner.Close(); err != nil {
-				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
-			}
-
+			// describe the crawl before closing the runner releases it
 			gologger.Info().Msgf("Creating resume file: %s\n", resumeFilename)
 			err := runner.SaveState(resumeFilename)
 			if err != nil {
 				gologger.Error().Msgf("Couldn't create resume file: %s\n", err)
+			}
+
+			if err := runner.Close(); err != nil {
+				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
 			os.Exit(0)
