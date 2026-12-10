@@ -447,7 +447,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		gologger.Warning().Msgf("Could not request seed URL %s: %s\n", req.URL, err)
 		outputError := &output.Error{
 			Timestamp: time.Now(),
-			Endpoint:  req.RequestURL(),
+			Endpoint:  req.URL,
 			Source:    req.Source,
 			Error:     err.Error(),
 		}
