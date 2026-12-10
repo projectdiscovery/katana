@@ -1,0 +1,124 @@
+package utils
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestDecodeTextBody(t *testing.T) {
+	// The byte sequences below are the same characters written in the charset
+	// named by the case, so a case proves the body is read as that charset.
+	gbkLink := "<html><body><a href=\"/\xd6\xd0\xce\xc4\">x</a></body></html>"
+	shiftJISLink := "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=shift_jis\"></head>" +
+		"<body><a href=\"/\x93\xfa\x96\x7b\x8c\xea\">x</a></body></html>"
+	cp1251Link := "<html><head><meta charset=\"windows-1251\"></head>" +
+		"<body><a href=\"/\xef\xf0\xe8\xe2\xe5\xf2\">x</a></body></html>"
+
+	t.Run("a declared charset decodes the body", func(t *testing.T) {
+		decoded := DecodeTextBody(gbkLink, "text/html; charset=gbk")
+		require.Contains(t, decoded, `href="/中文"`)
+	})
+
+	t.Run("a meta charset decodes the body", func(t *testing.T) {
+		decoded := DecodeTextBody(shiftJISLink, "text/html")
+		require.Contains(t, decoded, `href="/日本語"`)
+	})
+
+	t.Run("an http-equiv meta charset decodes the body", func(t *testing.T) {
+		decoded := DecodeTextBody(cp1251Link, "")
+		require.Contains(t, decoded, `href="/привет"`)
+	})
+
+	t.Run("a utf-16 body is decoded from its bom", func(t *testing.T) {
+		body := "\xff\xfe" + "h\x00i\x00"
+		require.Equal(t, "hi", DecodeTextBody(body, "text/html"))
+	})
+
+	t.Run("a utf-8 bom is dropped", func(t *testing.T) {
+		body := "\xef\xbb\xbf<a href=\"/x\">x</a>"
+		require.Equal(t, `<a href="/x">x</a>`, DecodeTextBody(body, "text/html; charset=utf-8"))
+	})
+
+	t.Run("a utf-8 body is returned as it is", func(t *testing.T) {
+		body := `<html><body><a href="/中文">x</a></body></html>`
+		require.Equal(t, body, DecodeTextBody(body, "text/html; charset=utf-8"))
+	})
+
+	t.Run("a utf-8 body is kept over a wrong single byte label", func(t *testing.T) {
+		// The label says latin-1 while the bytes are UTF-8, which is what a
+		// misconfigured server sends; the bytes win, so the page keeps its text.
+		body := `<a href="/café">x</a>`
+		require.Equal(t, body, DecodeTextBody(body, "text/html; charset=iso-8859-1"))
+	})
+
+	t.Run("a body that is not utf-8 is read as windows-1252 by default", func(t *testing.T) {
+		// A page that declares nothing is decoded the way a browser decodes it.
+		decoded := DecodeTextBody("<a href=\"/caf\xe9\">x</a>", "text/html")
+		require.Contains(t, decoded, `href="/café"`)
+	})
+
+	t.Run("a declared charset decodes a json body", func(t *testing.T) {
+		decoded := DecodeTextBody("{\"name\":\"\xef\xf0\xe8\"}", "application/json; charset=windows-1251")
+		require.Equal(t, `{"name":"при"}`, decoded)
+	})
+
+	t.Run("a binary body is left alone", func(t *testing.T) {
+		png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+		require.Equal(t, png, DecodeTextBody(png, "image/png"))
+	})
+
+	t.Run("an untyped binary body is left alone", func(t *testing.T) {
+		// The magic bytes are what the content-type sniff reads later, so
+		// rewriting them would hide the format.
+		png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+		require.Equal(t, png, DecodeTextBody(png, ""))
+	})
+
+	t.Run("an empty body is returned as it is", func(t *testing.T) {
+		require.Equal(t, "", DecodeTextBody("", "text/html; charset=gbk"))
+	})
+}
+
+func TestIsTextualBody(t *testing.T) {
+	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+	tests := []struct {
+		name        string
+		content     string
+		contentType string
+		want        bool
+	}{
+		{"html", "<html></html>", "text/html", true},
+		{"html with parameters", "<html></html>", "text/html; charset=gbk", true},
+		{"svg", "<svg/>", "image/svg+xml", true},
+		{"json", "{}", "application/json", true},
+		{"javascript", "var a", "application/javascript", true},
+		{"png", png, "image/png", false},
+		{"png sniffed without a type", png, "", false},
+		{"png sniffed as octet stream", png, "application/octet-stream", false},
+		{"text sniffed without a type", "<html></html>", "", true},
+		{"empty body without a type", "", "", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, IsTextualBody(test.content, test.contentType))
+		})
+	}
+}
+
+func TestIsTextualMediaType(t *testing.T) {
+	for _, mediaType := range []string{
+		"text/html", "text/plain", "application/xhtml+xml", "application/xml",
+		"application/json", "application/problem+json", "image/svg+xml",
+		"application/javascript", "text/javascript",
+	} {
+		require.True(t, IsTextualMediaType(mediaType), mediaType)
+	}
+	for _, mediaType := range []string{
+		"image/png", "image/jpeg", "application/octet-stream", "application/pdf",
+		"video/mp4", "font/woff2", "application/zip",
+	} {
+		require.False(t, IsTextualMediaType(mediaType), mediaType)
+	}
+}
