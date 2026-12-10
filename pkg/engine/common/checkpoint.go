@@ -79,6 +79,12 @@ type checkpointSession struct {
 	// resumed is the state the session was restored from. It stays the
 	// checkpoint of the seed until the session is ready.
 	resumed *SeedState
+	// dropped holds the URLs that were handed to a worker and released
+	// without a request, because the run ended while the request waited out a
+	// delay or a rate limit. They were accepted for the queue but never
+	// fetched, so they must not be promoted to the completed set: a resumed
+	// run would skip a URL that was never requested.
+	dropped map[string]struct{}
 }
 
 func (c *checkpointSession) markVisited(url string) {
@@ -143,7 +149,7 @@ func (s *Shared) trackSession(seed string, q *queue.Queue) {
 		return
 	}
 	q.EnableTracking()
-	session := &checkpointSession{queue: q, visited: make(map[string]struct{})}
+	session := &checkpointSession{queue: q, visited: make(map[string]struct{}), dropped: make(map[string]struct{})}
 	s.checkpoint.mu.Lock()
 	s.checkpoint.sessions[seed] = session
 	s.checkpoint.byQueue[q] = session
@@ -239,6 +245,11 @@ func (s *Shared) ReleaseCheckpoint(seed string) {
 		if pending, active := session.queue.Snapshot(); len(pending) == 0 && len(active) == 0 {
 			session.mu.Lock()
 			for url := range session.visited {
+				// a request that was dropped before it was made is not
+				// finished: the resume has to request it again
+				if _, dropped := session.dropped[url]; dropped {
+					continue
+				}
 				s.checkpoint.finished[url] = struct{}{}
 			}
 			session.mu.Unlock()
@@ -258,6 +269,22 @@ func (s *Shared) markVisited(q *queue.Queue, url string) {
 	s.checkpoint.mu.Unlock()
 	if session != nil {
 		session.markVisited(url)
+	}
+}
+
+// markDropped records a URL that was handed to a worker and released without
+// a request, so the completed set does not claim it was fetched.
+func (s *Shared) markDropped(q *queue.Queue, url string) {
+	if s.checkpoint == nil {
+		return
+	}
+	s.checkpoint.mu.Lock()
+	session := s.checkpoint.byQueue[q]
+	s.checkpoint.mu.Unlock()
+	if session != nil {
+		session.mu.Lock()
+		session.dropped[url] = struct{}{}
+		session.mu.Unlock()
 	}
 }
 

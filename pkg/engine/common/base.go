@@ -936,12 +936,14 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}()
 			select {
 			case <-crawlSession.Ctx.Done():
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req))
 				return
 			case <-takeDone:
 			}
 			s.ApplyBackoff(reqHost)
 
 			if crawlSession.Ctx.Err() != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req))
 				return
 			}
 
@@ -949,6 +951,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.Delay > 0 {
 				select {
 				case <-crawlSession.Ctx.Done():
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req))
 					return
 				case <-time.After(time.Duration(s.Options.Options.Delay) * time.Second):
 				}
@@ -957,6 +960,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.MaxDomainPages > 0 {
 				counter := s.DomainCounter(crawlSession.Hostname)
 				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req))
 					return
 				}
 			}
