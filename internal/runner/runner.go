@@ -106,6 +106,12 @@ func New(options *types.Options) (*Runner, error) {
 	if err := validateOptions(options); err != nil {
 		return nil, errkit.Wrap(err, "could not validate options")
 	}
+	// a malformed -exclude has to fail here: the runner would otherwise hold a
+	// nil policy and panic on the first target
+	networkPolicy, err := newNetworkPolicy(options.Exclude)
+	if err != nil {
+		return nil, err
+	}
 	if options.FormConfig != "" {
 		if err := readCustomFormConfig(options.FormConfig); err != nil {
 			return nil, err
@@ -144,9 +150,36 @@ func New(options *types.Options) (*Runner, error) {
 		return nil, errkit.Wrap(err, "could not create standard crawler")
 	}
 
+	// the resume state is handed to the crawler once it exists
+	if cp, ok := crawler.(checkpointer); ok {
+		if len(resumeSeeds) > 0 {
+			cp.SetResumeState(resumeSeeds)
+		}
+		if len(resumeVisited) > 0 {
+			cp.SetResumeVisited(resumeVisited)
+		}
+	}
+
+	runner := &Runner{
+		options:        options,
+		stdin:          fileutil.HasStdin(),
+		crawlerOptions: crawlerOptions,
+		crawler:        crawler,
+		state:          &RunnerState{InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}]()},
+		networkpolicy:  networkPolicy,
+	}
+
+	return runner, nil
+}
+
+// newNetworkPolicy builds the network policy from the -exclude values. A value
+// the policy cannot parse is returned as an error: discarding it leaves the
+// runner with a nil policy, which panics on the first target instead of
+// reporting what was wrong with the flag.
+func newNetworkPolicy(excludes []string) (*networkpolicy.NetworkPolicy, error) {
 	var npOptions networkpolicy.Options
 
-	for _, exclude := range options.Exclude {
+	for _, exclude := range excludes {
 		switch {
 		case exclude == "cdn":
 			//implement cdn check in netoworkpolicy pkg??
@@ -170,26 +203,11 @@ func New(options *types.Options) (*Runner, error) {
 		}
 	}
 
-	if cp, ok := crawler.(checkpointer); ok {
-		if len(resumeSeeds) > 0 {
-			cp.SetResumeState(resumeSeeds)
-		}
-		if len(resumeVisited) > 0 {
-			cp.SetResumeVisited(resumeVisited)
-		}
+	np, err := networkpolicy.New(npOptions)
+	if err != nil {
+		return nil, errkit.Wrap(err, "could not create network policy")
 	}
-
-	np, _ := networkpolicy.New(npOptions)
-	runner := &Runner{
-		options:        options,
-		stdin:          fileutil.HasStdin(),
-		crawlerOptions: crawlerOptions,
-		crawler:        crawler,
-		state:          &RunnerState{InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}]()},
-		networkpolicy:  np,
-	}
-
-	return runner, nil
+	return np, nil
 }
 
 // Close closes the runner releasing resources
