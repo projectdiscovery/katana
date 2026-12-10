@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +26,199 @@ var harSensitiveHeaders = map[string]struct{}{
 	"proxy-authorization": {},
 	"cookie":              {},
 	"set-cookie":          {},
+}
+
+// harSensitiveParams name credentials that travel in a query string or a
+// request body. Names are compared in a compact form: lower case, without
+// separators or a trailing [], so access_token, accessToken and access-token
+// all match.
+var harSensitiveParams = map[string]struct{}{
+	"accesstoken":   {},
+	"apikey":        {},
+	"auth":          {},
+	"authorization": {},
+	"clientsecret":  {},
+	"credential":    {},
+	"credentials":   {},
+	"idtoken":       {},
+	"password":      {},
+	"passwd":        {},
+	"refreshtoken":  {},
+	"secret":        {},
+	"session":       {},
+	"sessionid":     {},
+	"signature":     {},
+	"token":         {},
+}
+
+// harSensitiveParam reports whether a parameter name is a credential. For a
+// bracketed name such as user[password] or session[token], the last segment
+// is the name that matters, so the prefix does not hide it.
+func harSensitiveParam(name string) bool {
+	name = strings.TrimSuffix(name, "[]")
+	if open := strings.LastIndex(name, "["); open >= 0 && strings.HasSuffix(name, "]") {
+		name = name[open+1 : len(name)-1]
+	}
+	compact := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(name))
+	_, ok := harSensitiveParams[compact]
+	return ok
+}
+
+// harRedactURL redacts the values of sensitive query parameters. A HAR file is
+// meant to be shared for debugging, so a token in the URL must not survive it.
+// The raw string is returned unchanged when nothing matches.
+func harRedactURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	// url.Values rejects ";" separators and silently drops those pairs, so a
+	// token there would survive. Redact every pair from the raw text instead.
+	if strings.Contains(parsed.RawQuery, ";") {
+		if redacted := harRedactRawQuery(parsed.RawQuery); redacted != parsed.RawQuery {
+			parsed.RawQuery = redacted
+			return parsed.String()
+		}
+		return raw
+	}
+	query := parsed.Query()
+	if !harRedactValues(query) {
+		return raw
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
+func harRedactValues(values url.Values) bool {
+	changed := false
+	for name, list := range values {
+		if !harSensitiveParam(name) {
+			continue
+		}
+		for i := range list {
+			list[i] = harRedacted
+		}
+		changed = true
+	}
+	return changed
+}
+
+// harRedactPostData redacts sensitive fields in a form-encoded or JSON body.
+// Any other body is returned unchanged.
+func harRedactPostData(body, contentType string) string {
+	mediaType := contentType
+	if parsed, _, err := mime.ParseMediaType(contentType); err == nil {
+		mediaType = parsed
+	}
+	switch mediaType {
+	case "application/x-www-form-urlencoded":
+		values, err := url.ParseQuery(body)
+		if harRedactValues(values) {
+			return values.Encode()
+		}
+		if err != nil {
+			return harRedactRawForm(body)
+		}
+		return body
+	case "application/json":
+		var payload any
+		dec := json.NewDecoder(strings.NewReader(body))
+		dec.UseNumber()
+		if err := dec.Decode(&payload); err != nil {
+			return body
+		}
+		if !harRedactJSON(payload) {
+			return body
+		}
+		redacted, err := json.Marshal(payload)
+		if err != nil {
+			return body
+		}
+		return string(redacted)
+	}
+	return body
+}
+
+func harRedactRawForm(body string) string {
+	return harRedactRawPairs(body, "&")
+}
+
+func harRedactRawQuery(raw string) string {
+	return harRedactRawPairs(raw, "&;")
+}
+
+// harRedactRawPairs redacts the values of sensitive names in a raw "k=v" list.
+// It keeps the separators it saw, so text that url.ParseQuery cannot read still
+// loses its secrets. The raw string is returned unchanged when nothing matches.
+func harRedactRawPairs(raw, separators string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	start := 0
+	for i := 0; i <= len(raw); i++ {
+		if i < len(raw) && !strings.ContainsRune(separators, rune(raw[i])) {
+			continue
+		}
+		part := raw[start:i]
+		key, _, hasEq := strings.Cut(part, "=")
+		decodedKey, err := url.QueryUnescape(key)
+		if err != nil {
+			decodedKey = key
+		}
+		if hasEq && harSensitiveParam(decodedKey) {
+			b.WriteString(key)
+			b.WriteByte('=')
+			b.WriteString(url.QueryEscape(harRedacted))
+		} else {
+			b.WriteString(part)
+		}
+		if i < len(raw) {
+			b.WriteByte(raw[i])
+		}
+		start = i + 1
+	}
+	return b.String()
+}
+
+// harGuessContentType names a body's format when the recorded headers carry no
+// Content-Type. Go drops that header from the request that follows a 302/303
+// redirect, but the crawler still records the original POST body, so redaction
+// must still know what it holds.
+func harGuessContentType(body string) string {
+	trimmed := strings.TrimSpace(body)
+	// A complete JSON value can be an object, an array, a string, a number or
+	// a literal. Recognize all of them before the form fallback so a JSON
+	// string that happens to hold "=" is kept byte for byte.
+	if json.Valid([]byte(trimmed)) {
+		return "application/json"
+	}
+	if strings.Contains(body, "=") {
+		return "application/x-www-form-urlencoded"
+	}
+	return ""
+}
+
+func harRedactJSON(value any) bool {
+	changed := false
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, inner := range typed {
+			if harSensitiveParam(key) {
+				typed[key] = harRedacted
+				changed = true
+				continue
+			}
+			if harRedactJSON(inner) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, inner := range typed {
+			if harRedactJSON(inner) {
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 type harNameValue struct {
@@ -179,7 +373,7 @@ func (w *harWriter) entry(result *Result) harEntry {
 
 	request := harRequest{
 		Method:      result.Request.Method,
-		URL:         result.Request.URL,
+		URL:         harRedactURL(result.Request.URL),
 		Cookies:     []harNameValue{},
 		Headers:     harHeaders(nil),
 		QueryString: []harNameValue{},
@@ -188,7 +382,7 @@ func (w *harWriter) entry(result *Result) harEntry {
 	}
 	if resp.Request != nil {
 		request.Method = resp.Request.Method
-		request.URL = resp.Request.URL.String()
+		request.URL = harRedactURL(resp.Request.URL.String())
 		request.Headers = harHeaders(resp.Request.Header)
 		request.QueryString = harQuery(resp.Request.URL.Query())
 	} else if len(result.Request.Headers) > 0 {
@@ -202,9 +396,19 @@ func (w *harWriter) entry(result *Result) harEntry {
 		request.Method = http.MethodGet
 	}
 	if result.Request.Body != "" {
+		contentType := harHeaderValue(request.Headers, "Content-Type")
+		redactType := contentType
+		if redactType == "" {
+			// The original request may still name the body's format even when
+			// the request that carries the response lost it to a redirect.
+			redactType = harOriginalContentType(result.Request.Headers)
+		}
+		if redactType == "" {
+			redactType = harGuessContentType(result.Request.Body)
+		}
 		request.PostData = &harPostData{
-			MimeType: harHeaderValue(request.Headers, "Content-Type"),
-			Text:     result.Request.Body,
+			MimeType: contentType,
+			Text:     harRedactPostData(result.Request.Body, redactType),
 		}
 	}
 
@@ -269,10 +473,25 @@ func harQuery(query url.Values) []harNameValue {
 	sort.Strings(names)
 	for _, name := range names {
 		for _, value := range query[name] {
+			if harSensitiveParam(name) {
+				value = harRedacted
+			}
 			values = append(values, harNameValue{Name: name, Value: value})
 		}
 	}
 	return values
+}
+
+// harOriginalContentType reads a header from the request the crawler recorded
+// before it followed any redirect. Go drops Content-Type from the request after
+// a 302 or 303, so this is the only place the original type survives.
+func harOriginalContentType(headers map[string]string) string {
+	for name, value := range headers {
+		if strings.EqualFold(name, "Content-Type") {
+			return value
+		}
+	}
+	return ""
 }
 
 func harHeaderValue(headers []harNameValue, name string) string {
