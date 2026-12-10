@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math"
 	"math/rand/v2"
@@ -733,7 +734,9 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
 			// reported with the response the client follows to, see Do
 			crawlSession.redirects.Store(key, target)
-			s.enqueueParents(queue, target)
+			if target.Depth <= s.Options.Options.MaxDepth {
+				s.enqueueParents(queue, target)
+			}
 		}
 		// a redirect response is a page of its own: what it links to is surface
 		// the final response may not repeat
@@ -794,8 +797,17 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 // to. The final target carries the response the client ended up with, so its
 // status, headers and body reach the output filters like any other result; a
 // target in the middle of a chain has no response of its own.
-func (s *Shared) reportFollowedRedirects(crawlSession *CrawlSession, resp *navigation.Response) {
+func (s *Shared) reportFollowedRedirects(crawlSession *CrawlSession, resp *navigation.Response, err error) {
 	if resp == nil || resp.Resp == nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.URL != "" {
+			if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+				parsed.Fragment = ""
+				if value, ok := crawlSession.redirects.LoadAndDelete(parsed.String()); ok {
+					s.Output(value.(*navigation.Request), nil, err)
+				}
+			}
+		}
 		return
 	}
 	for r := resp.Resp; r != nil && r.Request != nil; r = r.Request.Response {
@@ -949,8 +961,8 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 			if inScope {
 				s.Output(req, resp, err)
-				s.reportFollowedRedirects(crawlSession, resp)
 			}
+			s.reportFollowedRedirects(crawlSession, resp, err)
 
 			if resp != nil && s.StopForBlock(resp.Resp, req.URL) {
 				return

@@ -115,3 +115,58 @@ func TestCrawlRedirectTargetKeepsPathClimb(t *testing.T) {
 	require.Equal(t, 1, got.hits["/a/b"], "parent paths of the target are still climbed")
 	require.Equal(t, 1, got.hits["/a"])
 }
+
+func TestCrawlRedirectTargetPathClimbRespectsMaxDepth(t *testing.T) {
+	got := crawlRedirects(t, "/a/b/page", func(o *types.Options) {
+		o.PathClimb = true
+		o.MaxDepth = 1
+	})
+	require.Equal(t, 1, got.hits["/a/b/page"])
+	require.Zero(t, got.hits["/a/b"], "redirect target exceeds MaxDepth, so parents must not be climbed")
+	require.Zero(t, got.hits["/a"])
+}
+
+func TestCrawlOutOfScopeOriginStillReportsInScopeRedirectTarget(t *testing.T) {
+	var mu sync.Mutex
+	reported := map[string]output.Result{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new/", http.StatusFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, `<html><body>in scope target</body></html>`)
+	}))
+	defer srv.Close()
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:     2,
+		FieldScope:   "rdn",
+		Scope:        []string{`/new/`},
+		BodyReadSize: math.MaxInt,
+		Timeout:      1,
+		Retries:      1,
+		Concurrency:  1,
+		Parallelism:  1,
+		RateLimit:    150,
+		Strategy:     "breadth-first",
+		Silent:       true,
+		OnResult: func(r output.Result) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported[r.Request.URL[len(srv.URL):]] = r
+		},
+	})
+	require.NoError(t, err)
+	defer func() { _ = options.Close() }()
+	crawler, err := New(options)
+	require.NoError(t, err)
+	defer func() { _ = crawler.Close() }()
+	require.NoError(t, crawler.Crawl(srv.URL+"/old"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	_, ok := reported["/new/"]
+	require.True(t, ok, "in-scope redirect target must be reported even when origin is out of scope")
+	_, originReported := reported["/old"]
+	require.False(t, originReported, "out-of-scope origin must remain excluded")
+}
