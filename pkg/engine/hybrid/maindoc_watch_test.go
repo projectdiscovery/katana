@@ -3,6 +3,7 @@ package hybrid
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -177,4 +178,54 @@ func TestMainDocWatcher_SettledFailure_CtxEndKeepsObservedFailure(t *testing.T) 
 	cancel()
 	failed, _ := w.settledFailure(ctx)
 	require.True(t, failed, "an observed failure stands when the crawl is ending")
+}
+
+// TestMainDocWatcher_FailedNowReasonMatchesVerdict pins failedNow to one
+// snapshot. A finalized failure of one document (reason "settled") alternates
+// with a replacement navigation whose own failure is still inside its settle
+// window (reason "pending", verdict not failed). A reported failure must carry
+// the reason of the failure that was judged; reading the verdict and the
+// reason under separate lock holds lets the replacement's reason through.
+func TestMainDocWatcher_FailedNowReasonMatchesVerdict(t *testing.T) {
+	w := newTestWatcher(t)
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			settled := fmt.Sprintf("s%d", i)
+			w.mu.Lock()
+			w.nav.onRequestWillBeSent(settled, true, false)
+			w.nav.onLoadingFailed(settled)
+			w.reason = "settled"
+			w.nav.settleElapsed()
+			w.mu.Unlock()
+
+			pending := fmt.Sprintf("p%d", i)
+			w.mu.Lock()
+			w.nav.onRequestWillBeSent(pending, true, false)
+			w.nav.onLoadingFailed(pending)
+			w.reason = "pending"
+			w.mu.Unlock()
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		for range 1000 {
+			if failed, reason := w.failedNow(); failed && reason != "settled" {
+				t.Fatalf("failedNow() = (true, %q): the reason of a failure that has not settled was reported with the earlier verdict", reason)
+			}
+		}
+	}
 }
