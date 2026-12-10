@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/captcha"
 	_ "github.com/projectdiscovery/katana/pkg/engine/headless/captcha/capsolver"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
@@ -69,6 +70,10 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 // writeResult mirrors common.Shared.Output so library users get OnResult
 // from headless crawls as they do from standard and hybrid.
 func (h *Headless) writeResult(result *output.Result) error {
+	// The browser hands us the body whole; the standard engine stops reading
+	// at -mrs, so the limit is applied here for the headless engine too.
+	common.CapResponseBody(result, h.options.Options.BodyReadSize)
+
 	if err := h.options.OutputWriter.Write(result); err != nil {
 		return err
 	}
@@ -145,6 +150,11 @@ func validateScopeFunc(h *Headless, URL string) browser.ScopeValidator {
 	rootHostname := parsedURL.Hostname()
 
 	return func(s string) bool {
+		// the -exclude policy applies to every URL the browser is asked to
+		// visit, not only to the seed target
+		if !common.ValidateNetworkPolicy(h.options.NetworkPolicy, s) {
+			return false
+		}
 		if h.options.ScopeManager == nil {
 			return true
 		}
@@ -212,6 +222,10 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	customHeaders := h.options.Options.ParseCustomHeaders()
+	blockedResources, err := blocker.ResourceTypes(h.options.Options.BlockResources)
+	if err != nil {
+		return err
+	}
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -243,6 +257,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		ChromeWSHeaders:         chromeWSHeaders,
 		DOMWaitTime:             h.options.Options.DOMWaitTime,
 		MaxScrollSteps:          h.options.Options.MaxScrollSteps,
+		BlockResources:          blockedResources,
 		RewalkSample:            h.options.Options.RewalkSample,
 		LinkIdentityBudget:      h.options.Options.LinkIdentityBudget,
 		ExplosionBudget:         h.options.Options.ExplosionBudget,
@@ -404,7 +419,10 @@ func (h *Headless) reportBlock(resp *http.Response, requested string) {
 	if protection == "" {
 		return
 	}
-	common.ReportBlock(&h.blockWarned, common.RespondingHost(resp, requested), protection, true)
+	host := common.RespondingHost(resp, requested)
+	if common.ReportBlock(&h.blockWarned, host, protection, true) {
+		common.NotifyBlocked(h.options.Options, host, protection, common.BlockedURL(resp, requested))
+	}
 }
 
 // urlFingerprint is the -fsu link filter for dedupScope, nil when -fsu is off.

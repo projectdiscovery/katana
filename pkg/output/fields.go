@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
@@ -60,7 +62,7 @@ func validateFieldNames(names string) error {
 
 // storeFields stores fields for a result into individual files
 // based on name.
-func storeFields(output *Result, storeFields []string) {
+func storeFields(output *Result, storeFields []string, dir string) {
 	parsed, err := urlutil.Parse(output.Request.URL)
 	if err != nil {
 		gologger.Warning().Msgf("storeFields: failed to parse url %v got %v", output.Request.URL, err)
@@ -72,18 +74,37 @@ func storeFields(output *Result, storeFields []string) {
 	rootURL := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
 	for _, field := range storeFields {
 		if result := getValueForField(output, parsed.URL, hostname, etld, rootURL, field); result != "" {
-			appendToFileField(parsed.URL, field, result)
+			appendToFileField(dir, parsed.URL, field, result)
 		}
 		if hasCustomField(field) {
 			for _, value := range output.Request.CustomFields[field] {
-				appendToFileField(parsed.URL, field, value)
+				appendToFileField(dir, parsed.URL, field, value)
 			}
 		}
 	}
 }
 
-func appendToFileField(parsed *url.URL, field, data string) {
-	file, err := os.OpenFile(path.Join(storeFieldDir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field)), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
+var (
+	storedFieldFilesMu sync.Mutex
+	storedFieldFiles   = map[string]struct{}{}
+)
+
+// StoredFieldFiles returns the paths of the files -store-field wrote to in
+// this run, sorted.
+func StoredFieldFiles() []string {
+	storedFieldFilesMu.Lock()
+	defer storedFieldFilesMu.Unlock()
+	paths := make([]string, 0, len(storedFieldFiles))
+	for p := range storedFieldFiles {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func appendToFileField(dir string, parsed *url.URL, field, data string) {
+	filePath := path.Join(dir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field))
+	file, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return
 	}
@@ -93,8 +114,17 @@ func appendToFileField(parsed *url.URL, field, data string) {
 		}
 	}()
 
-	_, _ = file.WriteString(data)
-	_, _ = file.Write([]byte("\n"))
+	if _, err := file.WriteString(data); err != nil {
+		return
+	}
+	if _, err := file.Write([]byte("\n")); err != nil {
+		return
+	}
+	// record the file only once the write landed: a file this run could not
+	// append to is not one of ours, and cleanup must not rewrite it
+	storedFieldFilesMu.Lock()
+	storedFieldFiles[filePath] = struct{}{}
+	storedFieldFilesMu.Unlock()
 }
 
 // formatField formats output results based on fields from fieldNames
@@ -123,7 +153,10 @@ func formatField(output *Result, fields string) []fieldOutput {
 		case "rdn":
 			hostname := parsed.Hostname()
 			etld, _ := publicsuffix.EffectiveTLDPlusOne(hostname)
-			svalue = append(svalue, fieldOutput{field: "rdn", value: etld})
+			// an IP or a bare host has no registrable domain
+			if etld != "" {
+				svalue = append(svalue, fieldOutput{field: "rdn", value: etld})
+			}
 		case "path":
 			if parsed.Path != "" {
 				svalue = append(svalue, fieldOutput{field: "path", value: parsed.Path})
@@ -134,7 +167,7 @@ func formatField(output *Result, fields string) []fieldOutput {
 			svalue = append(svalue, fieldOutput{field: "rurl", value: fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)})
 		case "qpath":
 			if len(queryKeys) > 0 {
-				svalue = append(svalue, fieldOutput{field: "qpath", value: fmt.Sprintf("%s?%s", parsed.Path, parsed.Query().Encode())})
+				svalue = append(svalue, fieldOutput{field: "qpath", value: fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())})
 			}
 		case "qurl":
 			if len(queryKeys) > 0 {
@@ -169,7 +202,7 @@ func formatField(output *Result, fields string) []fieldOutput {
 			if parsed.Path != "" && parsed.Path != "/" {
 				basePath := path.Base(parsed.Path)
 				if strings.Contains(basePath, ".") {
-					svalue = append(svalue, fieldOutput{field: "ufile", value: parsed.String()})
+					svalue = append(svalue, fieldOutput{field: "ufile", value: ufileValue(parsed.URL)})
 				}
 			}
 		case "udir":
@@ -214,7 +247,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 	case "ufile":
 		basePath := path.Base(parsed.Path)
 		if parsed.Path != "" && parsed.Path != "/" && strings.Contains(basePath, ".") {
-			return parsed.String()
+			return ufileValue(parsed)
 		}
 	case "file":
 		basePath := path.Base(parsed.Path)
@@ -231,11 +264,11 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 		}
 	case "qpath":
 		if len(parsed.Query()) > 0 {
-			return fmt.Sprintf("%s?%s", parsed.Path, parsed.Query().Encode())
+			return fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())
 		}
 	case "qurl":
 		if len(parsed.Query()) > 0 {
-			return parsed.String()
+			return ufileValue(parsed)
 		}
 	case "key":
 		values := make([]string, 0, len(parsed.Query()))
@@ -269,4 +302,15 @@ func getValueForCustomField(output *Result) []fieldOutput {
 		}
 	}
 	return svalue
+}
+
+// ufileValue serializes the URL. The parser keeps the fragment as written, so
+// it is decoded first, otherwise String escapes its percent signs again.
+func ufileValue(u *url.URL) string {
+	c := *u
+	if frag, err := url.PathUnescape(c.Fragment); err == nil {
+		c.RawFragment = c.Fragment
+		c.Fragment = frag
+	}
+	return c.String()
 }

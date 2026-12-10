@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/headless"
 	"github.com/projectdiscovery/katana/pkg/engine/hybrid"
 	"github.com/projectdiscovery/katana/pkg/engine/standard"
@@ -36,10 +37,47 @@ type Runner struct {
 
 type RunnerState struct {
 	InFlightUrls *mapsutil.SyncLockMap[string, struct{}]
+	// Seeds holds, by seed URL, where the crawl of each in-flight seed
+	// stopped. It is empty for engines that cannot checkpoint and in resume
+	// files written before it existed; those seeds are crawled from the start.
+	Seeds map[string]*common.SeedState `json:",omitempty"`
+	// Visited holds the URLs seen by the seeds that already completed.
+	Visited []string `json:",omitempty"`
+}
+
+// checkpointer is implemented by the engines that can describe where a crawl
+// stopped and continue from such a description.
+type checkpointer interface {
+	Checkpoint() map[string]*common.SeedState
+	SetResumeState(map[string]*common.SeedState)
+	FinishedVisited() []string
+	SetResumeVisited([]string)
+	MarkSeen([]string)
+}
+
+// resumeSeedVisitedKeys returns the URLs the saved seeds had already accepted
+// for their queue. They are marked seen so a seed that is still running does not
+// fetch them again, but they are not completed: a seed's own state is what
+// carries its pending requests, and a seed that drops out of the saved state
+// takes them with it, so they must not enter the completed set.
+func resumeSeedVisitedKeys(state *RunnerState) []string {
+	var visited []string
+	for _, seed := range state.Seeds {
+		if seed == nil {
+			continue
+		}
+		visited = append(visited, seed.Visited...)
+	}
+	return visited
 }
 
 // New returns a new crawl runner structure
 func New(options *types.Options) (*Runner, error) {
+	var (
+		resumeSeeds    map[string]*common.SeedState
+		resumeVisited  []string
+		resumeSeedKeys []string
+	)
 	// create the resume configuration structure
 	if options.ShouldResume() {
 		gologger.Info().Msg("Resuming from save checkpoint")
@@ -54,7 +92,13 @@ func New(options *types.Options) (*Runner, error) {
 		if err != nil {
 			return nil, err
 		}
+		if runnerState.InFlightUrls == nil {
+			return nil, errkit.New("resume file has no in-flight urls")
+		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
+		resumeSeeds = runnerState.Seeds
+		resumeVisited = runnerState.Visited
+		resumeSeedKeys = resumeSeedVisitedKeys(runnerState)
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -81,6 +125,12 @@ func New(options *types.Options) (*Runner, error) {
 	if err := validateOptions(options); err != nil {
 		return nil, errkit.Wrap(err, "could not validate options")
 	}
+	// a malformed -exclude has to fail here: the runner would otherwise hold a
+	// nil policy and panic on the first target
+	networkPolicy, err := newNetworkPolicy(options.Exclude)
+	if err != nil {
+		return nil, err
+	}
 	if options.FormConfig != "" {
 		if err := readCustomFormConfig(options.FormConfig); err != nil {
 			return nil, err
@@ -90,6 +140,9 @@ func New(options *types.Options) (*Runner, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create crawler options")
 	}
+	// the -exclude policy is consulted for every discovered URL as well, so the
+	// crawler needs it, not just the seed check below
+	crawlerOptions.NetworkPolicy = networkPolicy
 	// Only the pure headless engine reports observed traffic.
 	if options.Headless || options.ChromeWSUrl != "" {
 		outputWriter, exportErr := export.Wrap(crawlerOptions.OutputWriter)
@@ -104,7 +157,7 @@ func New(options *types.Options) (*Runner, error) {
 	var crawler engine.Engine
 
 	switch {
-case options.ChromeWSUrl != "":
+	case options.ChromeWSUrl != "":
 		// When connecting to existing browser via WebSocket URL,
 		// use pure headless engine with advanced crawling features
 		crawler, err = headless.New(crawlerOptions)
@@ -119,9 +172,39 @@ case options.ChromeWSUrl != "":
 		return nil, errkit.Wrap(err, "could not create standard crawler")
 	}
 
+	// the resume state is handed to the crawler once it exists
+	if cp, ok := crawler.(checkpointer); ok {
+		if len(resumeSeeds) > 0 {
+			cp.SetResumeState(resumeSeeds)
+		}
+		if len(resumeVisited) > 0 {
+			cp.SetResumeVisited(resumeVisited)
+		}
+		if len(resumeSeedKeys) > 0 {
+			cp.MarkSeen(resumeSeedKeys)
+		}
+	}
+
+	runner := &Runner{
+		options:        options,
+		stdin:          fileutil.HasStdin(),
+		crawlerOptions: crawlerOptions,
+		crawler:        crawler,
+		state:          &RunnerState{InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}]()},
+		networkpolicy:  networkPolicy,
+	}
+
+	return runner, nil
+}
+
+// newNetworkPolicy builds the network policy from the -exclude values. A value
+// the policy cannot parse is returned as an error: discarding it leaves the
+// runner with a nil policy, which panics on the first target instead of
+// reporting what was wrong with the flag.
+func newNetworkPolicy(excludes []string) (*networkpolicy.NetworkPolicy, error) {
 	var npOptions networkpolicy.Options
 
-	for _, exclude := range options.Exclude {
+	for _, exclude := range excludes {
 		switch {
 		case exclude == "cdn":
 			//implement cdn check in netoworkpolicy pkg??
@@ -145,17 +228,11 @@ case options.ChromeWSUrl != "":
 		}
 	}
 
-	np, _ := networkpolicy.New(npOptions)
-	runner := &Runner{
-		options:        options,
-		stdin:          fileutil.HasStdin(),
-		crawlerOptions: crawlerOptions,
-		crawler:        crawler,
-		state:          &RunnerState{InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}]()},
-		networkpolicy:  np,
+	np, err := networkpolicy.New(npOptions)
+	if err != nil {
+		return nil, errkit.Wrap(err, "could not create network policy")
 	}
-
-	return runner, nil
+	return np, nil
 }
 
 // Close closes the runner releasing resources
@@ -167,9 +244,42 @@ func (r *Runner) Close() error {
 }
 
 func (r *Runner) SaveState(resumeFilename string) error {
-	runnerState := r.state
-	data, _ := json.Marshal(runnerState)
-	return os.WriteFile(resumeFilename, data, os.ModePerm)
+	// The in-flight set is read once, and the seeds that are saved are filtered
+	// against that same reading: a seed that finishes while the checkpoint is
+	// assembled would otherwise be written with its state but without being in
+	// flight, and a resume only crawls the seeds that are.
+	inFlight := r.state.InFlightUrls.GetAll()
+	runnerState := &RunnerState{InFlightUrls: capturedInFlight(inFlight)}
+	if cp, ok := r.crawler.(checkpointer); ok {
+		seeds := cp.Checkpoint()
+		for seed := range seeds {
+			if _, running := inFlight[seed]; !running {
+				delete(seeds, seed)
+			}
+		}
+		runnerState.Seeds = seeds
+		runnerState.Visited = cp.FinishedVisited()
+	}
+	data, err := json.Marshal(runnerState)
+	if err != nil {
+		return err
+	}
+	// the file holds request headers and bodies, which can carry credentials
+	if err := os.WriteFile(resumeFilename, data, 0o600); err != nil {
+		return err
+	}
+	// WriteFile keeps the mode of a file that already exists
+	return os.Chmod(resumeFilename, 0o600)
+}
+
+// capturedInFlight copies the in-flight seeds so the resume file carries the
+// set as it was read, not the live map as it is when the file is marshalled.
+func capturedInFlight(inFlight map[string]struct{}) *mapsutil.SyncLockMap[string, struct{}] {
+	captured := mapsutil.NewSyncLockMap[string, struct{}]()
+	for seed := range inFlight {
+		_ = captured.Set(seed, struct{}{})
+	}
+	return captured
 }
 
 func expandCIDRInputValue(value string) []string {

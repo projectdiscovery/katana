@@ -1,10 +1,12 @@
 package decider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -51,6 +53,13 @@ func NewCache(next Decider, path string, replay bool, maxCalls int) (*Cache, err
 		return c, nil
 	case err != nil:
 		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		// a write cut short leaves an empty file, which holds no answer to keep
+		if replay {
+			return nil, errors.New("decider: replay needs a recording")
+		}
+		return c, nil
 	}
 	if err := json.Unmarshal(data, &c.answers); err != nil {
 		return nil, err
@@ -136,6 +145,12 @@ func (c *Cache) Close() error {
 	c.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	// the crawl may be told to record into a directory that does not exist yet
+	if dir := filepath.Dir(c.path); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(c.path, data, 0o600)
 }

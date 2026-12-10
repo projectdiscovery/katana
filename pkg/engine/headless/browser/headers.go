@@ -1,9 +1,9 @@
 package browser
 
 import (
-	"net/url"
 	"strings"
 
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod"
 	"github.com/projectdiscovery/rod/lib/proto"
 )
@@ -59,43 +59,15 @@ func parseCookieHeader(raw, targetURL string) []*proto.NetworkCookieParam {
 
 // shouldAttachExtraHeaders reports whether non-cookie custom headers go with
 // reqURL. Like the standard engine, they follow the crawl scope, so third-party
-// resources the page loads never receive them. Without a scope validator they
-// stay on the root URL's origin.
+// resources the page loads never receive them. Requests to the root URL's
+// origin always get them, so URL patterns (-cs, -cos) do not strip them from
+// the target's own scripts and API calls. Without a scope validator they stay
+// on the root URL's origin.
 func shouldAttachExtraHeaders(reqURL string, validate ScopeValidator, rootURL string) bool {
-	if validate != nil {
-		return validate(reqURL)
+	if utils.SameOrigin(rootURL, reqURL) {
+		return true
 	}
-	return rootURL != "" && sameOrigin(rootURL, reqURL)
-}
-
-// sameOrigin compares scheme, hostname, and effective port (defaulting
-// http/ws→80, https/wss→443 when the port is omitted).
-func sameOrigin(baseURL, reqURL string) bool {
-	base, err := url.Parse(baseURL)
-	if err != nil || base.Hostname() == "" || base.Scheme == "" {
-		return false
-	}
-	req, err := url.Parse(reqURL)
-	if err != nil || req.Hostname() == "" || req.Scheme == "" {
-		return false
-	}
-	return strings.EqualFold(base.Scheme, req.Scheme) &&
-		strings.EqualFold(base.Hostname(), req.Hostname()) &&
-		effectivePort(base) == effectivePort(req)
-}
-
-func effectivePort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https", "wss":
-		return "443"
-	case "http", "ws":
-		return "80"
-	default:
-		return ""
-	}
+	return validate != nil && validate(reqURL)
 }
 
 // mergeRequestHeaders builds Fetch.continueRequest headers: existing request

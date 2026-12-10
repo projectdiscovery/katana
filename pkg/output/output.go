@@ -26,12 +26,12 @@ import (
 )
 
 const (
-	indexFile          = "index.txt"
-	DefaultResponseDir = "katana_response"
+	indexFile            = "index.txt"
+	DefaultResponseDir   = "katana_response"
+	defaultStoreFieldDir = "katana_field"
 )
 
 var (
-	storeFieldDir    = "katana_field"
 	decolorizerRegex = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
 )
 
@@ -57,10 +57,12 @@ type StandardWriter struct {
 	outputMutex           *sync.Mutex
 	storeResponse         bool
 	storeResponseDir      string
+	storeFieldDir         string
 	noClobber             bool
 	omitRaw               bool
 	omitBody              bool
 	errorFile             *fileWriter
+	har                   *harWriter
 	matchRegex            []*regexp.Regexp
 	filterRegex           []*regexp.Regexp
 	extensionValidator    *extensions.Validator
@@ -83,6 +85,7 @@ func New(options Options) (Writer, error) {
 		outputMutex:           &sync.Mutex{},
 		storeResponse:         options.StoreResponse,
 		storeResponseDir:      options.StoreResponseDir,
+		storeFieldDir:         options.StoreFieldDir,
 		noClobber:             options.NoClobber,
 		omitRaw:               options.OmitRaw,
 		omitBody:              options.OmitBody,
@@ -95,8 +98,8 @@ func New(options Options) (Writer, error) {
 		filterPageType:        options.FilterPageType,
 	}
 
-	if options.StoreFieldDir != "" {
-		storeFieldDir = options.StoreFieldDir
+	if writer.storeFieldDir == "" {
+		writer.storeFieldDir = defaultStoreFieldDir
 	}
 	// if fieldConfig empty get the default file
 	if options.FieldConfig == "" {
@@ -121,18 +124,18 @@ func New(options Options) (Writer, error) {
 		}
 	}
 	if options.StoreFields != "" {
-		_ = os.MkdirAll(storeFieldDir, os.ModePerm)
+		_ = os.MkdirAll(writer.storeFieldDir, os.ModePerm)
 		if err := validateFieldNames(options.StoreFields); err != nil {
 			return nil, errkit.Wrap(err, "output: could not validate store fields")
 		}
 		writer.storeFields = append(writer.storeFields, strings.Split(options.StoreFields, ",")...)
 	}
 	if options.OutputFile != "" {
-		output, err := newFileOutputWriter(options.OutputFile)
+		_, file, err := openOutputFile(options.OutputFile, options.NoClobber)
 		if err != nil {
 			return nil, errkit.Wrap(err, "output: could not create output file")
 		}
-		writer.outputFile = output
+		writer.outputFile = newFileOutputWriterFromHandle(file)
 	}
 	if options.StoreResponse {
 		writer.storeResponseDir = DefaultResponseDir
@@ -170,12 +173,27 @@ func New(options Options) (Writer, error) {
 		}
 	}
 	if options.ErrorLogFile != "" {
-		errorFile, err := newFileOutputWriter(options.ErrorLogFile)
+		_, file, err := openOutputFile(options.ErrorLogFile, options.NoClobber)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create error file")
+		}
+		errorFile := newFileOutputWriterFromHandle(file)
 		if err != nil {
 			return nil, errkit.Wrap(err, "output: could not create error file")
 		}
 
 		writer.errorFile = errorFile
+	}
+	if options.HARFile != "" {
+		_, file, err := openOutputFile(options.HARFile, options.NoClobber)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create HAR file")
+		}
+		har, err := newHARWriterFromHandle(file, options.OmitBody)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create HAR file")
+		}
+		writer.har = har
 	}
 	if options.OutputTemplate != "" {
 		writer.outputTemplate, err = fasttemplate.NewTemplate(options.OutputTemplate, "{{", "}}")
@@ -197,10 +215,6 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("response filtered by similarity detection")
 	}
 
-	if len(w.storeFields) > 0 {
-		storeFields(result, w.storeFields)
-	}
-
 	if !w.extensionValidator.ValidatePath(result.Request.URL) {
 		return errors.New("result does not match extension filter")
 	}
@@ -220,26 +234,18 @@ func (w *StandardWriter) Write(result *Result) error {
 			}
 		}
 	}
+	if w.har != nil {
+		if err := w.har.Write(result); err != nil {
+			return errkit.Wrap(err, "output: could not write HAR entry")
+		}
+	}
+
 	var data []byte
 	var err error
 
 	if w.storeResponse && result.HasResponse() {
-		if fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Response.Resp.Request.URL.String(), resultAgent(result)); err == nil {
-			if absPath, err := filepath.Abs(fileName); err == nil {
-				fileName = absPath
-			}
-			result.Response.StoredResponsePath = fileName
-			data, err := w.formatResult(result)
-			if err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			if err := updateIndex(w.storeResponseDir, result); err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			if err := fileWriter.Write(data); err != nil {
-				return errkit.Wrap(err, "output: could not store response")
-			}
-			_ = fileWriter.Close()
+		if err := w.storeResult(result); err != nil {
+			return err
 		}
 	}
 
@@ -269,6 +275,12 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("result is empty")
 	}
 
+	// Fields are stored only for results that pass every filter above and
+	// produce output, so a template that renders nothing stores nothing.
+	if len(w.storeFields) > 0 {
+		storeFields(result, w.storeFields, w.storeFieldDir)
+	}
+
 	// Increment result count only for valid results that produce output
 	atomic.AddInt64(&w.resultCount, 1)
 
@@ -285,6 +297,37 @@ func (w *StandardWriter) Write(result *Result) error {
 		}
 	}
 
+	return nil
+}
+
+// storeResult writes the raw request and response of result to the store
+// directory and records the file in the index. The file is named after the
+// requested URL, the one the index lists, so that the entry points at the file
+// even when the response came from a redirect target.
+func (w *StandardWriter) storeResult(result *Result) error {
+	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request.URL, resultAgent(result))
+	if err != nil {
+		// The result is still written to the output when its response cannot be stored.
+		gologger.Warning().Msgf("Could not store response for %s: %s\n", result.Request.URL, err)
+		return nil
+	}
+	defer func() { _ = fileWriter.Close() }()
+
+	indexName := fileName
+	if absPath, err := filepath.Abs(fileName); err == nil {
+		fileName = absPath
+	}
+	result.Response.StoredResponsePath = fileName
+	data, err := w.formatResult(result)
+	if err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := updateIndex(w.storeResponseDir, indexName, result); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := fileWriter.Write(data); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
 	return nil
 }
 
@@ -329,26 +372,98 @@ func (w *StandardWriter) WriteErr(errMessage *Error) error {
 	return nil
 }
 
-// Close closes the output writer
+// Close closes the output writer. Both files are closed even when the first
+// close fails: the error log buffers its records too, so a results flush that
+// failed must not stop those records from being written or leave the file
+// handle open. Every failure is reported.
 func (w *StandardWriter) Close() error {
+	var errs []error
 	if w.outputFile != nil {
-		err := w.outputFile.Close()
-		if err != nil {
-			return err
+		if err := w.outputFile.Close(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if w.errorFile != nil {
-		err := w.errorFile.Close()
-		if err != nil {
-			return err
+		if err := w.errorFile.Close(); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	if w.har != nil {
+		if err := w.har.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // GetResultCount returns the number of results written
 func (w *StandardWriter) GetResultCount() int64 {
 	return atomic.LoadInt64(&w.resultCount)
+}
+
+// openOutputFile opens the file a run writes to and returns its name and the
+// open descriptor. Without -no-clobber it truncates path, as it always has.
+// With it, the file an earlier run wrote is never truncated: path is reserved
+// when it is free, otherwise the first free numbered sibling, and the reserved
+// descriptor is handed to the writer, so nothing can take the name between the
+// reservation and the write.
+func openOutputFile(path string, noClobber bool) (string, *os.File, error) {
+	if !noClobber {
+		file, err := os.Create(path)
+		if err != nil {
+			return "", nil, err
+		}
+		return path, file, nil
+	}
+	// Non-regular files such as /dev/null or /dev/stdout cannot be clobbered
+	// and must not be turned into numbered siblings.
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+		file, err := os.Create(path)
+		if err != nil {
+			return "", nil, err
+		}
+		return path, file, nil
+	}
+	name, file, err := createFileNameNoClobber(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if name != path {
+		gologger.Warning().Msgf("-no-clobber: %s exists, writing to %s", path, name)
+	}
+	return name, file, nil
+}
+
+// maxClobberNames bounds the numbered siblings createFileNameNoClobber tries
+// before it gives up.
+const maxClobberNames = 1000
+
+// createFileNameNoClobber reserves and returns the file a run writes to for
+// path: path itself when nothing is there, otherwise the first free numbered
+// sibling, out.jsonl then out-1.jsonl, out-2.jsonl and so on. The reservation
+// is the create, with O_EXCL, and the descriptor is returned open, so a
+// concurrent run cannot be handed the same file and the writer writes through
+// the descriptor it reserved. The mode is 0666 so the umask decides, as it does
+// for every other file the tool creates.
+func createFileNameNoClobber(path string) (string, *os.File, error) {
+	extension := filepath.Ext(path)
+	base := strings.TrimSuffix(path, extension)
+	for i := 0; i <= maxClobberNames; i++ {
+		candidate := path
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", base, i, extension)
+		}
+		file, err := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+		switch {
+		case err == nil:
+			return candidate, file, nil
+		case os.IsExist(err):
+			continue
+		default:
+			return "", nil, errkit.Wrap(err, "could not reserve "+candidate)
+		}
+	}
+	return "", nil, errkit.New("could not find a free name for " + path)
 }
 
 // createDirNameNoClobber reserves and returns a store directory for dir: dir
