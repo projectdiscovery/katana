@@ -31,7 +31,7 @@ Disallow: /test/includes/
 Sitemap: https://example.com/sitemap.xml`
 	parsed, err := urlutil.Parse("http://localhost/robots.txt")
 	require.Nil(t, err)
-	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}}, maxRobotsSize)
 	require.Nil(t, err)
 
 	for _, navReq := range navigationRequests {
@@ -56,7 +56,7 @@ Disallow: /with-space.found
 
 	parsed, err := urlutil.Parse("http://localhost/robots.txt")
 	require.Nil(t, err)
-	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}}, maxRobotsSize)
 	require.Nil(t, err)
 
 	requests := []string{}
@@ -147,7 +147,7 @@ Allowance: /test/not-a-directive.found
 Allow: /test/real.found`
 	parsed, err := urlutil.Parse("http://localhost/robots.txt")
 	require.Nil(t, err)
-	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}}, maxRobotsSize)
 	require.Nil(t, err)
 
 	requests := []string{}
@@ -170,7 +170,7 @@ Disallow: /plain/
 `
 	parsed, err := urlutil.Parse("http://localhost/robots.txt")
 	require.NoError(t, err)
-	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}})
+	navigationRequests, err := crawler.parseReader(strings.NewReader(content), &http.Response{Request: &http.Request{URL: parsed.URL}}, maxRobotsSize)
 	require.NoError(t, err)
 
 	var got []string
@@ -189,10 +189,18 @@ Disallow: /plain/
 
 func visitRobots(t *testing.T, handler http.HandlerFunc) []string {
 	t.Helper()
+	return visitRobotsWithBodyLimit(t, handler, 0)
+}
+
+// visitRobotsWithBodyLimit is visitRobots with -max-response-size set.
+func visitRobotsWithBodyLimit(t *testing.T, handler http.HandlerFunc, maxBodySize int) []string {
+	t.Helper()
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
-	requests, err := New(client, "robotstxt").RequestWithContext(context.Background(), ts.URL)
+	known := New(client, "robotstxt")
+	known.SetMaxBodySize(maxBodySize)
+	requests, err := known.RequestWithContext(context.Background(), ts.URL)
 	require.NoError(t, err)
 	var urls []string
 	for _, r := range requests {
@@ -276,4 +284,44 @@ func TestRobotsTxtBodyExactlyAtCapKeepsLastLine(t *testing.T) {
 	})
 	require.Len(t, urls, 1)
 	require.True(t, strings.HasSuffix(urls[0], "/edge"), urls)
+}
+
+// A -max-response-size below the RFC 9309 minimum tightens the robots.txt cap.
+func TestRobotsTxtHonoursSmallerMaxResponseSize(t *testing.T) {
+	urls := visitRobotsWithBodyLimit(t, func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 2000; i++ {
+			if _, err := fmt.Fprintf(w, "Disallow: /p%04d\n", i); err != nil {
+				return
+			}
+		}
+	}, 1024)
+	require.NotEmpty(t, urls)
+	require.LessOrEqual(t, len(urls), (1024/len("Disallow: /p0000\n"))+1)
+	require.Less(t, len(urls), 2000)
+}
+
+// A -max-response-size above the minimum cannot widen the cap.
+func TestRobotsTxtMaxResponseSizeCannotWidenCap(t *testing.T) {
+	urls := visitRobotsWithBodyLimit(t, func(w http.ResponseWriter, r *http.Request) {
+		line := "Disallow: /a\n"
+		for written := 0; written < 8<<20; written += len(line) {
+			if _, err := fmt.Fprint(w, line); err != nil {
+				return
+			}
+		}
+	}, 8<<20)
+	require.NotEmpty(t, urls)
+	require.LessOrEqual(t, len(urls), (maxRobotsSize/len("Disallow: /a\n"))+1)
+}
+
+// A line the parser cannot fit ends the scan; the failure is reported instead
+// of returning the rules of a file that was only partly read.
+func TestParseReaderReportsScannerError(t *testing.T) {
+	parsed, err := urlutil.Parse("http://example.com/robots.txt")
+	require.NoError(t, err)
+	crawler := &robotsTxtCrawler{}
+	long := "Disallow: /ok\n" + strings.Repeat("x", 4096)
+	_, err = crawler.parseReader(strings.NewReader(long), &http.Response{Request: &http.Request{URL: parsed.URL}}, 1024)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "could not parse robots.txt")
 }

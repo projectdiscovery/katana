@@ -91,7 +91,6 @@ type Options struct {
 	Proxy                 string
 	Logger                *slog.Logger
 	ScopeValidator        browser.ScopeValidator
-	HostScopeValidator    browser.ScopeValidator
 	RequestCallback       func(*output.Result)
 	TrafficCallback       func(*output.Result)
 	CustomHeaders         map[string]string
@@ -173,7 +172,6 @@ func New(opts Options) (*Crawler, error) {
 		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
 		ScopeValidator:      opts.ScopeValidator,
-		HostScopeValidator:  opts.HostScopeValidator,
 		ChromeUser:          opts.ChromeUser,
 		Trace:               opts.Trace,
 		CookieConsentBypass: opts.CookieConsentBypass,
@@ -513,9 +511,6 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		currentPageHash = newPageHash
 	}
 
-	// FIXME: TODO: Restrict the navigation using scope manager and only
-	// proceed with actions if the scope is allowed
-
 	// Check the action and do actions based on action type
 	if c.diagnostics != nil {
 		if err := c.diagnostics.LogAction(action); err != nil {
@@ -802,6 +797,17 @@ func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTM
 	target, ok := resolveHTTPLink(href.Str(), "")
 	if !ok || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
 		return ErrElementNotVisible
+	}
+	// the gate judged the element as it was collected; this loads the live href,
+	// which the page can rewrite in between, so the target that is loaded is
+	// judged as well, with the classifier the gate used for a link
+	if !c.options.AllowDestructiveActions && isDestructiveURL(target) {
+		c.logger.Debug("Skipping hidden link whose live target looks destructive",
+			slog.String("url", target),
+		)
+		// an intentional skip, like the other destructive gates: the action ends
+		// here, but it is not a failure that counts against MaxFailureCount
+		return nil
 	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err != nil {
 		return err

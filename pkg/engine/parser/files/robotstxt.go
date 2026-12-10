@@ -22,9 +22,10 @@ import (
 const maxRobotsSize = 512 << 10
 
 type robotsTxtCrawler struct {
-	httpclient *retryablehttp.Client
-	scope      ScopeValidator
-	limit      *requestLimit
+	httpclient  *retryablehttp.Client
+	scope       ScopeValidator
+	limit       *requestLimit
+	maxBodySize int
 }
 
 // Visit visits the provided URL with file crawlers
@@ -60,14 +61,15 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRobotsSize+1))
+	sizeLimit := r.robotsSizeLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
 	// cut on the raw bytes: normalizing first can shrink an over-cap body
 	// below the cap and keep a partial last line
-	body = normalizeRobotsText(dropCutLine(body))
-	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
+	body = normalizeRobotsText(dropCutLine(body, sizeLimit))
+	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp, sizeLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +77,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	// robots.txt can declare sitemap locations via "Sitemap:" directives;
 	// fetch and parse them so their URLs are discovered as well.
 	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
+	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	for _, sitemapURL := range parseSitemapDirectives(body) {
 		if err := ctx.Err(); err != nil {
@@ -88,6 +91,16 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		navigationRequests = append(navigationRequests, sitemapRequests...)
 	}
 	return navigationRequests, nil
+}
+
+// robotsSizeLimit is the most of a robots.txt that is read. RFC 9309 asks
+// crawlers to parse at least 500 KiB, so maxRobotsSize is the floor; a smaller
+// -max-response-size tightens it, a larger one cannot widen it.
+func (r *robotsTxtCrawler) robotsSizeLimit() int {
+	if r.maxBodySize > 0 && r.maxBodySize < maxRobotsSize {
+		return r.maxBodySize
+	}
+	return maxRobotsSize
 }
 
 // normalizeRobotsText reads a robots.txt body the way RFC 9309 does: a leading
@@ -105,11 +118,11 @@ func normalizeRobotsText(body []byte) []byte {
 // is missing, so "Disallow: /abcdef" cut to "Disallow: /a" would report a path
 // the file never listed. A body that ends within the cap is complete and is
 // kept as is, including a last line without a newline.
-func dropCutLine(body []byte) []byte {
-	if len(body) <= maxRobotsSize {
+func dropCutLine(body []byte, sizeLimit int) []byte {
+	if len(body) <= sizeLimit {
 		return body
 	}
-	body = body[:maxRobotsSize]
+	body = body[:sizeLimit]
 	// a line ends at LF, CRLF or a lone CR
 	if i := bytes.LastIndexAny(body, "\r\n"); i >= 0 {
 		return body[:i+1]
@@ -142,9 +155,9 @@ func parseSitemapDirectives(body []byte) []string {
 	return urls
 }
 
-func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
+func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response, sizeLimit int) (navigationRequests []*navigation.Request, err error) {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(nil, maxRobotsSize+1)
+	scanner.Buffer(nil, sizeLimit+1)
 	for scanner.Scan() {
 		text := scanner.Text()
 		splitted := strings.SplitN(text, ":", 2)
@@ -168,6 +181,11 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			navRequest := navigation.NewNavigationRequestURLFromResponse(value, resp.Request.URL.String(), "file", "robotstxt", navResp)
 			navigationRequests = append(navigationRequests, navRequest)
 		}
+	}
+	// a line that does not fit the buffer ends the scan; reporting it beats
+	// returning the rules of a file that was only partly read
+	if err := scanner.Err(); err != nil {
+		return nil, errkit.Wrap(err, "robotscrawler: could not parse robots.txt")
 	}
 	return
 }

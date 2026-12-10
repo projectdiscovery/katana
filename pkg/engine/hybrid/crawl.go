@@ -106,6 +106,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// out of scope: the browser is handed an empty document instead, so the
 	// external host is never requested and the redirect itself is the result
 	var oosRedirect atomic.Pointer[navigation.Response]
+	// disabledRedirect holds the navigated URL's own redirect when redirects
+	// are disabled: the request is aborted instead of followed, navigation
+	// fails at once, and the redirect itself is the result
+	var disabledRedirect atomic.Pointer[navigation.Response]
 	var redirectScopeValidator func(u *url.URL) bool
 	if c.Options.ScopeManager != nil {
 		redirectScopeValidator = func(u *url.URL) bool {
@@ -128,6 +132,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	} else {
 		patterns = append(patterns, blocker.Patterns(c.blockedResources)...)
 	}
+	patterns = append(patterns, blocker.NavigationPattern())
 	pageRouter.SetPattern(patterns...)
 
 	xhrRequests := []navigation.Request{}
@@ -136,11 +141,15 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	handlerPage, cancelHandlers := page.WithCancel()
 	waitRouter := pageRouter.Start(func(e *proto.FetchRequestPaused) error {
 		if e.ResponseStatusCode == nil && e.ResponseErrorReason == "" {
+			inScope := func(u string) bool { return c.ValidateScope(u, s.Hostname) }
+			if blocker.IsOutOfScopeNavigation(handlerPage, e, s.URL.String(), inScope) {
+				return blocker.Fail(handlerPage, e)
+			}
 			if slices.Contains(c.blockedResources, e.ResourceType) {
 				return blocker.Fail(handlerPage, e)
 			}
 			if len(extraHeaders) > 0 {
-				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s.Hostname)
+				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s)
 			}
 			return FetchContinueRequest(handlerPage, e)
 		}
@@ -293,7 +302,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		// recorded so the crawl does not end with "hybrid: response is nil".
 		if !matchOriginalURL && !parse && !isBlockedDoc {
 			if c.Options.Options.DisableRedirects && statusCode >= 300 && statusCode <= 399 {
-				return nil
+				return fetchAbortRequest(handlerPage, e)
 			}
 			return FetchContinueRequest(handlerPage, e)
 		}
@@ -361,9 +370,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			enqueue(navigationRequests...)
 		}
 
-		// do not continue following the request if it's a redirect and redirects are disabled
+		// A redirect is not followed when redirects are disabled. Abort it: a
+		// request left paused holds the page until the visit times out.
 		if c.Options.Options.DisableRedirects && resp.IsRedirect() {
-			return nil
+			if matchOriginalURL {
+				disabledRedirect.Store(resp)
+			}
+			return fetchAbortRequest(handlerPage, e)
 		}
 		return FetchContinueRequest(handlerPage, e)
 	})
@@ -448,8 +461,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 	err = page.Navigate(request.URL)
 	if err != nil {
-		if c.Options.Options.DisableRedirects && response.IsRedirect() {
-			return response, nil
+		if redirect := disabledRedirect.Load(); redirect != nil {
+			return redirect, nil
 		}
 		return nil, errkit.Wrap(err, "hybrid: could not navigate target")
 	}
@@ -481,8 +494,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				// step, DOM/HTML reads, and the response acceptance check. The
 				// loser (waitNavigation goroutine) is bounded by timeoutCtx/page
 				// close via the deferred timeoutCancel.
-				if failed, reason := mainDocWatch.failedNow(); failed {
-					return nil, fmt.Errorf("%w: %s", errMainDocumentFailed, reason)
+				if docErr := mainDocWatch.failedNow(); docErr != nil {
+					return nil, docErr
 				}
 			case <-timeoutCtx.Done():
 				// Per-nav timeout: fall through to the existing path, which checks
@@ -638,8 +651,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// for a page whose main document failed after waitNavigation returned (e.g.
 	// via the per-nav timeout) rather than via the race above.
 	if mainDocWatch != nil {
-		if failed, reason := mainDocWatch.settledFailure(s.Ctx); failed {
-			return nil, fmt.Errorf("%w: %s", errMainDocumentFailed, reason)
+		if docErr := mainDocWatch.settledFailure(s.Ctx); docErr != nil {
+			return nil, docErr
 		}
 	}
 
@@ -753,6 +766,38 @@ func (c *Crawler) shareCookies(s *common.CrawlSession) func() {
 // per-nav timeout produces today, reached promptly instead of at the timeout.
 var errMainDocumentFailed = errors.New("hybrid: main document request failed")
 
+// MainDocumentError is the error a hybrid navigation returns when its main
+// document terminally failed. errors.Is(err, errMainDocumentFailed) holds for
+// it, and its text starts with the sentinel's.
+type MainDocumentError struct {
+	// Reason is the CDP errorText or blockedReason of the failure.
+	Reason string
+	// URL is the failed document, after any redirects. It is set only when a
+	// response head for that request arrived from the network and no cache or
+	// service worker served it, so the failure is known to belong to an
+	// exchange that reached the server (for example a body cut off mid-way).
+	// It is empty for a failure before any response, such as a refused
+	// connection, where the requested URL is all there is to report.
+	URL string
+}
+
+// Error returns "<sentinel>: <reason>", followed by " (document <url>)" when
+// the failed document is known. The error is written to output as text, so
+// the URL is part of it.
+func (e *MainDocumentError) Error() string {
+	reason := e.Reason
+	if reason == "" {
+		reason = "loadingFailed"
+	}
+	if e.URL == "" {
+		return fmt.Sprintf("%s: %s", errMainDocumentFailed, reason)
+	}
+	return fmt.Sprintf("%s: %s (document %s)", errMainDocumentFailed, reason, e.URL)
+}
+
+// Unwrap returns the main-document sentinel.
+func (e *MainDocumentError) Unwrap() error { return errMainDocumentFailed }
+
 // mainDocSettleWindow is the short grace after the main document's
 // loadingFailed before a failure verdict finalizes, letting an immediately
 // superseding top-frame navigation (a client-side redirect / re-nav with a new
@@ -782,6 +827,21 @@ type mainDocWatcher struct {
 	// failedAt is when the currently pending failure was observed; the
 	// acceptance check waits until failedAt+mainDocSettleWindow before judging.
 	failedAt time.Time
+
+	// docURL is the current URL of each main-document request id; a redirect
+	// hop overwrites it with the hop's URL. Only ids in docURL are tracked by
+	// netHead and cached.
+	docURL map[string]string
+	// netHead records that a response head for the id arrived from the
+	// network (not a service worker, the disk cache or the prefetch cache).
+	netHead map[string]bool
+	// cached records that the id was served from a cache at any point. It is
+	// sticky, cleared only by a redirect hop of that id (a new request).
+	cached map[string]bool
+	// failedURL is the document URL named by the current failure: set only
+	// when a network response head arrived for the failed request and it was
+	// never served from cache, else "". Recomputed on every fresh failure.
+	failedURL string
 
 	// notify carries "a failure verdict finalized; recheck failedNow()". It is
 	// buffered (1) with a non-blocking send so the finalizer never blocks and
@@ -815,11 +875,16 @@ func armMainDocWatcher(page *rod.Page, parent context.Context) (*mainDocWatcher,
 		ctx:         subCtx,
 		cancel:      cancel,
 		notify:      make(chan struct{}, 1),
+		docURL:      map[string]string{},
+		netHead:     map[string]bool{},
+		cached:      map[string]bool{},
 	}
 	// EachEvent hands back a BLOCKING consume loop bound to subCtx; cancelling
 	// subCtx (stop, or the parent timeout) tears the subscription down.
 	consume := page.Context(subCtx).EachEvent(
 		w.onRequestWillBeSent,
+		w.onResponseReceived,
+		w.onServedFromCache,
 		w.onLoadingFailed,
 		w.onLoadingFinished,
 		w.onFrameNavigated,
@@ -837,9 +902,50 @@ func (w *mainDocWatcher) onRequestWillBeSent(e *proto.NetworkRequestWillBeSent) 
 	isMainDoc := e.Type == proto.NetworkResourceTypeDocument &&
 		e.FrameID == w.mainFrameID &&
 		string(e.RequestID) == string(e.LoaderID)
+	id := string(e.RequestID)
 	w.mu.Lock()
-	w.nav.onRequestWillBeSent(string(e.RequestID), isMainDoc, e.RedirectResponse != nil)
+	_, tracked := w.docURL[id]
+	if e.RedirectResponse != nil && tracked {
+		// A redirect hop is a new request under the same id: its URL replaces
+		// the previous hop's, and the previous hop's response head and cache
+		// marks say nothing about it.
+		delete(w.netHead, id)
+		delete(w.cached, id)
+	}
+	if (isMainDoc || (e.RedirectResponse != nil && tracked)) && e.Request != nil {
+		w.docURL[id] = e.Request.URL
+	}
+	w.nav.onRequestWillBeSent(id, isMainDoc, e.RedirectResponse != nil)
 	w.mu.Unlock()
+}
+
+// onResponseReceived records whether a tracked main document's response head
+// came from the network. A head served by a service worker, the disk cache or
+// the prefetch cache marks the id cached instead.
+func (w *mainDocWatcher) onResponseReceived(e *proto.NetworkResponseReceived) {
+	id := string(e.RequestID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, tracked := w.docURL[id]; !tracked {
+		return
+	}
+	if e.Response != nil && (e.Response.FromServiceWorker || e.Response.FromDiskCache || e.Response.FromPrefetchCache) {
+		w.cached[id] = true
+		return
+	}
+	w.netHead[id] = true
+}
+
+// onServedFromCache marks a tracked main document as served from cache. The
+// mark is sticky: a later network-looking head does not clear it.
+func (w *mainDocWatcher) onServedFromCache(e *proto.NetworkRequestServedFromCache) {
+	id := string(e.RequestID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, tracked := w.docURL[id]; !tracked {
+		return
+	}
+	w.cached[id] = true
 }
 
 // onLoadingFailed records a failure and, when it freshly fails the watched main
@@ -856,6 +962,12 @@ func (w *mainDocWatcher) onLoadingFailed(e *proto.NetworkLoadingFailed) {
 			w.reason = string(e.BlockedReason)
 		} else {
 			w.reason = "loadingFailed"
+		}
+		// Name the failed document only when a network response head shows
+		// the request reached the server and no cache served it.
+		w.failedURL = ""
+		if id := w.nav.watched; w.netHead[id] && !w.cached[id] {
+			w.failedURL = w.docURL[id]
 		}
 		w.failGen++
 		gen := w.failGen
@@ -924,21 +1036,23 @@ func (w *mainDocWatcher) notifyChan() <-chan struct{} {
 
 // failedNow revalidates a notification against current state: true only if
 // the watched main document's failure is finalized and not since superseded or
-// retired. Safe on a nil watcher (reports false).
-func (w *mainDocWatcher) failedNow() (bool, string) {
+// retired, as a *MainDocumentError; nil otherwise. The verdict, reason and
+// URL are read under one hold of the lock, so they always belong to the
+// failure reported: a replacement navigation that fails in between cannot
+// lend its reason or URL to the earlier verdict. Safe on a nil watcher.
+func (w *mainDocWatcher) failedNow() *MainDocumentError {
 	if w == nil {
-		return false, ""
+		return nil
 	}
 	w.mu.Lock()
-	failed := w.nav.verdict() == mdFailed
-	w.mu.Unlock()
-	if !failed {
-		return false, ""
+	defer w.mu.Unlock()
+	if w.nav.verdict() != mdFailed {
+		return nil
 	}
-	return true, w.failureReason()
+	return w.errorLocked()
 }
 
-// sleepUnlessFailed waits d, returning errMainDocumentFailed early if a
+// sleepUnlessFailed waits d, returning a *MainDocumentError early if a
 // revalidated main-document failure is signalled meanwhile. Stale
 // notifications are ignored and the wait resumes for the remaining time. It
 // returns nil when d elapses or ctx ends (the caller's next step handles ctx
@@ -956,8 +1070,8 @@ func (w *mainDocWatcher) sleepUnlessFailed(ctx context.Context, d time.Duration)
 		case <-ctx.Done():
 			return nil
 		case <-w.notifyChan():
-			if failed, reason := w.failedNow(); failed {
-				return fmt.Errorf("%w: %s", errMainDocumentFailed, reason)
+			if docErr := w.failedNow(); docErr != nil {
+				return docErr
 			}
 		}
 	}
@@ -971,38 +1085,35 @@ func (w *mainDocWatcher) sleepUnlessFailed(ctx context.Context, d time.Duration)
 // a replacement that itself fails restarts the wait for its own window. If ctx
 // ends during the wait, the observed failure stands: it was real, and the
 // crawl is ending anyway.
-func (w *mainDocWatcher) settledFailure(ctx context.Context) (bool, string) {
+func (w *mainDocWatcher) settledFailure(ctx context.Context) *MainDocumentError {
 	for {
 		w.mu.Lock()
 		pending := w.nav.failed && !w.nav.finished
-		reason := w.reason
+		docErr := w.errorLocked()
 		remaining := time.Until(w.failedAt.Add(mainDocSettleWindow))
 		w.mu.Unlock()
 		if !pending {
-			return false, ""
-		}
-		if reason == "" {
-			reason = "loadingFailed"
+			return nil
 		}
 		if remaining <= 0 {
-			return true, reason
+			return docErr
 		}
 		select {
 		case <-ctx.Done():
-			return true, reason
+			return docErr
 		case <-time.After(remaining):
 		}
 	}
 }
 
-// failureReason returns the CDP errorText/blockedReason captured for the sentinel.
-func (w *mainDocWatcher) failureReason() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.reason == "" {
-		return "loadingFailed"
+// errorLocked builds the error for the current failure from the CDP
+// errorText/blockedReason and the failed document URL. The caller holds w.mu.
+func (w *mainDocWatcher) errorLocked() *MainDocumentError {
+	reason := w.reason
+	if reason == "" {
+		reason = "loadingFailed"
 	}
-	return w.reason
+	return &MainDocumentError{Reason: reason, URL: w.failedURL}
 }
 
 // stop tears down the subscription and its settle goroutines.
@@ -1038,9 +1149,11 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 }
 
 // continueWithScopedHeaders resumes a request-stage pause and adds the custom
-// headers only when the request host is within the crawl scope. URL pattern rules (-cs, -cos) decide what is crawled, not who receives the credentials.
-func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, root string) error {
-	if !c.ValidateHostScope(e.Request.URL, root) {
+// headers only to requests the crawl scope admits, as the standard engine
+// does, and to the seed's own origin, so URL patterns (-cs, -cos) do not strip
+// them from the target's own scripts and API calls.
+func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, s *common.CrawlSession) error {
+	if !utils.SameOrigin(s.URL.String(), e.Request.URL) && !c.ValidateScope(e.Request.URL, s.Hostname) {
 		return FetchContinueRequest(page, e)
 	}
 	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))

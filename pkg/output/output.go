@@ -62,6 +62,7 @@ type StandardWriter struct {
 	omitRaw               bool
 	omitBody              bool
 	errorFile             *fileWriter
+	har                   *harWriter
 	matchRegex            []*regexp.Regexp
 	filterRegex           []*regexp.Regexp
 	extensionValidator    *extensions.Validator
@@ -179,6 +180,13 @@ func New(options Options) (Writer, error) {
 
 		writer.errorFile = errorFile
 	}
+	if options.HARFile != "" {
+		har, err := newHARWriter(options.HARFile, options.OmitBody)
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create HAR file")
+		}
+		writer.har = har
+	}
 	if options.OutputTemplate != "" {
 		writer.outputTemplate, err = fasttemplate.NewTemplate(options.OutputTemplate, "{{", "}}")
 		if err != nil {
@@ -222,6 +230,12 @@ func (w *StandardWriter) Write(result *Result) error {
 			}
 		}
 	}
+	if w.har != nil {
+		if err := w.har.Write(result); err != nil {
+			return errkit.Wrap(err, "output: could not write HAR entry")
+		}
+	}
+
 	var data []byte
 	var err error
 
@@ -342,6 +356,11 @@ func (w *StandardWriter) Close() error {
 	if w.errorFile != nil {
 		err := w.errorFile.Close()
 		if err != nil {
+			return err
+		}
+	}
+	if w.har != nil {
+		if err := w.har.Close(); err != nil {
 			return err
 		}
 	}

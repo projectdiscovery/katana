@@ -5,6 +5,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -50,4 +52,46 @@ func TestMakeRequestKeepsRepeatedBlock(t *testing.T) {
 		require.Contains(t, resp.Raw, challenge, "store-response mode keeps the challenge body")
 		require.Equal(t, challenge, resp.Body, "the challenge body stays in the output")
 	}
+}
+
+func TestCrawlCallsOnBlocked(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Datadome", "protected")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `<html><a href="/next">next</a></html>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	var mu sync.Mutex
+	var blocked []types.BlockedHost
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:     2,
+		FieldScope:   "rdn",
+		BodyReadSize: math.MaxInt,
+		Timeout:      1,
+		Retries:      0,
+		Concurrency:  1,
+		Strategy:     "breadth-first",
+		Silent:       true,
+		OnResult:     func(output.Result) {},
+		OnBlocked: func(b types.BlockedHost) {
+			mu.Lock()
+			blocked = append(blocked, b)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	seed, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	host := seed.Hostname()
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []types.BlockedHost{{Host: host, Protection: "DataDome", URL: srv.URL}}, blocked)
 }

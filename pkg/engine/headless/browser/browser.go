@@ -75,13 +75,9 @@ type LauncherOptions struct {
 	CustomHeaders       map[string]string
 	CookieURL           string
 
-	ScopeValidator ScopeValidator
-	// HostScopeValidator checks only the host against the crawl scope, without
-	// URL patterns (-cs/-cos). It decides where custom headers are sent; when
-	// nil, ScopeValidator is used.
-	HostScopeValidator ScopeValidator
-	RequestCallback    func(*output.Result)
-	Interactive        bool
+	ScopeValidator  ScopeValidator
+	RequestCallback func(*output.Result)
+	Interactive     bool
 	// TrafficCallback, when set, receives every intercepted exchange,
 	// including redirects and failures, before any crawl filtering.
 	TrafficCallback func(*output.Result)
@@ -108,15 +104,6 @@ func NewLauncher(opts LauncherOptions) (*Launcher, error) {
 	}
 
 	return l, nil
-}
-
-// headerScopeValidator is the validator that decides where custom headers go:
-// the host-only one when set, so URL patterns do not remove them.
-func (l *Launcher) headerScopeValidator() ScopeValidator {
-	if l.opts.HostScopeValidator != nil {
-		return l.opts.HostScopeValidator
-	}
-	return l.opts.ScopeValidator
 }
 
 func (l *Launcher) ScopeValidator() ScopeValidator {
@@ -704,6 +691,7 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 		})
 	}
 	patterns = append(patterns, blocker.Patterns(b.launcher.opts.BlockResources)...)
+	patterns = append(patterns, blocker.NavigationPattern())
 	err := proto.FetchEnable{Patterns: patterns}.Call(sessionPage)
 	if err != nil {
 		return errors.Wrap(err, "could not enable fetch domain")
@@ -732,6 +720,13 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 					}.Call(page)
 					return
 				}
+			}
+
+			if isFetchRequestStage(e) && blocker.IsOutOfScopeNavigation(page, e, b.launcher.opts.CookieURL, b.launcher.opts.ScopeValidator) {
+				if err := blocker.Fail(page, e); err != nil {
+					slog.Warn("fetchFailRequest failed", "error", err)
+				}
+				return
 			}
 
 			if isFetchRequestStage(e) && slices.Contains(b.launcher.opts.BlockResources, e.ResourceType) {
@@ -822,7 +817,7 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 // non-cookie custom headers only to in-scope requests (see
 // shouldAttachExtraHeaders).
 func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused) error {
-	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.headerScopeValidator(), b.launcher.opts.CookieURL) {
+	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
 		return fetchContinueRequest(page, e)
 	}
 	err := proto.FetchContinueRequest{
