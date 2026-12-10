@@ -827,8 +827,11 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 			}
 
 			// the same refusal as the form parser: a submission to a target the
-			// destructive gate refuses is not built
+			// destructive gate refuses is not built. The target is still
+			// discovered as a plain GET, the request a crawl without -aff makes,
+			// so the gate never finds less than a crawl without it
 			if !allowDestructive && destructive.Target(actionURL) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
 				return
 			}
 

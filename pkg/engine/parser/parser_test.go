@@ -1526,20 +1526,18 @@ func TestFormParsersSkipDestructiveTargets(t *testing.T) {
 			}
 			require.Equal(t, tc.want, got)
 
-			// the formaction parser builds a submission to the button's own target,
-			// and only discovers it as a url when the gate refuses it
-			var formactionSubmissions int
+			// the formaction parser builds a submission to the button's own target
+			// when the gate allows it, and otherwise only discovers the target as a
+			// plain GET, the request a crawl without -aff makes
+			var formactionRequests []string
 			for _, nr := range bodyButtonFormactionTagParser(true, nil, tc.allowDestructive)(resp) {
-				if nr.Method == http.MethodPost {
-					formactionSubmissions++
-					require.Equal(t, "http://example.com/checkout", nr.URL)
-				}
+				formactionRequests = append(formactionRequests, nr.Method+" "+nr.URL)
 			}
-			wantFormaction := 1
-			if !tc.allowDestructive {
-				wantFormaction = 0
+			if tc.allowDestructive {
+				require.Equal(t, []string{"POST http://example.com/checkout"}, formactionRequests)
+			} else {
+				require.Equal(t, []string{"GET http://example.com/checkout"}, formactionRequests)
 			}
-			require.Equal(t, wantFormaction, formactionSubmissions)
 		})
 	}
 }
