@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -33,9 +34,13 @@ import (
 type CrawlerOptions struct {
 	// OutputWriter is the interface for writing output
 	OutputWriter output.Writer
-	// RateLimit is the global rate limiter (used when -rl is set)
+	// RateLimit is the global per-second rate limiter (used when -rl is set)
 	RateLimit *ratelimit.Limiter
-	// HostRateLimit is the per-host rate limiter (used when -hrl is set, replaces global)
+	// RateLimitMinute is the global per-minute rate limiter (used when -rlm is
+	// set); it bounds dispatch together with RateLimit, not instead of it
+	RateLimitMinute *ratelimit.Limiter
+	// HostRateLimit is the per-host rate limiter (used when -hrl is set, replaces
+	// the global limits unless -rl or -rlm is set as well)
 	HostRateLimit *ratelimit.AutoLimiter
 	// Parser is a mechanism for extracting new URLS from responses
 	Parser *parser.Parser
@@ -49,6 +54,10 @@ type CrawlerOptions struct {
 	ContentSimilarity *similarity.Index
 	// ScopeManager is a manager for validating crawling scope
 	ScopeManager *scope.Manager
+	// NetworkPolicy is the -exclude policy. It is checked for every discovered
+	// URL, not only for the seed targets, so a host the user excluded is never
+	// requested.
+	NetworkPolicy *networkpolicy.NetworkPolicy
 	// Dialer is instance of the dialer for global crawler
 	Dialer *fastdialer.Dialer
 	// Wappalyzer instance for technologies detection
@@ -86,11 +95,12 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 	}
 
 	parserOptions := &parser.Options{
-		AutomaticFormFill:      options.AutomaticFormFill,
-		FormDecider:            formDecider(aiDecider),
-		ScrapeJSLuiceResponses: options.ScrapeJSLuiceResponses,
-		ScrapeJSResponses:      options.ScrapeJSResponses,
-		DisableRedirects:       options.DisableRedirects,
+		AutomaticFormFill:       options.AutomaticFormFill,
+		FormDecider:             formDecider(aiDecider),
+		ScrapeJSLuiceResponses:  options.ScrapeJSLuiceResponses,
+		ScrapeJSResponses:       options.ScrapeJSResponses,
+		DisableRedirects:        options.DisableRedirects,
+		AllowDestructiveActions: options.AllowDestructiveActions,
 	}
 
 	responseParser := parser.NewResponseParser()
@@ -146,6 +156,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		OmitBody:              options.OmitBody,
 		FieldConfig:           options.FieldConfig,
 		ErrorLogFile:          options.ErrorLogFile,
+		HARFile:               options.HARFile,
 		MatchRegex:            options.MatchRegex,
 		FilterRegex:           options.FilterRegex,
 		ExtensionValidator:    extensionsValidator,
@@ -196,10 +207,19 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		crawlerOptions.HostRateLimit = ratelimit.NewAutoLimiter(ctx, ratelimit.WithMaxCount(uint(options.HostRateLimit)), ratelimit.WithDuration(time.Second))
 	} else if options.HostRateLimitMinute > 0 {
 		crawlerOptions.HostRateLimit = ratelimit.NewAutoLimiter(ctx, ratelimit.WithMaxCount(uint(options.HostRateLimitMinute)), ratelimit.WithDuration(time.Minute))
-	} else if options.RateLimit > 0 {
-		crawlerOptions.RateLimit = ratelimit.New(ctx, uint(options.RateLimit), time.Second)
-	} else if options.RateLimitMinute > 0 {
-		crawlerOptions.RateLimit = ratelimit.New(ctx, uint(options.RateLimitMinute), time.Minute)
+	}
+	// A per-host limit replaces the global one, as the README documents, so the
+	// global limiter is only added on top when the user asked for one too.
+	// -rate-limit defaults to 150, so its value alone cannot tell.
+	if !hostLimited(options) || globalLimitAsked(options) {
+		// each window bounds dispatch on its own: -rl 1 -rlm 30 must not allow
+		// a burst of 30 in the first second
+		if options.RateLimit > 0 {
+			crawlerOptions.RateLimit = ratelimit.New(ctx, uint(options.RateLimit), time.Second)
+		}
+		if options.RateLimitMinute > 0 {
+			crawlerOptions.RateLimitMinute = ratelimit.New(ctx, uint(options.RateLimitMinute), time.Minute)
+		}
 	}
 
 	if options.TechDetect {
@@ -214,7 +234,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		options.KnowledgeBase = true
 	}
 	if options.KnowledgeBase {
-		classifier, err := dit.New()
+		classifier, err := newDitClassifier()
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not init dit classifier")
 		}
@@ -247,6 +267,9 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 func (c *CrawlerOptions) Close() error {
 	if c.RateLimit != nil {
 		c.RateLimit.Stop()
+	}
+	if c.RateLimitMinute != nil {
+		c.RateLimitMinute.Stop()
 	}
 	if c.HostRateLimit != nil {
 		c.HostRateLimit.Stop()
@@ -287,7 +310,7 @@ func (c *CrawlerOptions) ValidateCrawlPath(path string) bool {
 	return true
 }
 
-// ValidateSourceMapPath is ValidatePath for a source map that a script names.
+// ValidateSourceMapPath is ValidateCrawlPath for a source map that a script names.
 func (c *CrawlerOptions) ValidateSourceMapPath(path string) bool {
 	if c.ExtensionsValidator != nil {
 		return c.ExtensionsValidator.ValidateSourceMapPath(path)
@@ -387,4 +410,23 @@ func hasCredentialedAgent(agents []string) bool {
 		}
 	}
 	return false
+}
+
+// hostLimited reports whether a per-host rate limit is configured.
+func hostLimited(options *Options) bool {
+	return options.HostRateLimit > 0 || options.HostRateLimitMinute > 0
+}
+
+// globalLimitAsked reports whether the user asked for a global rate limit. The
+// CLI records the flags it was given in ExplicitFlags, and -rate-limit has a
+// default of 150, so the value alone does not say whether it was asked for.
+// Options built without that information count a non-zero limit as asked for.
+func globalLimitAsked(options *Options) bool {
+	if options.RateLimitMinute > 0 {
+		return true
+	}
+	if options.ExplicitFlags == nil {
+		return options.RateLimit > 0
+	}
+	return flagExplicit(options.ExplicitFlags, "rate-limit", "rl")
 }

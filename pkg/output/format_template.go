@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/valyala/fasttemplate"
@@ -24,9 +25,15 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 
 	tagFn := fasttemplate.TagFunc(func(w io.Writer, tag string) (int, error) {
 		value, ok := fieldsMap[tag]
-		if !ok {
+		// Only a built-in field renders empty. A custom field has a value only
+		// on the request that carries it, so a result without it is dropped,
+		// as -output-template '{{email}} - {{url}}' expects.
+		if !ok && !slices.Contains(FieldNames, tag) {
 			return 0, fmt.Errorf("%w %q", errUnknownTag, tag)
 		}
+		// A known field the result has no value for (file on a directory URL,
+		// key on a URL without a query) renders as empty text, so the other
+		// fields of the template still print.
 		return w.Write([]byte(value))
 	})
 

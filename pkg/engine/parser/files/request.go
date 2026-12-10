@@ -20,6 +20,9 @@ type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
+	robots     *robotsTxtCrawler
+	git        *gitIndexCrawler
+	wellKnown  *wellKnownCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
@@ -45,6 +48,20 @@ func (l *requestLimit) wait(ctx context.Context, rawURL string) error {
 	return l.fn(ctx, parsed)
 }
 
+// SetMaxBodySize tightens how much of a robots.txt is read. RFC 9309 asks for
+// at least 500 KiB, so this can only lower the cap, never raise it.
+func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
+	if k.robots != nil {
+		k.robots.maxBodySize = maxBodySize
+	}
+	if k.git != nil {
+		k.git.maxBodySize = maxBodySize
+	}
+	if k.wellKnown != nil {
+		k.wellKnown.maxBodySize = maxBodySize
+	}
+}
+
 // SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
 func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
 	k.limit.fn = limiter
@@ -66,13 +83,27 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	switch files {
 	case "robotstxt":
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
 		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, crawler.Visit)
+	case "git":
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.git.Visit)
+	case "wellknown":
+		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
 	default:
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
+		// git and the well-known files go before sitemap.xml: a missing
+		// sitemap is an error, and the first error ends RequestWithContext
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.git.Visit)
+		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
@@ -119,6 +150,9 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// one set for the whole run, so robots.txt and sitemap.xml do not fetch
+	// the same sitemap twice
+	ctx = withFetchedSitemaps(ctx)
 	for _, visitor := range k.parsers {
 		navRequests, err := visitor(ctx, URL)
 		navigationRequests = append(navigationRequests, navRequests...)

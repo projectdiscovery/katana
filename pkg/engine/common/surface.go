@@ -55,9 +55,14 @@ func surfaceKeys(nr *navigation.Request) []string {
 	return keys
 }
 
-// bodyParamNames returns the names of the fields of the body of a request,
-// read as its content type says: a multipart body by its boundary, any other
-// as a query string.
+// bodyParamNames returns the names of the fields of the body of a request. A
+// multipart body is read by its boundary. A body that opens like a JSON object
+// or array is a document and names no parameter: fetch() sends JSON.stringify
+// output as text/plain, and reading it as a query string made the whole payload
+// one parameter, so every distinct payload looked like new surface and
+// -stale-pages never stopped. Any other body is read as fields, whatever its
+// content type says: a generated form keeps the raw enctype while the builder
+// url-encodes its body.
 func bodyParamNames(nr *navigation.Request) []string {
 	if nr.Body == "" {
 		return nil
@@ -68,7 +73,11 @@ func bodyParamNames(nr *navigation.Request) []string {
 			contentType = value
 		}
 	}
-	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil && strings.HasPrefix(mediaType, "multipart/") {
+	mediaType, params := "", map[string]string{}
+	if parsed, parsedParams, err := mime.ParseMediaType(contentType); err == nil {
+		mediaType, params = parsed, parsedParams
+	}
+	if strings.HasPrefix(mediaType, "multipart/") {
 		var names []string
 		reader := multipart.NewReader(strings.NewReader(nr.Body), params["boundary"])
 		for {
@@ -82,13 +91,43 @@ func bodyParamNames(nr *navigation.Request) []string {
 		}
 		return names
 	}
-	body, err := url.ParseQuery(nr.Body)
-	if err != nil {
-		return nil
+	// a generated form always url-encodes its body, and ParamEncode leaves a
+	// name's brackets unescaped, so a form whose first control is [foo] opens
+	// with [ and is still a form
+	if nr.Tag != "form" {
+		if document := strings.TrimLeft(nr.Body, " \t\r\n\f"); strings.HasPrefix(document, "{") || strings.HasPrefix(document, "[") {
+			return nil
+		}
 	}
-	names := make([]string, 0, len(body))
-	for name := range body {
+	return formFieldNames(nr.Body)
+}
+
+// formFieldNames returns the field names of a form body, read both as a
+// urlencoded body, which is what the builder writes, and as the one name=value
+// pair per line that text/plain asks for. A segment without an equals sign is
+// not a field, so a document body names nothing. Names are unescaped in both
+// readings, so a+b=1 is the one field "a b" either way.
+func formFieldNames(body string) []string {
+	names := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if unescaped, err := url.QueryUnescape(name); err == nil {
+			name = unescaped
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
 		names = append(names, name)
+	}
+	for _, segment := range strings.FieldsFunc(body, func(r rune) bool { return r == '&' || r == '\n' }) {
+		if name, _, found := strings.Cut(segment, "="); found {
+			add(name)
+		}
 	}
 	return names
 }

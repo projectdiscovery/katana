@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lukasbob/srcset"
 	"github.com/projectdiscovery/gologger"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -19,16 +18,6 @@ func IsURL(url string) bool {
 		gologger.Debug().Msgf("IsURL: failed to parse url %v got %v", url, err)
 	}
 	return false
-}
-
-// ParseSRCSetTag parses srcset tag returning found URLs
-func ParseSRCSetTag(value string) []string {
-	set := srcset.Parse(value)
-	values := make([]string, 0, len(set))
-	for _, item := range set {
-		values = append(values, item.URL)
-	}
-	return values
 }
 
 // ParseLinkTag parses a Link header value (RFC 8288) returning the link targets.

@@ -26,10 +26,10 @@ type Hijack struct {
 	cancel  func()
 }
 
-// SetPattern set pattern directly
-func (h *Hijack) SetPattern(pattern *proto.FetchRequestPattern) {
+// SetPattern sets the patterns of the requests to pause
+func (h *Hijack) SetPattern(patterns ...*proto.FetchRequestPattern) {
 	h.enable = &proto.FetchEnable{
-		Patterns: []*proto.FetchRequestPattern{pattern},
+		Patterns: patterns,
 	}
 }
 
@@ -92,6 +92,16 @@ func FetchGetResponseBody(page *rod.Page, e *proto.FetchRequestPaused) ([]byte, 
 func FetchContinueRequest(page *rod.Page, e *proto.FetchRequestPaused) error {
 	m := proto.FetchContinueRequest{
 		RequestID: e.RequestID,
+	}
+	return m.Call(page)
+}
+
+// fetchAbortRequest fails a paused request as aborted, so the browser stops
+// waiting for it
+func fetchAbortRequest(page *rod.Page, e *proto.FetchRequestPaused) error {
+	m := proto.FetchFailRequest{
+		RequestID:   e.RequestID,
+		ErrorReason: proto.NetworkErrorReasonAborted,
 	}
 	return m.Call(page)
 }

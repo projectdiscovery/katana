@@ -11,9 +11,6 @@ import (
 
 func TestStoreFieldsWritesOnlyRequestedCustomField(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := storeFieldDir
-	storeFieldDir = dir
-	t.Cleanup(func() { storeFieldDir = oldDir })
 	setCustomField(CustomFieldConfig{Name: "sf_email"})
 	setCustomField(CustomFieldConfig{Name: "sf_phone"})
 	t.Cleanup(func() {
@@ -27,7 +24,7 @@ func TestStoreFieldsWritesOnlyRequestedCustomField(t *testing.T) {
 		URL:          "https://example.com/contact",
 		CustomFields: map[string][]string{"sf_email": {"a@example.com"}, "sf_phone": {"555-0100"}},
 	}}
-	storeFields(result, []string{"sf_email"})
+	storeFields(result, []string{"sf_email"}, dir)
 
 	require.FileExists(t, filepath.Join(dir, "https_example.com_sf_email.txt"))
 	_, err := os.Stat(filepath.Join(dir, "https_example.com_sf_phone.txt"))
@@ -36,9 +33,6 @@ func TestStoreFieldsWritesOnlyRequestedCustomField(t *testing.T) {
 
 func TestStoreFieldsCustomFieldWrittenOnce(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := storeFieldDir
-	storeFieldDir = dir
-	t.Cleanup(func() { storeFieldDir = oldDir })
 	setCustomField(CustomFieldConfig{Name: "sf_a"})
 	setCustomField(CustomFieldConfig{Name: "sf_b"})
 	t.Cleanup(func() {
@@ -51,7 +45,7 @@ func TestStoreFieldsCustomFieldWrittenOnce(t *testing.T) {
 		URL:          "https://example.com/",
 		CustomFields: map[string][]string{"sf_a": {"one"}, "sf_b": {"two"}},
 	}}
-	storeFields(result, []string{"sf_a", "sf_b"})
+	storeFields(result, []string{"sf_a", "sf_b"}, dir)
 	data, err := os.ReadFile(filepath.Join(dir, "https_example.com_sf_a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "one\n", string(data))

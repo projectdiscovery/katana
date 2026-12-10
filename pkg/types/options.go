@@ -22,6 +22,20 @@ type OnResultCallback func(output.Result)
 // OnSkipURLCallback (string)
 type OnSkipURLCallback func(string)
 
+// BlockedHost describes a host whose bot protection rejected the crawler.
+type BlockedHost struct {
+	// Host is the host that sent the blocking response.
+	Host string
+	// Protection names the bot protection, such as "Cloudflare challenge",
+	// "DataDome", "PerimeterX" or "Akamai".
+	Protection string
+	// URL is the URL whose response was blocked: the first one seen for Host.
+	URL string
+}
+
+// OnBlockedCallback (BlockedHost)
+type OnBlockedCallback func(BlockedHost)
+
 type Options struct {
 	// URLs contains a list of URLs for crawling
 	URLs goflags.StringSlice
@@ -144,6 +158,9 @@ type Options struct {
 	UseInstalledChrome bool
 	// ShowBrowser specifies whether the show the browser in headless mode
 	ShowBrowser bool
+	// BlockResources lists resource types (image, media, font) the headless
+	// browser does not download
+	BlockResources goflags.StringSlice
 	// HeadlessOptionalArguments specifies optional arguments to pass to Chrome
 	HeadlessOptionalArguments goflags.StringSlice
 	// HeadlessNoSandbox specifies if chrome should be start in --no-sandbox mode
@@ -158,6 +175,11 @@ type Options struct {
 	OnResult OnResultCallback
 	// OnSkipURL allows callback function on a skipped url
 	OnSkipURL OnSkipURLCallback
+	// OnBlocked is called once per host when bot protection rejects the
+	// crawler, at the point where katana logs "<host> is blocked by ...".
+	// Responses from that host are not parsed for links, so a blocked seed
+	// ends the crawl of that host. It may be called from several goroutines.
+	OnBlocked OnBlockedCallback
 	// Context is an optional parent context for the crawl lifecycle.
 	// When set, cancelling this context stops the rate limiter, crawl session,
 	// queue, known-files requests, and headless browser.
@@ -175,6 +197,8 @@ type Options struct {
 	OmitRaw bool
 	// OmitBody omits the response body from the output
 	OmitBody bool
+	// HARFile is the file to write requests and responses to in HAR format
+	HARFile string
 	// ChromeDataDir : 	Specify the --user-data-dir to chrome binary to preserve sessions
 	ChromeDataDir string
 	// HeadlessNoIncognito specifies if chrome should be started without incognito mode

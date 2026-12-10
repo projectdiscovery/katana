@@ -83,7 +83,11 @@ func TestValidatorValidateSourceMapPath(t *testing.T) {
 	validator = NewValidator(nil, []string{"map"}, false)
 	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
 
+	// -em limits the output, so it must not stop the map behind a matched script.
 	validator = NewValidator([]string{"js"}, nil, false)
+	require.True(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
+
+	validator = NewValidator([]string{"js"}, []string{"map"}, false)
 	require.False(t, validator.ValidateSourceMapPath("https://example.com/app.js.map"))
 }
 
