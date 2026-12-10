@@ -58,8 +58,58 @@ func TestFollowHiddenLinkSkipsLiveDestructiveTarget(t *testing.T) {
 	require.NoError(t, err)
 
 	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{PageMaxTimeout: 10 * time.Second}}
-	_ = c.followHiddenLink(page, collected, live)
+	// a deliberate skip, not a failure: the crawl continues with the next action
+	require.NoError(t, c.followHiddenLink(page, collected, live))
 	time.Sleep(500 * time.Millisecond)
 
 	require.Zero(t, atomic.LoadInt32(&destructiveHits), "the live target is destructive and must not be loaded")
+}
+
+// The live target is judged with the classifier the gate used for the link, not
+// the stronger one the submit gate uses: a link under /payments/ that the gate
+// cleared is still followed, or the guard would quietly narrow the crawl.
+func TestFollowHiddenLinkFollowsLiveTargetTheGateWouldAccept(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/payments/history" {
+			atomic.AddInt32(&hits, 1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<a id="hidden" href="/preview" style="display:none">Next</a>
+		</body></html>`)
+	}))
+	defer server.Close()
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
+	require.NoError(t, err)
+	defer l.Close()
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	defer l.PutBrowserToPool(page)
+	require.NoError(t, page.Navigate(server.URL+"/page"))
+	require.NoError(t, page.WaitLoad())
+
+	live, err := page.Element("#hidden")
+	require.NoError(t, err)
+
+	collected := &types.HTMLElement{TagName: "A", TextContent: "Next", Attributes: map[string]string{"href": "/preview"}}
+	require.False(t, isDestructiveElement(collected), "the collected target is harmless")
+
+	_, err = live.Eval(`() => this.setAttribute("href", "/payments/history")`)
+	require.NoError(t, err)
+
+	// the segment /payments/ is a payment word for a form target, not for a link
+	require.True(t, isDestructiveTarget("/payments/history"))
+	require.False(t, isDestructiveURL("/payments/history"))
+
+	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{PageMaxTimeout: 10 * time.Second}}
+	require.NoError(t, c.followHiddenLink(page, collected, live))
+	time.Sleep(500 * time.Millisecond)
+
+	require.Equal(t, int32(1), atomic.LoadInt32(&hits), "the live target is one the gate accepts and must be loaded")
 }
