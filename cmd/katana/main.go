@@ -67,7 +67,8 @@ func main() {
 			return
 		}
 		gologger.Error().Msgf("could not create runner: %s\n", err)
-		os.Exit(0)
+		// a runner that could not be created is a failed run, not a quiet no-op
+		os.Exit(1)
 	}
 	defer func() {
 		if err := katanaRunner.Close(); err != nil {
