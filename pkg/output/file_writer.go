@@ -17,7 +17,13 @@ func newFileOutputWriter(file string) (*fileWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileWriter{file: output, writer: bufio.NewWriter(output)}, nil
+	return newFileOutputWriterFromHandle(output), nil
+}
+
+// newFileOutputWriterFromHandle buffers writes to a descriptor the caller
+// already opened and reserved.
+func newFileOutputWriterFromHandle(file *os.File) *fileWriter {
+	return &fileWriter{file: file, writer: bufio.NewWriter(file)}
 }
 
 // WriteString writes an output to the underlying file

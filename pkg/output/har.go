@@ -98,6 +98,12 @@ func newHARWriter(path string, omitBody bool) (*harWriter, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newHARWriterFromHandle(file, omitBody)
+}
+
+// newHARWriterFromHandle writes a HAR document through a descriptor the caller
+// already opened and reserved.
+func newHARWriterFromHandle(file *os.File, omitBody bool) (*harWriter, error) {
 	w := &harWriter{file: file, writer: bufio.NewWriter(file), omitBody: omitBody}
 	if _, err := w.writer.Write(harPrefix()); err != nil {
 		_ = file.Close()
