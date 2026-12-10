@@ -111,6 +111,21 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			want: []string{"a.png"},
 		},
 		{
+			name: "a line continuation inside a quoted url joins the two halves",
+			css:  ".a{background:url(\"/im\\\ng.png\")}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a line continuation inside an image-set string joins the two halves",
+			css:  ".a{background-image:image-set(\"/im\\\ng.png\" 1x)}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "a line continuation inside an unquoted url joins the two halves",
+			css:  ".a{background:url(/im\\\ng.png)}",
+			want: []string{"/img.png"},
+		},
+		{
 			name: "a /* inside an unquoted url is not a comment",
 			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
 			want: []string{"/img/*logo.png", "/ok.png"},

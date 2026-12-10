@@ -14,16 +14,17 @@ var (
 	// cssURLRegex matches url(...) with an optional quote. A CSS escape (\20 ,
 	// \2e, \/) can sit inside the value, and the space that ends a hex escape
 	// is part of it, so the value is read as tokens and decoded afterwards.
-	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]))*))\s*\)`)
+	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]|\r\n|[\n\r\f]))*))\s*\)`)
 	// cssImportRegex matches @import "..." and @import '...'; the url(...)
 	// form is found by cssURLRegex
-	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')`)
+	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)')`)
 	// cssImageSetRegex matches the opening of an image-set() function, with
 	// the -webkit- prefix browsers accept too
 	cssImageSetRegex = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\(`)
 	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
-	// optional whitespace, or any other character after the backslash
-	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))`)
+	// optional whitespace, any other character after the backslash, or a line
+	// continuation, which a string keeps as nothing at all
+	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n])|(\r\n|\r|\n|\f))`)
 	// jsEscapeRegex matches one JavaScript string escape
 	jsEscapeRegex = regexp.MustCompile(`\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([\s\S]))`)
 	// handlerNavigationRegex matches the navigations an inline event handler
@@ -101,6 +102,11 @@ func decodeCSSEscapes(value string) string {
 				return string(rune(code))
 			}
 			return "\uFFFD"
+		}
+		if match[3] != "" {
+			// a backslash before a newline continues the string, so it stands
+			// for nothing and the two halves are one reference
+			return ""
 		}
 		return match[2]
 	})
