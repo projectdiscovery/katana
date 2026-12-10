@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/adrianbrad/queue"
@@ -52,6 +53,8 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
+	// domainPages counts the pages each host has spent from the -mdp budget.
+	domainPages sync.Map
 }
 
 type Options struct {
@@ -121,6 +124,9 @@ type Options struct {
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
 	RewalkSample int
+	// MaxDomainPages caps how many pages of one host the crawl navigates to
+	// (-mdp). The seed takes the first slot. Zero is unlimited.
+	MaxDomainPages int
 
 	// LinkIdentityBudget is how many near-duplicate doors (same
 	// cartography.LinkKey) to enqueue. Zero or less disables the check.
@@ -402,6 +408,17 @@ func (c *Crawler) Crawl(URL string) error {
 			}
 
 			if c.options.MaxDepth > 0 && action.Depth > c.options.MaxDepth {
+				continue
+			}
+
+			// -mdp is spent where a page is navigated to, not where a link
+			// is discovered, so the pages a host serves are capped the same
+			// way the standard and hybrid engines cap them.
+			if !c.allowsNavigation(action) {
+				c.logger.Debug("Skipping navigation past the per-domain page limit",
+					slog.String("url", action.Input),
+					slog.Int("max_domain_pages", c.options.MaxDomainPages),
+				)
 				continue
 			}
 
@@ -1034,4 +1051,39 @@ var logoutPattern = regexp.MustCompile(`(?i)(log[\s-]?out|sign[\s-]?out|signout|
 func isLogoutPage(element *types.HTMLElement) bool {
 	return logoutPattern.MatchString(element.TextContent) ||
 		logoutPattern.MatchString(element.Attributes["href"])
+}
+
+// hostOfURL returns the host of a URL, or "" when it does not parse.
+func hostOfURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+// allowsNavigation reports whether the crawl may navigate to the action's
+// page under -mdp. Only navigations the crawl queue performs spend the
+// budget, so a clean-session rewalk and interactive exploration, which replay
+// their own steps through executeCrawlStateAction, never starve the crawl of
+// the pages it was allowed to visit.
+func (c *Crawler) allowsNavigation(action *types.Action) bool {
+	if c.options.MaxDomainPages <= 0 || action == nil || action.Type != types.ActionTypeLoadURL {
+		return true
+	}
+	return c.reserveDomainPage(hostOfURL(action.Input))
+}
+
+// reserveDomainPage takes one page from host's budget and reports whether the
+// navigation is allowed. The seed spends the first slot because it is the
+// first navigation the queue performs.
+func (c *Crawler) reserveDomainPage(host string) bool {
+	if c.options.MaxDomainPages <= 0 {
+		return true
+	}
+	val, _ := c.domainPages.LoadOrStore(strings.ToLower(host), &atomic.Int64{})
+	return val.(*atomic.Int64).Add(1) <= int64(c.options.MaxDomainPages)
 }

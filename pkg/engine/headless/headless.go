@@ -222,6 +222,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
 		ChromiumPath:            h.options.Options.SystemChromePath,
 		MaxDepth:                h.options.Options.MaxDepth,
+		MaxDomainPages:          h.options.Options.MaxDomainPages,
 		ShowBrowser:             h.options.Options.ShowBrowser,
 		MaxCrawlDuration:        h.options.Options.CrawlDuration,
 		MaxFailureCount:         h.options.Options.MaxFailureCount,
