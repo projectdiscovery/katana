@@ -89,17 +89,6 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	return true, nil
 }
 
-// ValidateHost reports whether the host of URL is within the host scope, the
-// way Validate checks it, but without the in-scope and out-of-scope URL
-// patterns. Use it for decisions that follow the host, such as where to send
-// credentials. With noScope set every host is accepted.
-func (m *Manager) ValidateHost(URL *url.URL, rootHostname string) (bool, error) {
-	if m.noScope {
-		return true, nil
-	}
-	return m.validateDNS(URL.Hostname(), rootHostname)
-}
-
 // validateURL checks whether the given URL matches the configured inScope and outOfScope patterns.
 // It returns true if the URL is allowed (matches inScope and doesn't match outOfScope),
 // false if rejected, and an error if pattern matching fails.
