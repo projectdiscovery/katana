@@ -359,12 +359,18 @@ func bodyIframeTagParser(resp *navigation.Response) (navigationRequests []*navig
 	return
 }
 
-// bodyInputSrcTagParser parses input image src tag from response
+// bodyInputSrcTagParser parses input image src and srcset tags from response
 func bodyInputSrcTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("input[type='image' i]").Each(func(i int, item *goquery.Selection) {
 		src, ok := item.Attr("src")
 		if ok && src != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(src, "input-image", "src", resp))
+		}
+		srcSet, ok := item.Attr("srcset")
+		if ok && srcSet != "" {
+			for _, value := range utils.ParseSRCSetTag(srcSet) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "input-image", "srcset", resp))
+			}
 		}
 	})
 	return
@@ -434,9 +440,12 @@ func bodyAudioTagParser(resp *navigation.Response) (navigationRequests []*naviga
 // bodyAppletTagParser parses body applet tag from response
 func bodyAppletTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("applet").Each(func(i int, item *goquery.Selection) {
-		src, ok := item.Attr("archive")
-		if ok && src != "" {
-			navigationRequests = append(navigationRequests, newDocumentRequest(src, "applet", "archive", resp))
+		archive, ok := item.Attr("archive")
+		if ok && archive != "" {
+			// the archive attribute is a space-separated list of URIs
+			for _, value := range strings.Fields(archive) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(value, "applet", "archive", resp))
+			}
 		}
 		srcCodebase, ok := item.Attr("codebase")
 		if ok && srcCodebase != "" {

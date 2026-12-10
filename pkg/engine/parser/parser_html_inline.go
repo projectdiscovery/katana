@@ -18,6 +18,11 @@ var (
 	// cssImportRegex matches @import "..." and @import '...'; the url(...)
 	// form is found by cssURLRegex
 	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')`)
+	// cssImageSetRegex matches the opening of an image-set() function, with
+	// the -webkit- prefix browsers accept too
+	cssImageSetRegex = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\(`)
+	// cssStringRegex matches a quoted string with CSS escapes
+	cssStringRegex = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'`)
 	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
 	// optional whitespace, or any other character after the backslash
 	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))`)
@@ -127,8 +132,8 @@ func decodeJSEscapes(value string) string {
 	})
 }
 
-// cssReferenceURLs returns the url(...) and @import targets of a CSS text,
-// without data: URIs and bare fragments
+// cssReferenceURLs returns the url(...), @import and image-set() targets of a
+// CSS text, without data: URIs and bare fragments
 func cssReferenceURLs(css string) []string {
 	var urls []string
 	for _, regex := range []*regexp.Regexp{cssURLRegex, cssImportRegex} {
@@ -138,7 +143,79 @@ func cssReferenceURLs(css string) []string {
 			}
 		}
 	}
+	return append(urls, cssImageSetReferences(css)...)
+}
+
+// cssImageSetReferences returns the images an image-set() function selects
+// between. An argument is either a url(...), which cssURLRegex already finds,
+// or a quoted string, which no other pattern in this file reads.
+func cssImageSetReferences(css string) []string {
+	var urls []string
+	for _, match := range cssImageSetRegex.FindAllStringIndex(css, -1) {
+		args, ok := cssFunctionArguments(css, match[1]-1)
+		if !ok {
+			continue
+		}
+		args = cssURLRegex.ReplaceAllString(args, "")
+		for _, match := range cssStringRegex.FindAllStringSubmatchIndex(args, -1) {
+			// type("image/avif") names a format, not a file
+			if isCSSFunctionArgument(args, match[0], "type(") {
+				continue
+			}
+			first, last := match[2], match[3]
+			if first < 0 {
+				first, last = match[4], match[5]
+			}
+			if value := decodeCSSEscapes(args[first:last]); isCrawlableReference(value) {
+				urls = append(urls, value)
+			}
+		}
+	}
 	return urls
+}
+
+// isCSSFunctionArgument reports whether the token at pos in css is the argument
+// of the named CSS function, looking back over the space before it.
+func isCSSFunctionArgument(css string, pos int, function string) bool {
+	start := pos
+	for start > 0 && strings.IndexByte(" \t\n\r\f", css[start-1]) >= 0 {
+		start--
+	}
+	if start < len(function) {
+		return false
+	}
+	return strings.EqualFold(css[start-len(function):start], function)
+}
+
+// cssFunctionArguments returns the text between the parenthesis of a CSS
+// function and its matching close, counting nested parenthesis and skipping
+// quoted strings so a parenthesis inside them does not close the function.
+func cssFunctionArguments(css string, open int) (string, bool) {
+	depth := 0
+	for i := open; i < len(css); i++ {
+		switch css[i] {
+		case '"', '\'':
+			quote := css[i]
+			i++
+			for i < len(css) && css[i] != quote {
+				if css[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i >= len(css) {
+				return "", false
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return css[open+1 : i], true
+			}
+		}
+	}
+	return "", false
 }
 
 // isCrawlableReference filters values that are not a URL to request
