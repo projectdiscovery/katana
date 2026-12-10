@@ -98,4 +98,24 @@ func TestResumeTreatsEverySavedSeedVisitedAsSeen(t *testing.T) {
 
 	require.False(t, r.crawlerOptions.UniqueFilter.UniqueURL("https://b.example/from-b"),
 		"a URL saved as visited by another seed is already seen")
+
+	// Seen is not completed: the seed's own state carries its pending requests,
+	// so its keys must not enter the completed set, which would skip a URL whose
+	// request is gone when the seed drops out of the saved state.
+	cp, ok := r.crawler.(checkpointer)
+	require.True(t, ok)
+	require.NotContains(t, cp.FinishedVisited(), "https://b.example/from-b",
+		"a saved seed's key is not a completed URL")
+}
+
+// A resume file can carry a null seed entry, which is a valid JSON null.
+func TestResumeToleratesNilSeedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	data := `{"InFlightUrls":{"ReadOnly":{},"Map":{"https://a.example":{}}},"Seeds":{"https://a.example":null}}`
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+
+	r, err := New(&types.Options{Resume: path, DisableUpdateCheck: true, Silent: true, MaxDepth: 2})
+	require.NoError(t, err)
+	require.NotNil(t, r)
+	t.Cleanup(func() { _ = r.Close() })
 }

@@ -52,15 +52,20 @@ type checkpointer interface {
 	SetResumeState(map[string]*common.SeedState)
 	FinishedVisited() []string
 	SetResumeVisited([]string)
+	MarkSeen([]string)
 }
 
-// resumeVisitedKeys returns the URLs a resumed run treats as seen before any
-// seed starts: those of the seeds that already completed, plus the visited keys
-// of every saved seed. The unique filter is shared by all seeds, so a seed that
-// is still running must not fetch a URL a not-yet-started seed had completed.
-func resumeVisitedKeys(state *RunnerState) []string {
-	visited := append([]string{}, state.Visited...)
+// resumeSeedVisitedKeys returns the URLs the saved seeds had already accepted
+// for their queue. They are marked seen so a seed that is still running does not
+// fetch them again, but they are not completed: a seed's own state is what
+// carries its pending requests, and a seed that drops out of the saved state
+// takes them with it, so they must not enter the completed set.
+func resumeSeedVisitedKeys(state *RunnerState) []string {
+	var visited []string
 	for _, seed := range state.Seeds {
+		if seed == nil {
+			continue
+		}
 		visited = append(visited, seed.Visited...)
 	}
 	return visited
@@ -69,8 +74,9 @@ func resumeVisitedKeys(state *RunnerState) []string {
 // New returns a new crawl runner structure
 func New(options *types.Options) (*Runner, error) {
 	var (
-		resumeSeeds   map[string]*common.SeedState
-		resumeVisited []string
+		resumeSeeds    map[string]*common.SeedState
+		resumeVisited  []string
+		resumeSeedKeys []string
 	)
 	// create the resume configuration structure
 	if options.ShouldResume() {
@@ -91,7 +97,8 @@ func New(options *types.Options) (*Runner, error) {
 		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
 		resumeSeeds = runnerState.Seeds
-		resumeVisited = resumeVisitedKeys(runnerState)
+		resumeVisited = runnerState.Visited
+		resumeSeedKeys = resumeSeedVisitedKeys(runnerState)
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -169,6 +176,9 @@ func New(options *types.Options) (*Runner, error) {
 		}
 		if len(resumeVisited) > 0 {
 			cp.SetResumeVisited(resumeVisited)
+		}
+		if len(resumeSeedKeys) > 0 {
+			cp.MarkSeen(resumeSeedKeys)
 		}
 	}
 

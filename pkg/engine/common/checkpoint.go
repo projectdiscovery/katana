@@ -212,6 +212,20 @@ func (s *Shared) SetResumeVisited(urls []string) {
 	}
 }
 
+// MarkSeen marks URLs as seen by the unique filter without counting them as
+// completed. They were accepted for the queue by a seed whose own state carries
+// its pending requests, so they must not enter the completed set: a seed that
+// drops out of the saved state takes its pending requests with it, and a URL
+// marked completed would then be skipped without ever being fetched.
+func (s *Shared) MarkSeen(urls []string) {
+	if s.checkpoint == nil {
+		return
+	}
+	for _, url := range urls {
+		s.Options.UniqueFilter.UniqueURL(url)
+	}
+}
+
 // ReleaseCheckpoint forgets the crawl of a seed that has finished.
 func (s *Shared) ReleaseCheckpoint(seed string) {
 	if s.checkpoint == nil {
