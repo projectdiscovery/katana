@@ -82,6 +82,36 @@ func TestParseSRCSetTag(t *testing.T) {
 			value: ",,,",
 			want:  nil,
 		},
+		{
+			name:  "leading comma without a space",
+			value: ",/a.png 1x, /b.png 2x",
+			want:  []string{"/a.png", "/b.png"},
+		},
+		{
+			name:  "leading commas and spaces",
+			value: ", , /a.png 1x",
+			want:  []string{"/a.png"},
+		},
+		{
+			name:  "doubled comma between candidates",
+			value: "/a.png 1x,,/b.png 2x",
+			want:  []string{"/a.png", "/b.png"},
+		},
+		{
+			name:  "entry that is only whitespace",
+			value: "/a.png 1x,  \t , /b.png 2x",
+			want:  []string{"/a.png", "/b.png"},
+		},
+		{
+			name:  "trailing commas after the last descriptor",
+			value: "/a.png 1x, /b.png 2x,,",
+			want:  []string{"/a.png", "/b.png"},
+		},
+		{
+			name:  "trailing comma on a url without a descriptor",
+			value: "/a.png,,,",
+			want:  []string{"/a.png"},
+		},
 	}
 
 	for _, test := range tests {
