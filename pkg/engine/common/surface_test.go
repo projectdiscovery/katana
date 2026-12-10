@@ -127,3 +127,28 @@ func TestSurfaceBodyParamNamesFollowContentType(t *testing.T) {
 	noType := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a=1&c=2"}
 	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(noType))
 }
+
+// The maintainer's two cases: a generated form keeps the raw enctype while the
+// builder url-encodes its body, and fetch() sends JSON.stringify output as
+// text/plain. The body itself says which it is.
+func TestSurfaceBodyParamNamesReadTheBodyNotTheContentType(t *testing.T) {
+	// a generated form with a non-standard enctype still carries named fields
+	generatedJSON := &navigation.Request{Method: "POST", URL: "https://example.com/form", Tag: "form", Body: "a=1&c=2", Headers: map[string]string{"Content-Type": "application/json"}}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(generatedJSON))
+	generatedXML := &navigation.Request{Method: "POST", URL: "https://example.com/form", Tag: "form", Body: "a=1&c=2", Headers: map[string]string{"Content-Type": "text/xml"}}
+	require.ElementsMatch(t, []string{"a", "c"}, bodyParamNames(generatedXML))
+
+	// fetch() with a JSON body sent as text/plain is a document, not a field
+	fetchJSON := &navigation.Request{Method: "POST", URL: "https://example.com/api", Body: `{"a":1}`, Headers: map[string]string{"Content-Type": "text/plain"}}
+	require.Empty(t, bodyParamNames(fetchJSON))
+	fetchArray := &navigation.Request{Method: "POST", URL: "https://example.com/api", Body: `[{"a":1}]`}
+	require.Empty(t, bodyParamNames(fetchArray))
+
+	// a document that opens like neither is not a field either: a field needs =
+	xmlDocument := &navigation.Request{Method: "POST", URL: "https://example.com/api", Body: "<root><a>1</a></root>", Headers: map[string]string{"Content-Type": "text/xml"}}
+	require.Empty(t, bodyParamNames(xmlDocument))
+
+	// an escaped name is one field, whichever reading finds it
+	escaped := &navigation.Request{Method: "POST", URL: "https://example.com/form", Body: "a+b=1", Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}}
+	require.Equal(t, []string{"a b"}, bodyParamNames(escaped))
+}
