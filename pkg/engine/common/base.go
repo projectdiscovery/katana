@@ -293,6 +293,18 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 // and error information (if any), then writes it to the output writer.
 // If an OnResult callback is configured and output writing succeeds, the callback is invoked.
 func (s *Shared) Output(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error) {
+	s.output(navigationRequest, navigationResponse, err, false)
+}
+
+// OutputBrowserResponse writes a result a browser engine produced. The standard
+// engine reads at most -mrs bytes off the wire, so its response already carries
+// the limit and Output leaves it alone. A browser hands the body over whole, so
+// this path applies the same limit before writing, to the body only.
+func (s *Shared) OutputBrowserResponse(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error) {
+	s.output(navigationRequest, navigationResponse, err, true)
+}
+
+func (s *Shared) output(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error, capBody bool) {
 	var errData string
 	if err != nil {
 		errData = err.Error()
@@ -305,11 +317,65 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 		Error:     errData,
 	}
 
+	if capBody {
+		CapResponseBody(result, s.Options.Options.BodyReadSize)
+	}
+
 	outputErr := s.Options.OutputWriter.Write(result)
 
 	if s.Options.Options.OnResult != nil && outputErr == nil {
 		s.Options.Options.OnResult(*result)
 	}
+}
+
+// CapResponseBody cuts a response body to the -mrs limit. The standard engine
+// reads at most BodyReadSize bytes off the wire, while the browser engines are
+// handed the body whole, so the limit has to be applied to what they write. A
+// limit of zero means an empty body, exactly what the standard engine's
+// LimitReader does with zero.
+//
+// The raw dump carries the headers plus the body, so only its body part is cut:
+// cutting the whole dump to the limit would eat into the body by the size of the
+// headers and leave the dump with fewer body bytes than the body field. The
+// result is copied rather than edited in place, because the caller keeps parsing
+// the response after writing it, and the caller's response is left untouched
+// when nothing has to be cut.
+func CapResponseBody(result *output.Result, maxBodySize int) {
+	if result == nil || result.Response == nil || maxBodySize < 0 {
+		return
+	}
+	response := *result.Response
+	changed := false
+	if len(response.Body) > maxBodySize {
+		response.Body = response.Body[:maxBodySize]
+		changed = true
+	}
+	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+		response.Raw = raw
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	result.Response = &response
+}
+
+// capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
+// leaving the status line and headers whole.
+func capRawBody(raw string, maxBodySize int) (string, bool) {
+	if raw == "" {
+		return raw, false
+	}
+	bodyStart := 0
+	if sep := strings.Index(raw, "\r\n\r\n"); sep >= 0 {
+		bodyStart = sep + 4
+	} else if sep := strings.Index(raw, "\n\n"); sep >= 0 {
+		bodyStart = sep + 2
+	}
+	if len(raw)-bodyStart <= maxBodySize {
+		return raw, false
+	}
+	return raw[:bodyStart+maxBodySize], true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed

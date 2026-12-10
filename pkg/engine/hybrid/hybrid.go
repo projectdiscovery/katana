@@ -436,7 +436,8 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}
 
 	if inScope {
-		c.Output(req, resp, err)
+		// the browser hands the body over whole, so this path applies -mrs
+		c.OutputBrowserResponse(req, resp, err)
 	}
 
 	if resp != nil && c.StopForBlock(resp.Resp, req.URL) {

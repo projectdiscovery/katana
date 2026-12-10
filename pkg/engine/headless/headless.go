@@ -70,6 +70,10 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 // writeResult mirrors common.Shared.Output so library users get OnResult
 // from headless crawls as they do from standard and hybrid.
 func (h *Headless) writeResult(result *output.Result) error {
+	// The browser hands us the body whole; the standard engine stops reading
+	// at -mrs, so the limit is applied here for the headless engine too.
+	common.CapResponseBody(result, h.options.Options.BodyReadSize)
+
 	if err := h.options.OutputWriter.Write(result); err != nil {
 		return err
 	}
