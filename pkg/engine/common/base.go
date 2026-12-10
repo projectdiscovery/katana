@@ -84,6 +84,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
+		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
 		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
 	}
 
@@ -108,9 +109,10 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 //  3. Depth filtering - skips URLs exceeding MaxDepth before uniqueness check
 //     to prevent caching URLs that would be rejected, allowing them to be
 //     processed if discovered later at valid depths via different paths
-//  4. Uniqueness filtering - prevents duplicate URL crawling
-//  5. Cycle detection - identifies URLs stuck in redirect loops
-//  6. Scope validation - ensures URLs belong to the allowed crawl scope
+//  4. Scope validation - ensures URLs belong to the allowed crawl scope
+//  5. Uniqueness filtering - prevents duplicate URL crawling; consumed only
+//     for accepted visits, so a rejected discovery never marks a URL seen
+//  6. Cycle detection - identifies URLs stuck in redirect loops
 //
 // For in-scope URLs, the method also handles path climbing when enabled,
 // extracting and enqueuing parent directory paths.
@@ -137,9 +139,39 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// When maximum depth is exceeded, output discovered URLs without enqueuing
-		// them for visiting. Uniqueness is intentionally not consumed here so that
-		// URLs can still be visited if later discovered at a valid depth via another path.
+		// them for visiting. Uniqueness is intentionally not consumed on the raw URL
+		// here (namespaced keys are stored in the disk-backed unique filter instead)
+		// so that URLs can still be visited if later discovered at a valid depth.
 		if nr.Depth > s.Options.Options.MaxDepth {
+			// A custom-fields carrier exists only to deliver the fields the
+			// parser extracted from a fetched page, at that page's own URL and
+			// the child depth. It is never queued, so the visit of that URL
+			// must not swallow it; it dedupes on its own key so repeated
+			// discoveries of the same fields still report once.
+			if len(nr.CustomFields) > 0 {
+				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+					s.Output(nr, nil, ErrMaxDepthReached)
+				}
+				continue
+			}
+			// a URL already accepted for a visit gets its real result, so it
+			// needs no beyond-depth line; the unique filter is consumed only
+			// on acceptance, making it the one dedupe path for visited URLs
+			if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
+				continue
+			}
+			// out of scope URLs are not reported, unless asked for
+			if !s.ValidateScope(nr.URL, nr.RootHostname) {
+				if s.Options.Options.DisplayOutScope {
+					if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+						s.Output(nr, nil, ErrOutOfScope)
+					}
+				}
+				continue
+			}
+			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
+				continue
+			}
 			s.Output(nr, nil, ErrMaxDepthReached)
 			continue
 		}
@@ -153,23 +185,28 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			}
 		}
 
+		// skip crawling if the endpoint is not in scope
+		inScope := s.ValidateScope(nr.URL, nr.RootHostname)
+		if !inScope {
+			// if the user requested anyway out of scope items
+			// they are sent to output without visiting, once even when the
+			// URL is also linked beyond the max depth. The rejection does not
+			// consume the raw URL in the unique filter: a URL out of scope for
+			// one target can still be in scope for another.
+			if s.Options.Options.DisplayOutScope {
+				if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+					s.Output(nr, nil, ErrOutOfScope)
+				}
+			}
+			continue
+		}
+
 		// Ignore blank URL items and only work on unique items
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
 		}
 		// - URLs stuck in a loop
 		if s.Options.UniqueFilter.IsCycle(nr.RequestURL()) {
-			continue
-		}
-
-		// skip crawling if the endpoint is not in scope
-		inScope := s.ValidateScope(nr.URL, nr.RootHostname)
-		if !inScope {
-			// if the user requested anyway out of scope items
-			// they are sent to output without visiting
-			if s.Options.Options.DisplayOutScope {
-				s.Output(nr, nil, ErrOutOfScope)
-			}
 			continue
 		}
 
@@ -225,6 +262,20 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
 	return err == nil && scopeValidated
+}
+
+// ValidateHostScope is ValidateScope without the URL pattern rules: it only
+// checks that the host of URL is within the crawl scope of root.
+func (s *Shared) ValidateHostScope(URL string, root string) bool {
+	if s.Options.ScopeManager == nil {
+		return true
+	}
+	parsed, err := urlutil.Parse(URL)
+	if err != nil {
+		return false
+	}
+	hostValidated, err := s.Options.ScopeManager.ValidateHost(parsed.URL, root)
+	return err == nil && hostValidated
 }
 
 // Output writes a crawl result to the configured output writer.
@@ -750,6 +801,15 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			crawlSession.Queue.Done()
 			continue
 		}
+		// A plain HTTP request cannot open a WebSocket, so the endpoint is
+		// reported as found rather than fetched.
+		if utils.IsWebSocketURL(req.URL) {
+			if inScope {
+				s.Output(req, nil, nil)
+			}
+			crawlSession.Queue.Done()
+			continue
+		}
 
 		wg.Add()
 		go func() {
@@ -880,4 +940,15 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// depthIdentity keys the beyond-depth report dedupe. RequestURL is empty for
+// methods other than GET/POST, so PUT, PATCH and friends fall back to a
+// method-aware identity; otherwise every one of them would share one entry
+// and suppress each other.
+func depthIdentity(nr *navigation.Request, reqUrl string) string {
+	if reqUrl != "" {
+		return reqUrl
+	}
+	return nr.Method + "\x00" + nr.URL + "\x00" + nr.Body
 }

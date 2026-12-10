@@ -214,7 +214,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		options.KnowledgeBase = true
 	}
 	if options.KnowledgeBase {
-		classifier, err := dit.New()
+		classifier, err := newDitClassifier()
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not init dit classifier")
 		}
@@ -287,7 +287,7 @@ func (c *CrawlerOptions) ValidateCrawlPath(path string) bool {
 	return true
 }
 
-// ValidateSourceMapPath is ValidatePath for a source map that a script names.
+// ValidateSourceMapPath is ValidateCrawlPath for a source map that a script names.
 func (c *CrawlerOptions) ValidateSourceMapPath(path string) bool {
 	if c.ExtensionsValidator != nil {
 		return c.ExtensionsValidator.ValidateSourceMapPath(path)

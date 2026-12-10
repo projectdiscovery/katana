@@ -17,10 +17,15 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 )
 
+// maxRobotsSize caps how much of a robots.txt is read. RFC 9309 asks crawlers
+// to parse at least 500 KiB, and a longer file may be cut.
+const maxRobotsSize = 512 << 10
+
 type robotsTxtCrawler struct {
-	httpclient *retryablehttp.Client
-	scope      ScopeValidator
-	limit      *requestLimit
+	httpclient  *retryablehttp.Client
+	scope       ScopeValidator
+	limit       *requestLimit
+	maxBodySize int
 }
 
 // Visit visits the provided URL with file crawlers
@@ -52,11 +57,19 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		}
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	// the body of an error or redirect response is not a robots.txt
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, nil
+	}
+	sizeLimit := r.robotsSizeLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
 	}
-	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp)
+	// cut on the raw bytes: normalizing first can shrink an over-cap body
+	// below the cap and keep a partial last line
+	body = normalizeRobotsText(dropCutLine(body, sizeLimit))
+	navigationRequests, err = r.parseReader(bytes.NewReader(body), resp, sizeLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -79,10 +92,49 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	return navigationRequests, nil
 }
 
+// robotsSizeLimit is the most of a robots.txt that is read. RFC 9309 asks
+// crawlers to parse at least 500 KiB, so maxRobotsSize is the floor; a smaller
+// -max-response-size tightens it, a larger one cannot widen it.
+func (r *robotsTxtCrawler) robotsSizeLimit() int {
+	if r.maxBodySize > 0 && r.maxBodySize < maxRobotsSize {
+		return r.maxBodySize
+	}
+	return maxRobotsSize
+}
+
+// normalizeRobotsText reads a robots.txt body the way RFC 9309 does: a leading
+// UTF-8 byte order mark is ignored, and a line ends at CRLF, LF or a lone CR.
+// Without it a BOM hides the first directive of the file, and a file with CR
+// line endings is one long line whose rules run together.
+func normalizeRobotsText(body []byte) []byte {
+	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
+	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
+}
+
+// dropCutLine trims a body that was cut by the size cap (it is read one byte
+// past the cap to tell) back to its last complete line: the end of a cut line
+// is missing, so "Disallow: /abcdef" cut to "Disallow: /a" would report a path
+// the file never listed. A body that ends within the cap is complete and is
+// kept as is, including a last line without a newline.
+func dropCutLine(body []byte, sizeLimit int) []byte {
+	if len(body) <= sizeLimit {
+		return body
+	}
+	body = body[:sizeLimit]
+	// a line ends at LF, CRLF or a lone CR
+	if i := bytes.LastIndexAny(body, "\r\n"); i >= 0 {
+		return body[:i+1]
+	}
+	return nil
+}
+
 // parseSitemapDirectives returns the URLs declared via "Sitemap:" directives.
 func parseSitemapDirectives(body []byte) []string {
 	var urls []string
 	scanner := bufio.NewScanner(bytes.NewReader(body))
+	// the default limit of 64KB per line ends the scan at the first longer line
+	scanner.Buffer(nil, maxRobotsSize+1)
 	for scanner.Scan() {
 		splitted := strings.SplitN(scanner.Text(), ":", 2)
 		if len(splitted) < 2 {
@@ -102,8 +154,9 @@ func parseSitemapDirectives(body []byte) []string {
 	return urls
 }
 
-func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (navigationRequests []*navigation.Request, err error) {
+func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response, sizeLimit int) (navigationRequests []*navigation.Request, err error) {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, sizeLimit+1)
 	for scanner.Scan() {
 		text := scanner.Text()
 		splitted := strings.SplitN(text, ":", 2)
@@ -127,6 +180,11 @@ func (r *robotsTxtCrawler) parseReader(reader io.Reader, resp *http.Response) (n
 			navRequest := navigation.NewNavigationRequestURLFromResponse(value, resp.Request.URL.String(), "file", "robotstxt", navResp)
 			navigationRequests = append(navigationRequests, navRequest)
 		}
+	}
+	// a line that does not fit the buffer ends the scan; reporting it beats
+	// returning the rules of a file that was only partly read
+	if err := scanner.Err(); err != nil {
+		return nil, errkit.Wrap(err, "robotscrawler: could not parse robots.txt")
 	}
 	return
 }

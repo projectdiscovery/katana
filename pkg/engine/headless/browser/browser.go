@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/cookie"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/stealth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/js"
@@ -62,6 +64,7 @@ type LauncherOptions struct {
 	SlowMotion          bool
 	Trace               bool
 	CookieConsentBypass bool
+	BlockResources      []proto.NetworkResourceType
 	PageLoadStrategy    string
 	ChromeWSUrl         string            // WebSocket URL to connect to existing Chrome
 	ChromeWSHeaders     http.Header       // headers sent when connecting to ChromeWSUrl (e.g. Authorization)
@@ -72,9 +75,13 @@ type LauncherOptions struct {
 	CustomHeaders       map[string]string
 	CookieURL           string
 
-	ScopeValidator  ScopeValidator
-	RequestCallback func(*output.Result)
-	Interactive     bool
+	ScopeValidator ScopeValidator
+	// HostScopeValidator checks only the host against the crawl scope, without
+	// URL patterns (-cs/-cos). It decides where custom headers are sent; when
+	// nil, ScopeValidator is used.
+	HostScopeValidator ScopeValidator
+	RequestCallback    func(*output.Result)
+	Interactive        bool
 	// TrafficCallback, when set, receives every intercepted exchange,
 	// including redirects and failures, before any crawl filtering.
 	TrafficCallback func(*output.Result)
@@ -101,6 +108,15 @@ func NewLauncher(opts LauncherOptions) (*Launcher, error) {
 	}
 
 	return l, nil
+}
+
+// headerScopeValidator is the validator that decides where custom headers go:
+// the host-only one when set, so URL patterns do not remove them.
+func (l *Launcher) headerScopeValidator() ScopeValidator {
+	if l.opts.HostScopeValidator != nil {
+		return l.opts.HostScopeValidator
+	}
+	return l.opts.ScopeValidator
 }
 
 func (l *Launcher) ScopeValidator() ScopeValidator {
@@ -687,6 +703,7 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 			RequestStage: proto.FetchRequestStageRequest,
 		})
 	}
+	patterns = append(patterns, blocker.Patterns(b.launcher.opts.BlockResources)...)
 	err := proto.FetchEnable{Patterns: patterns}.Call(sessionPage)
 	if err != nil {
 		return errors.Wrap(err, "could not enable fetch domain")
@@ -715,6 +732,13 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 					}.Call(page)
 					return
 				}
+			}
+
+			if isFetchRequestStage(e) && slices.Contains(b.launcher.opts.BlockResources, e.ResourceType) {
+				if err := blocker.Fail(page, e); err != nil {
+					slog.Warn("fetchFailRequest failed", "error", err)
+				}
+				return
 			}
 
 			// Request stage: attach scoped custom headers before the request leaves.
@@ -798,13 +822,37 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 // non-cookie custom headers only to in-scope requests (see
 // shouldAttachExtraHeaders).
 func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused) error {
-	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
+	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.headerScopeValidator(), b.launcher.opts.CookieURL) {
 		return fetchContinueRequest(page, e)
 	}
-	return proto.FetchContinueRequest{
+	err := proto.FetchContinueRequest{
 		RequestID: e.RequestID,
 		Headers:   mergeRequestHeaders(e.Request.Headers, b.extraHeaders),
 	}.Call(page)
+	if err == nil {
+		return nil
+	}
+	// Chrome refuses some overrides, such as Host. A request left paused would
+	// stall the navigation until it times out, so retry without the Host
+	// override, then as the page built it.
+	extra := make(map[string]string, len(b.extraHeaders))
+	for name, value := range b.extraHeaders {
+		if !strings.EqualFold(name, "Host") {
+			extra[name] = value
+		}
+	}
+	if len(extra) != len(b.extraHeaders) && len(extra) > 0 {
+		slog.Warn("could not add custom headers, retrying without the Host header", "url", e.Request.URL, "error", err)
+		if err := (proto.FetchContinueRequest{
+			RequestID: e.RequestID,
+			Headers:   mergeRequestHeaders(e.Request.Headers, extra),
+		}).Call(page); err == nil {
+			return nil
+		}
+	} else {
+		slog.Warn("could not add custom headers, retrying without custom headers", "url", e.Request.URL, "error", err)
+	}
+	return fetchContinueRequest(page, e)
 }
 
 // observeWithoutBody reports an exchange whose body is not read (redirects,

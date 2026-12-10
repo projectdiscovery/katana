@@ -20,6 +20,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -59,7 +60,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			gologger.Error().Msgf("Error closing page: %v\n", err)
 		}
 	}()
-	c.addHeadersToPage(page)
+	extraHeaders := c.addHeadersToPage(page)
 	var (
 		heldMu sync.Mutex
 		held   []*navigation.Request
@@ -101,18 +102,48 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		mainFrameID = tree.FrameTree.Frame.ID
 	}
 	var blockedDoc atomic.Pointer[navigation.Response]
+	// oosRedirect holds the in-scope main-document redirect whose target is
+	// out of scope: the browser is handed an empty document instead, so the
+	// external host is never requested and the redirect itself is the result
+	var oosRedirect atomic.Pointer[navigation.Response]
+	var redirectScopeValidator func(u *url.URL) bool
+	if c.Options.ScopeManager != nil {
+		redirectScopeValidator = func(u *url.URL) bool {
+			validated, err := c.Options.ScopeManager.Validate(u, s.Hostname)
+			return err == nil && validated
+		}
+	}
 
 	pageRouter := NewHijack(page)
-	pageRouter.SetPattern(&proto.FetchRequestPattern{
+	patterns := []*proto.FetchRequestPattern{{
 		URLPattern:   "*",
 		RequestStage: proto.FetchRequestStageResponse,
-	})
+	}}
+	if len(extraHeaders) > 0 {
+		// custom headers are added per request so they only go to hosts in scope
+		patterns = append(patterns, &proto.FetchRequestPattern{
+			URLPattern:   "*",
+			RequestStage: proto.FetchRequestStageRequest,
+		})
+	} else {
+		patterns = append(patterns, blocker.Patterns(c.blockedResources)...)
+	}
+	pageRouter.SetPattern(patterns...)
 
 	xhrRequests := []navigation.Request{}
 	// handlerPage is cancelled before waiting on the router, so a body read
 	// stuck on a streaming response does not hold the visit open
 	handlerPage, cancelHandlers := page.WithCancel()
 	waitRouter := pageRouter.Start(func(e *proto.FetchRequestPaused) error {
+		if e.ResponseStatusCode == nil && e.ResponseErrorReason == "" {
+			if slices.Contains(c.blockedResources, e.ResourceType) {
+				return blocker.Fail(handlerPage, e)
+			}
+			if len(extraHeaders) > 0 {
+				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s.Hostname)
+			}
+			return FetchContinueRequest(handlerPage, e)
+		}
 		URL, err := urlutil.Parse(e.Request.URL)
 		if err != nil {
 			return errkit.Wrap(err, "hybrid: could not parse URL")
@@ -175,6 +206,70 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				networkReq.Headers = utils.FlattenHeaders(requestHeaders)
 			}
 			xhrRequests = append(xhrRequests, networkReq)
+		}
+
+		// An in-scope main document that redirects to an out-of-scope host:
+		// hand the browser an empty document so the external host is never
+		// requested, and report the redirect response itself (#2132 for the
+		// hybrid engine; the standard engine stops at the redirect).
+		if redirectScopeValidator != nil && e.ResourceType == proto.NetworkResourceTypeDocument &&
+			e.FrameID == mainFrameID && statusCode >= 300 && statusCode <= 399 {
+			if location := headerValue(e.ResponseHeaders, "location"); location != "" {
+				if base, err := urlutil.Parse(e.Request.URL); err == nil {
+					if ref, err := url.Parse(strings.TrimSpace(location)); err == nil {
+						if target := base.ResolveReference(ref); !redirectScopeValidator(target) {
+							// canonical keys, so Header.Get("Location") finds a
+							// lower-case header the browser reported
+							canonical := make(http.Header, len(headers))
+							for k, vs := range headers {
+								for _, v := range vs {
+									canonical.Add(k, v)
+								}
+							}
+							httpresp := &http.Response{
+								Proto:      "HTTP/1.1",
+								ProtoMajor: 1,
+								ProtoMinor: 1,
+								StatusCode: statusCode,
+								Status:     statucCodeText,
+								Header:     canonical,
+								Body:       http.NoBody,
+								Request:    httpreq,
+							}
+							// an empty document, so the header parsers
+							// (Location) run on the redirect response
+							emptyDoc, _ := goquery.NewDocumentFromReader(strings.NewReader(""))
+							var rawBytesRequest []byte
+							if r, err := retryablehttp.FromRequest(httpreq); err == nil {
+								rawBytesRequest, _ = r.Dump()
+							} else {
+								rawBytesRequest, _ = httputil.DumpRequestOut(httpreq, true)
+							}
+							rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
+							if stringsutil.EqualFoldAny(request.URL, e.Request.URL, strings.TrimSuffix(e.Request.URL, "/")) {
+								request.Raw = string(rawBytesRequest)
+							}
+							oosRedirect.Store(&navigation.Response{
+								Resp:         httpresp,
+								Reader:       emptyDoc,
+								Depth:        depth,
+								RootHostname: s.Hostname,
+								StatusCode:   statusCode,
+								Headers:      utils.FlattenHeaders(canonical),
+								Raw:          string(rawBytesResponse),
+							})
+							return proto.FetchFulfillRequest{
+								RequestID:    e.RequestID,
+								ResponseCode: 200,
+								ResponseHeaders: []*proto.FetchHeaderEntry{
+									{Name: "Content-Type", Value: "text/html"},
+								},
+								Body: []byte{},
+							}.Call(handlerPage)
+						}
+					}
+				}
+			}
 		}
 
 		// Streaming responses (such as SSE / EventSource or WebSockets) do not
@@ -275,7 +370,9 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	routerDone := make(chan struct{})
 	go func() {
 		defer close(routerDone)
-		_ = waitRouter()
+		if err := waitRouter(); err != nil && !errors.Is(err, context.Canceled) {
+			gologger.Debug().Msgf("hybrid: request interception ended with an error: %v", err)
+		}
 	}()
 	defer func() {
 		// Cancel the streaming body read before disabling fetch, then wait
@@ -295,6 +392,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	pageCtx, cancelPageEvents := page.WithCancel()
 	defer cancelPageEvents()
 
+	// Fetch interception never pauses a WebSocket handshake, so sockets the
+	// page opens are only seen through the Network domain.
+	webSocketURLs := sliceutil.NewSyncSlice[string]()
+
 	waitFrameEvents := pageCtx.EachEvent(func(e *proto.PageFrameNavigated) {
 		if e.Frame.ParentID == "" {
 			frameURL := e.Frame.URL
@@ -302,6 +403,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				navigatedURLs.Append(frameURL)
 			}
 		}
+	}, func(e *proto.NetworkWebSocketCreated) {
+		webSocketURLs.Append(e.URL)
 	})
 	go waitFrameEvents()
 
@@ -428,6 +531,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// A blocked top-level document replaces the page, even when it was reached
 	// by redirect. Return it unparsed, so the challenge DOM and its links are
 	// never read.
+	if oosr := oosRedirect.Load(); oosr != nil {
+		return oosr, nil
+	}
+
 	if blocked := blockedDoc.Load(); blocked != nil {
 		return blocked, nil
 	}
@@ -592,6 +699,18 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				gologger.Debug().Msgf("enqueued JS navigation: %s", navURL)
 			}
 		}
+		return nil
+	})
+	webSocketURLs.Each(func(_ int, wsURL string) error {
+		enqueue(&navigation.Request{
+			Method:       http.MethodGet,
+			URL:          wsURL,
+			Depth:        depth,
+			RootHostname: s.Hostname,
+			Source:       request.URL,
+			Tag:          "websocket",
+			Attribute:    "url",
+		})
 		return nil
 	})
 
@@ -893,13 +1012,15 @@ func (w *mainDocWatcher) stop() {
 	}
 }
 
-func (c *Crawler) addHeadersToPage(page *rod.Page) {
+// addHeadersToPage applies the user agent override to the page and returns the
+// other custom headers. They are not set page-wide, which would send them to
+// every third-party host the page loads; see continueWithScopedHeaders.
+func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 	if len(c.Headers) == 0 {
-		return
+		return nil
 	}
 
-	var arr []string
-
+	extra := make(map[string]string)
 	for k, v := range c.Headers {
 		switch {
 		case stringsutil.EqualFoldAny(k, "User-Agent"):
@@ -910,16 +1031,59 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) {
 				gologger.Error().Msgf("headless: could not set user agent: %v", err)
 			}
 		default:
-			arr = append(arr, k, v)
+			extra[k] = v
 		}
 	}
+	return extra
+}
 
-	if len(arr) > 0 {
-		_, err := page.SetExtraHeaders(arr)
-		if err != nil {
-			gologger.Error().Msgf("headless: could not set extra headers: %v", err)
+// continueWithScopedHeaders resumes a request-stage pause and adds the custom
+// headers only when the request host is within the crawl scope. URL pattern rules (-cs, -cos) decide what is crawled, not who receives the credentials.
+func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, root string) error {
+	if !c.ValidateHostScope(e.Request.URL, root) {
+		return FetchContinueRequest(page, e)
+	}
+	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))
+	for k, v := range extra {
+		entries = append(entries, &proto.FetchHeaderEntry{Name: k, Value: v})
+	}
+	for k, v := range e.Request.Headers {
+		if _, overridden := lookupFold(extra, k); overridden {
+			continue
+		}
+		entries = append(entries, &proto.FetchHeaderEntry{Name: k, Value: v.Str()})
+	}
+	err := proto.FetchContinueRequest{RequestID: e.RequestID, Headers: entries}.Call(page)
+	if err == nil {
+		return nil
+	}
+	// Chrome refuses some overrides, such as Host. A request left paused would
+	// stall the navigation until it times out, so retry without the Host
+	// override, then as the page built it.
+	kept := entries[:0:0]
+	for _, entry := range entries {
+		if !strings.EqualFold(entry.Name, "Host") {
+			kept = append(kept, entry)
 		}
 	}
+	if len(kept) != len(entries) {
+		gologger.Warning().Msgf("hybrid: could not add custom headers to %s, retrying without the Host header: %v", e.Request.URL, err)
+		if err := (proto.FetchContinueRequest{RequestID: e.RequestID, Headers: kept}).Call(page); err == nil {
+			return nil
+		}
+	} else {
+		gologger.Warning().Msgf("hybrid: could not add custom headers to %s, retrying without custom headers: %v", e.Request.URL, err)
+	}
+	return FetchContinueRequest(page, e)
+}
+
+func lookupFold(m map[string]string, key string) (string, bool) {
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // traverseDOMNode performs traversal of node completely building a pseudo-HTML
@@ -1251,4 +1415,15 @@ func (m *mainDocNav) verdict() mdVerdict {
 		return mdFailed
 	}
 	return mdPending
+}
+
+// headerValue returns the first value of a paused response's header,
+// case-insensitively, or "" when the header is absent.
+func headerValue(headers []*proto.FetchHeaderEntry, name string) string {
+	for _, h := range headers {
+		if h != nil && strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
 }
