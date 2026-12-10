@@ -279,3 +279,18 @@ func TestHARWriterRedactsBodyWithoutContentType(t *testing.T) {
 	require.Equal(t, "password=%5BREDACTED%5D&username=bob", entries[0].Request.PostData.Text)
 	require.Equal(t, `{"token":"[REDACTED]","user":"bob"}`, entries[1].Request.PostData.Text)
 }
+
+func TestHARWriterKeepsJSONStringBodyWithoutContentType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+	result := harResult("http://example.com/api", "ok")
+	result.Request.Method = http.MethodPost
+	result.Request.Body = `"hello&token=public"`
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	postData := readHAR(t, path).Log.Entries[0].Request.PostData
+	require.NotNil(t, postData)
+	require.Equal(t, `"hello&token=public"`, postData.Text)
+}

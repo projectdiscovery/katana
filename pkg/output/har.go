@@ -178,13 +178,11 @@ func harRedactRawPairs(raw, separators string) string {
 // must still know what it holds.
 func harGuessContentType(body string) string {
 	trimmed := strings.TrimSpace(body)
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		var probe any
-		dec := json.NewDecoder(strings.NewReader(trimmed))
-		dec.UseNumber()
-		if err := dec.Decode(&probe); err == nil {
-			return "application/json"
-		}
+	// A complete JSON value can be an object, an array, a string, a number or
+	// a literal. Recognize all of them before the form fallback so a JSON
+	// string that happens to hold "=" is kept byte for byte.
+	if json.Valid([]byte(trimmed)) {
+		return "application/json"
 	}
 	if strings.Contains(body, "=") {
 		return "application/x-www-form-urlencoded"
