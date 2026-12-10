@@ -140,7 +140,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 				return blocker.Fail(handlerPage, e)
 			}
 			if len(extraHeaders) > 0 {
-				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s.Hostname)
+				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s)
 			}
 			return FetchContinueRequest(handlerPage, e)
 		}
@@ -1038,9 +1038,11 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 }
 
 // continueWithScopedHeaders resumes a request-stage pause and adds the custom
-// headers only when the request host is within the crawl scope. URL pattern rules (-cs, -cos) decide what is crawled, not who receives the credentials.
-func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, root string) error {
-	if !c.ValidateHostScope(e.Request.URL, root) {
+// headers only to requests the crawl scope admits, as the standard engine
+// does, and to the seed's own origin, so URL patterns (-cs, -cos) do not strip
+// them from the target's own scripts and API calls.
+func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, s *common.CrawlSession) error {
+	if !utils.SameOrigin(s.URL.String(), e.Request.URL) && !c.ValidateScope(e.Request.URL, s.Hostname) {
 		return FetchContinueRequest(page, e)
 	}
 	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))

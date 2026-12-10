@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sync"
 	"testing"
 
@@ -14,11 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCustomHeadersFollowHostScopeNotURLPatterns crawls a page whose script
-// matches an out-of-scope URL pattern. The host is in scope, so the script
-// request still carries the -H values; a URL pattern decides what is crawled,
-// not who receives the credentials.
-func TestCustomHeadersFollowHostScopeNotURLPatterns(t *testing.T) {
+// TestCustomHeadersKeepSeedOriginDespiteURLPatterns crawls a page whose script
+// matches an out-of-scope URL pattern. The script is on the seed's origin, so
+// its request still carries the -H values: a URL pattern decides what is
+// crawled, not whether the target's own resources get the credentials.
+func TestCustomHeadersKeepSeedOriginDespiteURLPatterns(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
@@ -68,7 +69,7 @@ func TestCustomHeadersFollowHostScopeNotURLPatterns(t *testing.T) {
 	require.Equal(t, "secret", seen["/"], "the page request carries the header")
 	v, ok := seen["/static/app.js"]
 	require.True(t, ok, "the script was not requested")
-	require.Equal(t, "secret", v, "in-scope host: a URL pattern must not remove the header")
+	require.Equal(t, "secret", v, "seed origin: a URL pattern must not remove the header")
 }
 
 // TestHostHeaderOverrideDoesNotStallNavigation checks that a -H "Host: ..."
@@ -109,4 +110,67 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Contains(t, tokens, "secret", "the request stalled or the other custom headers were not sent")
+}
+
+// TestCustomHeadersSkipOtherPortOutsideScope loads a script from another port
+// of the seed host while the in-scope pattern admits only the seed's port. The
+// host matches, but the URL is outside the crawl scope and not on the seed's
+// origin, so the -H values must not be sent to it.
+func TestCustomHeadersSkipOtherPortOutsideScope(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var mu sync.Mutex
+	seen := map[string]string{}
+	record := func(r *http.Request) {
+		mu.Lock()
+		seen[r.Host+r.URL.Path] = r.Header.Get("X-Api-Key")
+		mu.Unlock()
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = fmt.Fprint(w, "var z = 1;")
+	}))
+	defer other.Close()
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<html><body><script src="%s/other.js"></script></body></html>`, other.URL)
+	}))
+	defer site.Close()
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:          1,
+		FieldScope:        "fqdn",
+		BodyReadSize:      math.MaxInt,
+		Timeout:           10,
+		Concurrency:       1,
+		Parallelism:       1,
+		RateLimit:         150,
+		Strategy:          "depth-first",
+		Headless:          true,
+		HeadlessNoSandbox: true,
+		Silent:            true,
+		CustomHeaders:     []string{"X-Api-Key: secret"},
+		Scope:             []string{regexp.QuoteMeta(site.URL)},
+		OnResult:          func(output.Result) {},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	require.NoError(t, crawler.Crawl(site.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	siteHost := site.Listener.Addr().String()
+	otherHost := other.Listener.Addr().String()
+	require.Equal(t, "secret", seen[siteHost+"/"], "the seed request carries the header")
+	v, ok := seen[otherHost+"/other.js"]
+	require.True(t, ok, "the script on the other port was not requested")
+	require.Empty(t, v, "custom header sent to a URL outside the crawl scope")
 }

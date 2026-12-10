@@ -53,13 +53,15 @@ func TestShouldAttachExtraHeadersWithoutScopeKeepsRootOrigin(t *testing.T) {
 	require.False(t, shouldAttachExtraHeaders("https://app.example.test/api", nil, ""))
 }
 
-func TestSameOrigin(t *testing.T) {
-	require.True(t, sameOrigin("https://a.test/", "https://a.test/path"))
-	require.True(t, sameOrigin("https://a.test/", "https://a.test:443/path"))
-	require.False(t, sameOrigin("https://a.test/", "https://a.test:8443/path"))
-	require.False(t, sameOrigin("https://a.test/", "http://a.test/path"))
-	require.False(t, sameOrigin("https://a.test/", "https://b.test/path"))
-	require.False(t, sameOrigin("", "https://a.test/"))
+func TestShouldAttachExtraHeadersKeepsRootOriginAndScope(t *testing.T) {
+	// the scope admits only the root port, as -cs '127\.0\.0\.1:8080' does
+	inScope := func(u string) bool {
+		return strings.HasPrefix(u, "http://127.0.0.1:8080/") && !strings.Contains(u, "/static/")
+	}
+	rootURL := "http://127.0.0.1:8080/"
+	require.True(t, shouldAttachExtraHeaders("http://127.0.0.1:8080/api", inScope, rootURL))
+	require.True(t, shouldAttachExtraHeaders("http://127.0.0.1:8080/static/app.js", inScope, rootURL), "root origin keeps the headers whatever the URL patterns say")
+	require.False(t, shouldAttachExtraHeaders("http://127.0.0.1:9999/", inScope, rootURL), "another port on the same host is outside the scope")
 }
 
 func TestMergeRequestHeadersOverlaysExtraWithoutDroppingOthers(t *testing.T) {
