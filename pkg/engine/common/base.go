@@ -305,20 +305,28 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 	}
 }
 
-// CapResponseBody cuts a response body to the -mrs limit. The standard engine
-// reads at most BodyReadSize bytes off the wire, while the browser engines are
-// handed the body whole, so the limit has to be applied to what they write. The
-// result is copied rather than edited in place, because the caller keeps
-// parsing the response after writing it.
+// CapResponseBody cuts a response body, and the raw response dump, to the -mrs
+// limit. The standard engine reads at most BodyReadSize bytes off the wire,
+// while the browser engines are handed the body whole, so the limit has to be
+// applied to what they write. A limit of zero means an empty body, exactly what
+// the standard engine's LimitReader does with zero. The result is copied rather
+// than edited in place, because the caller keeps parsing the response after
+// writing it, and the caller's response is left untouched when nothing has to
+// be cut.
 func CapResponseBody(result *output.Result, maxBodySize int) {
-	if result == nil || result.Response == nil || maxBodySize <= 0 {
-		return
-	}
-	if len(result.Response.Body) <= maxBodySize {
+	if result == nil || result.Response == nil || maxBodySize < 0 {
 		return
 	}
 	response := *result.Response
-	response.Body = response.Body[:maxBodySize]
+	if len(response.Body) > maxBodySize {
+		response.Body = response.Body[:maxBodySize]
+	}
+	if len(response.Raw) > maxBodySize {
+		response.Raw = response.Raw[:maxBodySize]
+	}
+	if response.Body == result.Response.Body && response.Raw == result.Response.Raw {
+		return
+	}
 	result.Response = &response
 }
 
