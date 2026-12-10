@@ -924,18 +924,20 @@ func (w *mainDocWatcher) notifyChan() <-chan struct{} {
 
 // failedNow revalidates a notification against current state: true only if
 // the watched main document's failure is finalized and not since superseded or
-// retired. Safe on a nil watcher (reports false).
+// retired. The verdict and the reason are read under one hold of the lock, so
+// the reason always belongs to the failure reported: a replacement navigation
+// that fails in between cannot lend its reason to the earlier verdict. Safe on
+// a nil watcher (reports false).
 func (w *mainDocWatcher) failedNow() (bool, string) {
 	if w == nil {
 		return false, ""
 	}
 	w.mu.Lock()
-	failed := w.nav.verdict() == mdFailed
-	w.mu.Unlock()
-	if !failed {
+	defer w.mu.Unlock()
+	if w.nav.verdict() != mdFailed {
 		return false, ""
 	}
-	return true, w.failureReason()
+	return true, w.reasonLocked()
 }
 
 // sleepUnlessFailed waits d, returning errMainDocumentFailed early if a
@@ -975,14 +977,11 @@ func (w *mainDocWatcher) settledFailure(ctx context.Context) (bool, string) {
 	for {
 		w.mu.Lock()
 		pending := w.nav.failed && !w.nav.finished
-		reason := w.reason
+		reason := w.reasonLocked()
 		remaining := time.Until(w.failedAt.Add(mainDocSettleWindow))
 		w.mu.Unlock()
 		if !pending {
 			return false, ""
-		}
-		if reason == "" {
-			reason = "loadingFailed"
 		}
 		if remaining <= 0 {
 			return true, reason
@@ -995,10 +994,9 @@ func (w *mainDocWatcher) settledFailure(ctx context.Context) (bool, string) {
 	}
 }
 
-// failureReason returns the CDP errorText/blockedReason captured for the sentinel.
-func (w *mainDocWatcher) failureReason() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+// reasonLocked returns the CDP errorText/blockedReason captured for the
+// sentinel. The caller holds w.mu.
+func (w *mainDocWatcher) reasonLocked() string {
 	if w.reason == "" {
 		return "loadingFailed"
 	}
