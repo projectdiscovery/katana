@@ -21,8 +21,6 @@ var (
 	// cssImageSetRegex matches the opening of an image-set() function, with
 	// the -webkit- prefix browsers accept too
 	cssImageSetRegex = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\(`)
-	// cssStringRegex matches a quoted string with CSS escapes
-	cssStringRegex = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'`)
 	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
 	// optional whitespace, or any other character after the backslash
 	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))`)
