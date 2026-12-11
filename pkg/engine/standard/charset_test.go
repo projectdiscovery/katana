@@ -2,6 +2,7 @@ package standard
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -207,7 +208,8 @@ func newFormFillCrawler(t *testing.T, onResult func(output.Result)) *Crawler {
 		onResult = func(output.Result) {}
 	}
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:            2,
+		// a link to a page that carries a form, and the submission itself
+		MaxDepth:            3,
 		FieldScope:          "rdn",
 		BodyReadSize:        math.MaxInt,
 		Timeout:             5,
@@ -265,5 +267,56 @@ func TestCrawlSubmitsFormValuesInThePageCharset(t *testing.T) {
 		"the form value a browser submits from the GBK page")
 	for _, u := range submitted {
 		require.NotContains(t, u, "%e4%b8%ad%e6%96%87", "a UTF-8 form value is not what a GBK page submits")
+	}
+}
+
+// A form POST is written in the charset of the page that carries it, on both
+// paths that submit one: the form's own action, and a button's formaction.
+func TestCrawlSubmitsFormPostBodiesInThePageCharset(t *testing.T) {
+	const gbkValue = "\xd6\xd0\xce\xc4" // 中文 as GBK bytes
+	pages := map[string]string{
+		"/": `<html><body><a href="/plain">plain</a><a href="/faction">faction</a></body></html>`,
+		"/plain": `<html><body><form action="/post1" method="post">` +
+			`<input name="q" value="` + gbkValue + `">` +
+			`<input type="submit" value="go"></form></body></html>`,
+		"/faction": `<html><body><form action="/post1" method="post">` +
+			`<input name="q" value="` + gbkValue + `">` +
+			`<button formaction="/post2">go</button></form></body></html>`,
+	}
+
+	var (
+		mu     sync.Mutex
+		bodies = map[string][]string{}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if page, ok := pages[r.URL.Path]; ok {
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			_, _ = fmt.Fprint(w, page)
+			return
+		}
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			bodies[r.URL.Path] = append(bodies[r.URL.Path], string(body))
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	crawler := newFormFillCrawler(t, nil)
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/post1", "/post2"} {
+		require.NotEmpty(t, bodies[path], "the %s submission a browser makes from the GBK page", path)
+		for _, body := range bodies[path] {
+			require.Contains(t, strings.ToLower(body), "q=%d6%d0%ce%c4",
+				"the %s body carries the form value as the bytes of the page charset", path)
+			require.NotContains(t, strings.ToLower(body), "%e4%b8%ad%e6%96%87",
+				"a UTF-8 form body is not what a GBK page submits")
+		}
 	}
 }

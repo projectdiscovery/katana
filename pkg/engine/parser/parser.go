@@ -1117,7 +1117,10 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			if multipartWriter != nil {
 				req.Body = sb.String()
 			} else {
-				req.Body = queryValuesWriter.Encode()
+				// The data set of an ordinary form submission is written in the
+				// charset of the page that carries the form, the same way the
+				// formaction branch writes its own.
+				req.Body = navigation.EncodeFormBodyInCharset(queryValuesWriter.Encode(), resp.Charset)
 			}
 			req.Headers = make(map[string]string)
 			req.Headers["Content-Type"] = contentType
