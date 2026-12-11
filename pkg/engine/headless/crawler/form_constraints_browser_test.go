@@ -51,17 +51,19 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	t.Cleanup(l.Close)
 	c := gateCrawler(false)
 
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	t.Cleanup(func() { l.PutBrowserToPool(page) })
 	for _, id := range []string{"length", "step", "maxstep"} {
-		page, err := l.GetPageFromPool()
-		require.NoError(t, err)
-		require.NoError(t, page.Navigate(srv.URL+"/"))
-		require.NoError(t, page.WaitLoad())
+		// bounded: a navigation that never settles must fail the test, not hang it
+		loading := page.Timeout(20 * time.Second)
+		require.NoError(t, loading.Navigate(srv.URL+"/"))
+		require.NoError(t, loading.WaitLoad())
 		require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, id)))
 		require.Eventually(t, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
 			return posts["/"+id] == 1
 		}, 5*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
-		l.PutBrowserToPool(page)
 	}
 }
