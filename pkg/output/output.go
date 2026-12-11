@@ -307,29 +307,30 @@ func (w *StandardWriter) Write(result *Result) error {
 // requested URL, the one the index lists, so that the entry points at the file
 // even when the response came from a redirect target.
 func (w *StandardWriter) storeResult(result *Result) error {
+	data, err := w.formatResult(result)
+	if err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
 	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request.URL, resultAgent(result))
 	if err != nil {
 		// The result is still written to the output when its response cannot be stored.
 		gologger.Warning().Msgf("Could not store response for %s: %s\n", result.Request.URL, err)
 		return nil
 	}
-	defer func() { _ = fileWriter.Close() }()
-
-	indexName := fileName
+	if err := fileWriter.Write(data); err != nil {
+		_ = fileWriter.Close()
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := fileWriter.Close(); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
+	if err := updateIndex(w.storeResponseDir, fileName, result); err != nil {
+		return errkit.Wrap(err, "output: could not store response")
+	}
 	if absPath, err := filepath.Abs(fileName); err == nil {
 		fileName = absPath
 	}
 	result.Response.StoredResponsePath = fileName
-	data, err := w.formatResult(result)
-	if err != nil {
-		return errkit.Wrap(err, "output: could not store response")
-	}
-	if err := updateIndex(w.storeResponseDir, indexName, result); err != nil {
-		return errkit.Wrap(err, "output: could not store response")
-	}
-	if err := fileWriter.Write(data); err != nil {
-		return errkit.Wrap(err, "output: could not store response")
-	}
 	return nil
 }
 

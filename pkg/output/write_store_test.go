@@ -129,6 +129,27 @@ func TestStoreResponseReportsIndexWriteError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestStoreResponseDoesNotIndexFailedFlush(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /dev/full")
+	}
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("needs /dev/full")
+	}
+	writer, dir := storeWriter(t)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	const requested = "http://example.com/page"
+	responsePath := getResponseFileName(dir, "example.com", requested, "")
+	require.NoError(t, os.Symlink("/dev/full", responsePath))
+
+	result := redirectedResult(requested, "")
+	require.Error(t, writer.Write(result))
+	index, err := os.ReadFile(filepath.Join(dir, indexFile))
+	require.NoError(t, err)
+	require.Empty(t, index)
+	require.Empty(t, result.Response.StoredResponsePath)
+}
+
 // A result whose template renders nothing is not written, so its fields are
 // not stored either. With -sf url -ot '{{qurl}}', a URL without a query
 // renders empty, and the URL must not appear in the field file.
