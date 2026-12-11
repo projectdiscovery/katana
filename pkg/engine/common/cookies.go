@@ -25,11 +25,6 @@ func newCookieTransport(base http.RoundTripper, jar http.CookieJar) *cookieTrans
 }
 
 func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// the jar is merged into whatever the request already carries, by name: a
-	// request the crawl built has the jar's cookies on it already, and net/http
-	// copies that header onto the hop of a redirect, where it is out of date the
-	// moment the redirect sets a cookie. A cookie the jar does not know, such as
-	// one from -H, is left alone.
 	mergeCookies(req, t.jar.Cookies(req.URL))
 
 	resp, err := t.base.RoundTrip(req)
@@ -41,31 +36,32 @@ func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// mergeCookies sets the given cookies on the request by name, replacing a
-// cookie of the same name it already carries and keeping every other one in the
-// order it was in. A cookie is sent once whatever the two sources hold.
+// mergeCookies adds the jar's cookies to a request without overriding the ones
+// it already carries. A request is built with the cookies the user passed with
+// -H, net/http copies that header onto the hops of a redirect, and those cookies
+// are the user's: a server cookie of the same name does not replace one of them,
+// which would drop the session the crawl was given.
+//
+// The jar's list is added as it comes, in its order and without collapsing two
+// cookies of the same name that belong to different paths, because a server may
+// read the first one. Only a cookie the header already carries as the same name
+// and value is skipped, so nothing is sent twice.
 func mergeCookies(req *http.Request, cookies []*http.Cookie) {
 	if len(cookies) == 0 {
 		return
 	}
 	existing := req.Cookies()
-	merged := make(map[string]*http.Cookie, len(existing)+len(cookies))
-	order := make([]string, 0, len(existing)+len(cookies))
+	byName := make(map[string]bool, len(existing))
+	byPair := make(map[string]bool, len(existing))
 	for _, cookie := range existing {
-		if _, seen := merged[cookie.Name]; !seen {
-			order = append(order, cookie.Name)
-		}
-		merged[cookie.Name] = cookie
+		byName[cookie.Name] = true
+		byPair[cookie.Name+"\x00"+cookie.Value] = true
 	}
 	for _, cookie := range cookies {
-		if _, seen := merged[cookie.Name]; !seen {
-			order = append(order, cookie.Name)
+		if byName[cookie.Name] || byPair[cookie.Name+"\x00"+cookie.Value] {
+			continue
 		}
-		merged[cookie.Name] = cookie
-	}
-	req.Header.Del("Cookie")
-	for _, name := range order {
-		req.AddCookie(merged[name])
+		req.AddCookie(cookie)
 	}
 }
 

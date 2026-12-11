@@ -186,9 +186,10 @@ func TestCookieTransport_MergesIntoPopulatedJar(t *testing.T) {
 	require.Equal(t, 1, strings.Count(hop, "session=abc"))
 }
 
-// A cookie the redirect replaces is the one that reaches the hop, not the stale
-// copy the request was built with.
-func TestCookieTransport_ReplacesStaleValue(t *testing.T) {
+// The hop carries the jar as it is at that moment: a cookie the redirect
+// replaced is the value that reaches the hop, not the one the request started
+// with.
+func TestCookieTransport_UsesUpdatedJarValue(t *testing.T) {
 	recorder := &cookieRecorder{seen: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
@@ -205,17 +206,71 @@ func TestCookieTransport_ReplacesStaleValue(t *testing.T) {
 	client, jar := cookieClient(t)
 	jar.SetCookies(mustParse(t, server.URL), []*http.Cookie{{Name: "session", Value: "old", Path: "/"}})
 
-	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/redir", nil)
-	require.NoError(t, err)
-	req.AddCookie(&http.Cookie{Name: "session", Value: "old"})
-	resp, err := client.Do(req)
-	require.NoError(t, err)
+	resp := get(t, client, server.URL+"/redir")
 	defer func() { _ = resp.Body.Close() }()
 
 	hop := recorder.get("/after")
-	require.Contains(t, hop, "session=new")
-	require.NotContains(t, hop, "session=old")
-	require.Equal(t, 1, strings.Count(hop, "session="))
+	require.Equal(t, "session=new", hop, "the hop carries the cookie as the redirect left it")
+}
+
+// A cookie the user passed with -H wins over a server cookie of the same name:
+// the crawl was handed that session on purpose, and letting the server replace
+// it would drop the auth the crawl exists to use.
+func TestCookieTransport_HeaderCookieWins(t *testing.T) {
+	recorder := &cookieRecorder{seen: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
+		if r.URL.Path == "/" {
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "anon", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, _ := cookieClient(t)
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/", nil)
+	require.NoError(t, err)
+	req.AddCookie(&http.Cookie{Name: "session", Value: "user"})
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	// -H is applied to every request the crawl builds, not only the first one
+	nextReq, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/page", nil)
+	require.NoError(t, err)
+	nextReq.AddCookie(&http.Cookie{Name: "session", Value: "user"})
+	next, err := client.Do(nextReq)
+	require.NoError(t, err)
+	_ = next.Body.Close()
+
+	got := recorder.get("/page")
+	require.Equal(t, "session=user", got, "the cookie the user passed must not be replaced by the server's")
+}
+
+// Two cookies of the same name that belong to different paths are both sent, in
+// the jar's order: a server may read the first one.
+func TestCookieTransport_KeepsSameNameFromTwoPaths(t *testing.T) {
+	recorder := &cookieRecorder{seen: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, jar := cookieClient(t)
+	jar.SetCookies(mustParse(t, server.URL), []*http.Cookie{
+		{Name: "session", Value: "root", Path: "/"},
+		{Name: "session", Value: "account", Path: "/account"},
+	})
+
+	resp := get(t, client, server.URL+"/account/page")
+	_ = resp.Body.Close()
+
+	got := recorder.get("/account/page")
+	require.Contains(t, got, "session=account", "the more specific path must be sent")
+	require.Contains(t, got, "session=root", "the root path must be sent too")
 }
 
 // A cookie that came from a header rather than the jar is kept: the transport

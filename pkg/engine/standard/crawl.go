@@ -56,13 +56,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 
-	// Apply cookies
-	if c.Jar != nil {
-		cookies := c.Jar.Cookies(req.Request.URL)
-		for _, cookie := range cookies {
-			req.AddCookie(cookie)
-		}
-	}
+	// Cookies are applied by the client's cookie transport, to every request it
+	// sends: the hop of a redirect carries the jar as it is at that moment, not
+	// the copy this request was built with.
 
 	resp, err := s.HttpClient.Do(req)
 	if resp != nil {
