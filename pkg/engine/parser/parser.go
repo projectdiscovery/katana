@@ -658,9 +658,87 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
+// formDataSet collects the entries of a simulated form submission and encodes
+// them the way the form declares. The encoding is picked once, from the method
+// and the enctype, so a text/plain form is not sent as a urlencoded body.
+type formDataSet struct {
+	post      bool
+	encType   string
+	values    *urlutil.OrderedParams
+	multipart *multipart.Writer
+	textPlain []string
+	buf       strings.Builder
+}
+
+func newFormDataSet(method, encType string) *formDataSet {
+	set := &formDataSet{post: method == http.MethodPost, encType: encType}
+	set.values = urlutil.NewOrderedParams()
+	set.values.IncludeEquals = true
+	if set.post && strings.HasPrefix(encType, "multipart/") {
+		set.multipart = multipart.NewWriter(&set.buf)
+	}
+	return set
+}
+
+// isTextPlain reports whether the body is sent as text/plain, which writes the
+// entries as plain lines instead of a urlencoded query
+func (set *formDataSet) isTextPlain() bool {
+	return set.post && strings.HasPrefix(set.encType, "text/plain")
+}
+
+// set adds an entry, replacing any earlier value under the same name, as the
+// form data set keeps one value per control name
+func (set *formDataSet) set(key, value string) {
+	set.write(key, value, true)
+}
+
+// add appends an entry without replacing an existing value under that name,
+// which is how an activated submit button contributes its own pair
+func (set *formDataSet) add(key, value string) {
+	set.write(key, value, false)
+}
+
+func (set *formDataSet) write(key, value string, replace bool) {
+	if key == "" {
+		return
+	}
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.WriteField(key, value)
+	case set.isTextPlain():
+		set.textPlain = append(set.textPlain, key+"="+value)
+	case replace:
+		set.values.Set(key, value)
+	default:
+		set.values.Add(key, value)
+	}
+}
+
+// encode returns the POST body and the Content-Type that carries it
+func (set *formDataSet) encode() (string, string) {
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.Close()
+		return set.buf.String(), set.multipart.FormDataContentType()
+	case set.isTextPlain():
+		// text/plain writes each entry as name=value followed by CRLF, with
+		// no escaping and a CRLF after the last entry
+		var sb strings.Builder
+		for _, line := range set.textPlain {
+			sb.WriteString(line)
+			sb.WriteString("\r\n")
+		}
+		return sb.String(), "text/plain"
+	default:
+		return set.values.Encode(), set.encType
+	}
+}
+
 // collectFormControls returns the form field suggestions for the controls
 // associated with a form: its descendants plus any controls elsewhere in the
-// document linked via the form attribute
+// document linked via the form attribute. Only the controls a browser would
+// submit join the data set: a disabled control and an unchecked box are not
+// successful, and a checked box without a value submits "on".
 func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
@@ -674,10 +752,30 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 			switch strings.ToLower(item.AttrOr("type", "")) {
 			case "submit", "button", "image", "reset":
 				return
+			case "checkbox", "radio":
+				// an unchecked box is not successful
+				if _, checked := item.Attr("checked"); !checked {
+					return
+				}
 			}
 		}
+		// a disabled control is never successful, whether it is disabled
+		// itself or sits inside a disabled fieldset
+		if isDisabledControl(item) {
+			return
+		}
 		seen[item.Nodes[0]] = true
-		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+		field := utils.ConvertGoquerySelectionToFormField(item)
+		// a checked box without a value submits the literal "on" rather than
+		// a suggested value, which no page would send
+		if input, ok := field.(utils.FormInput); ok && input.Value == "" {
+			switch strings.ToLower(input.Type) {
+			case "checkbox", "radio":
+				input.Value = "on"
+				field = input
+			}
+		}
+		formFields = append(formFields, field)
 	}
 	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
 		add(item)
@@ -855,30 +953,12 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				if encType == "" {
 					encType = "application/x-www-form-urlencoded"
 				}
-				isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-				queryValuesWriter := urlutil.NewOrderedParams()
-				queryValuesWriter.IncludeEquals = true
-				var sb strings.Builder
-				var multipartWriter *multipart.Writer
-				if isMultipartForm {
-					multipartWriter = multipart.NewWriter(&sb)
-				}
-				writeField := func(key, value string) {
-					if key == "" {
-						return
-					}
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(key, value)
-					} else {
-						queryValuesWriter.Set(key, value)
-					}
-				}
+				body := newFormDataSet(method, encType)
 
 				formFields := collectFormControls(resp.Reader.Selection, form)
 				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
 				dataMap.Iterate(func(key, value string) bool {
-					writeField(key, value)
+					body.set(key, value)
 					return true
 				})
 				// the activated submit button contributes its own name/value,
@@ -886,11 +966,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				// (an image button submits coordinates instead, which are not simulated)
 				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(name, value)
-					} else {
-						queryValuesWriter.Add(name, value)
-					}
+					body.add(name, value)
 				}
 
 				switch method {
@@ -899,19 +975,13 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 					if err == nil {
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
-						parsed.Params = queryValuesWriter
+						parsed.Params = body.values
 						req.URL = parsed.String()
 					}
 				case http.MethodPost:
-					req.Headers = make(map[string]string)
-					if multipartWriter != nil {
-						_ = multipartWriter.Close()
-						req.Body = sb.String()
-						req.Headers["Content-Type"] = multipartWriter.FormDataContentType()
-					} else {
-						req.Body = queryValuesWriter.Encode()
-						req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
-					}
+					bodyString, contentType := body.encode()
+					req.Body = bodyString
+					req.Headers = map[string]string{"Content-Type": contentType}
 				}
 			}
 			navigationRequests = append(navigationRequests, req)
@@ -1036,30 +1106,14 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-		queryValuesWriter := urlutil.NewOrderedParams()
-		queryValuesWriter.IncludeEquals = true
-		var sb strings.Builder
-		var multipartWriter *multipart.Writer
-
-		if isMultipartForm {
-			multipartWriter = multipart.NewWriter(&sb)
-		}
+		body := newFormDataSet(method, encType)
 
 		// Get the form field suggestions for all controls associated with the form
 		formFields := collectFormControls(resp.Reader.Selection, item)
 
 		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
-			if key == "" {
-				return true
-			}
-			if isMultipartForm {
-				_ = multipartWriter.WriteField(key, value)
-			} else {
-				queryValuesWriter.Set(key, value)
-			}
+			body.set(key, value)
 			return true
 		})
 		// a plain form submission is made by its default submitter, which
@@ -1067,21 +1121,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		if submitterEntry {
 			if name, ok := submitter.Attr("name"); ok && name != "" {
 				value, _ := submitter.Attr("value")
-				if isMultipartForm {
-					_ = multipartWriter.WriteField(name, value)
-				} else {
-					queryValuesWriter.Add(name, value)
-				}
+				body.add(name, value)
 			}
-		}
-
-		// Guess content-type
-		var contentType string
-		if multipartWriter != nil {
-			_ = multipartWriter.Close()
-			contentType = multipartWriter.FormDataContentType()
-		} else {
-			contentType = encType
 		}
 
 		req := &navigation.Request{
@@ -1097,16 +1138,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		case "GET":
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
-			parsed.Params = queryValuesWriter
+			parsed.Params = body.values
 			req.URL = parsed.String()
 		case "POST":
-			if multipartWriter != nil {
-				req.Body = sb.String()
-			} else {
-				req.Body = queryValuesWriter.Encode()
-			}
-			req.Headers = make(map[string]string)
-			req.Headers["Content-Type"] = contentType
+			bodyString, contentType := body.encode()
+			req.Body = bodyString
+			req.Headers = map[string]string{"Content-Type": contentType}
 		}
 		navigationRequests = append(navigationRequests, req)
 	})
