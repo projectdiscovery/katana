@@ -147,3 +147,132 @@ func mustParse(t *testing.T, raw string) *url.URL {
 	require.NoError(t, err)
 	return parsed
 }
+
+// A crawl that already has cookies keeps them on the redirect hop, and the
+// cookie the redirect sets is added to them: net/http copies the first
+// request's Cookie header onto the hop, so a transport that only filled an
+// empty header would leave the hop with the stale set.
+func TestCookieTransport_MergesIntoPopulatedJar(t *testing.T) {
+	recorder := &cookieRecorder{seen: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
+		switch r.URL.Path {
+		case "/redir":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "abc", Path: "/"})
+			w.Header().Set("Location", "/after")
+			w.WriteHeader(http.StatusFound)
+		case "/after":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, jar := cookieClient(t)
+	jar.SetCookies(mustParse(t, server.URL), []*http.Cookie{{Name: "t", Value: "1", Path: "/"}})
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/redir", nil)
+	require.NoError(t, err)
+	req.AddCookie(&http.Cookie{Name: "t", Value: "1"})
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	hop := recorder.get("/after")
+	require.Contains(t, hop, "t=1", "the cookie the crawl already had must survive the hop")
+	require.Contains(t, hop, "session=abc", "the cookie the redirect set must reach the hop")
+	require.Equal(t, 1, strings.Count(hop, "t=1"), "no cookie is sent twice")
+	require.Equal(t, 1, strings.Count(hop, "session=abc"))
+}
+
+// A cookie the redirect replaces is the one that reaches the hop, not the stale
+// copy the request was built with.
+func TestCookieTransport_ReplacesStaleValue(t *testing.T) {
+	recorder := &cookieRecorder{seen: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
+		if r.URL.Path == "/redir" {
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "new", Path: "/"})
+			w.Header().Set("Location", "/after")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, jar := cookieClient(t)
+	jar.SetCookies(mustParse(t, server.URL), []*http.Cookie{{Name: "session", Value: "old", Path: "/"}})
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/redir", nil)
+	require.NoError(t, err)
+	req.AddCookie(&http.Cookie{Name: "session", Value: "old"})
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	hop := recorder.get("/after")
+	require.Contains(t, hop, "session=new")
+	require.NotContains(t, hop, "session=old")
+	require.Equal(t, 1, strings.Count(hop, "session="))
+}
+
+// A cookie that came from a header rather than the jar is kept: the transport
+// adds the jar to the request, it does not replace what the user asked for.
+func TestCookieTransport_KeepsHeaderCookies(t *testing.T) {
+	recorder := &cookieRecorder{seen: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r.URL.Path, r.Header.Get("Cookie"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, jar := cookieClient(t)
+	jar.SetCookies(mustParse(t, server.URL), []*http.Cookie{{Name: "jar", Value: "1", Path: "/"}})
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/page", nil)
+	require.NoError(t, err)
+	req.AddCookie(&http.Cookie{Name: "u", Value: "1"})
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	got := recorder.get("/page")
+	require.Contains(t, got, "u=1")
+	require.Contains(t, got, "jar=1")
+}
+
+// A cookie set without a path on a redirect that changes directory is stored
+// once, so the next request carries it once.
+func TestCookieTransport_NoDuplicateAfterPathChange(t *testing.T) {
+	var mu sync.Mutex
+	var cookies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cookies = append(cookies, r.Header.Get("Cookie"))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/start":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "abc"})
+			w.Header().Set("Location", "/account/login")
+			w.WriteHeader(http.StatusFound)
+		case "/account/login":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, _ := cookieClient(t)
+	resp := get(t, client, server.URL+"/start")
+	_ = resp.Body.Close()
+	next := get(t, client, server.URL+"/account/page")
+	_ = next.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, cookies, 3)
+	require.Equal(t, "session=abc", cookies[2], "the cookie is sent once on the request after the chain")
+}

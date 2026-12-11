@@ -74,10 +74,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}()
 	}
 
-	// Collect cookies from the response
-	if c.Jar != nil && resp != nil {
-		c.Jar.SetCookies(req.Request.URL, resp.Cookies())
-	}
+	// Response cookies are stored by the client's cookie transport, which sees
+	// every response including the ones inside a redirect chain; storing them
+	// here as well would file the same cookie under two paths.
 
 	rawRequestBytes, _ := req.Dump()
 	request.Raw = string(rawRequestBytes)

@@ -25,14 +25,13 @@ func newCookieTransport(base http.RoundTripper, jar http.CookieJar) *cookieTrans
 }
 
 func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// a request that already carries cookies keeps them as they are: the crawl
-	// sets the jar's cookies on the requests it builds itself, and sending the
-	// same cookie twice is worse than not sending it
-	if req.Header.Get("Cookie") == "" {
-		for _, cookie := range t.jar.Cookies(req.URL) {
-			req.AddCookie(cookie)
-		}
-	}
+	// the jar is merged into whatever the request already carries, by name: a
+	// request the crawl built has the jar's cookies on it already, and net/http
+	// copies that header onto the hop of a redirect, where it is out of date the
+	// moment the redirect sets a cookie. A cookie the jar does not know, such as
+	// one from -H, is left alone.
+	mergeCookies(req, t.jar.Cookies(req.URL))
+
 	resp, err := t.base.RoundTrip(req)
 	if resp != nil {
 		if cookies := resp.Cookies(); len(cookies) > 0 {
@@ -40,6 +39,34 @@ func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return resp, err
+}
+
+// mergeCookies sets the given cookies on the request by name, replacing a
+// cookie of the same name it already carries and keeping every other one in the
+// order it was in. A cookie is sent once whatever the two sources hold.
+func mergeCookies(req *http.Request, cookies []*http.Cookie) {
+	if len(cookies) == 0 {
+		return
+	}
+	existing := req.Cookies()
+	merged := make(map[string]*http.Cookie, len(existing)+len(cookies))
+	order := make([]string, 0, len(existing)+len(cookies))
+	for _, cookie := range existing {
+		if _, seen := merged[cookie.Name]; !seen {
+			order = append(order, cookie.Name)
+		}
+		merged[cookie.Name] = cookie
+	}
+	for _, cookie := range cookies {
+		if _, seen := merged[cookie.Name]; !seen {
+			order = append(order, cookie.Name)
+		}
+		merged[cookie.Name] = cookie
+	}
+	req.Header.Del("Cookie")
+	for _, name := range order {
+		req.AddCookie(merged[name])
+	}
 }
 
 // CloseIdleConnections passes the call through to the transport underneath.
