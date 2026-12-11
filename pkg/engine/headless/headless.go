@@ -217,6 +217,17 @@ func (h *Headless) Crawl(URL string) error {
 	return errors.Join(errs...)
 }
 
+// pageMaxTimeout is how long one page operation may take. -timeout is the
+// crawl's per-request timeout in the other engines; the headless engine passed a
+// fixed 30s and never read the option, so -timeout had no effect on a page load.
+// A value of zero or less leaves the engine's own default in place.
+func pageMaxTimeout(options *types.Options) time.Duration {
+	if options == nil || options.Timeout <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(options.Timeout) * time.Second
+}
+
 // crawlAs crawls URL as identity a, one of agents identities.
 func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header, diagnosticsDir string) error {
 	dedupScope := a.dedupScope(agents)
@@ -239,7 +250,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		UserDataDir:             h.options.Options.ChromeDataDir,
 		Proxy:                   h.options.Options.Proxy,
 		MaxBrowsers:             1,
-		PageMaxTimeout:          30 * time.Second,
+		PageMaxTimeout:          pageMaxTimeout(h.options.Options),
 		ScopeValidator:          scopeValidator,
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
