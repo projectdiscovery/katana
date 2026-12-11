@@ -19,10 +19,49 @@ func TestParseHostHeaders(t *testing.T) {
 	require.Nil(t, h.For("https://example.org/"))
 	require.Nil(t, HostHeaders(nil).For("https://example.com/"))
 
-	for _, bad := range []string{"Cookie: a=b", "example.com=Cookie", "=Cookie: a", "example.com:443=Cookie: a", "https://example.com=Cookie: a", "example.com=: a"} {
+	for _, bad := range []string{
+		"Cookie: session=super-secret-value",
+		"Authorization: Bearer super-secret-value",
+		"example.com=Cookie super-secret-value",
+		"=Cookie: super-secret-value",
+		"example.com:443=Cookie: super-secret-value",
+		"https://example.com=Cookie: super-secret-value",
+		"example.com=: super-secret-value",
+	} {
 		_, err := ParseHostHeaders([]string{bad})
 		require.Error(t, err, bad)
+		require.NotContains(t, err.Error(), "super-secret-value", "parse errors must not echo raw secret values")
 	}
+}
+
+func TestWithHostHeaders(t *testing.T) {
+	t.Run("empty host returns extra unchanged", func(t *testing.T) {
+		extra := map[string]string{"X-Global": "1"}
+		got := WithHostHeaders(extra, nil, map[string]string{"Cookie": "site=1"})
+		require.Equal(t, extra, got)
+	})
+
+	t.Run("preserves site cookies when extra and host both carry Cookie", func(t *testing.T) {
+		existing := map[string]string{"Cookie": "site=1; sid=site"}
+		extra := map[string]string{"Cookie": "global=2", "X-Global": "keep"}
+		host := map[string]string{"Cookie": "sid=host; tenant=3"}
+
+		got := WithHostHeaders(extra, host, existing)
+		require.Equal(t, "site=1; global=2; sid=host; tenant=3", got["Cookie"])
+		require.Equal(t, "keep", got["X-Global"])
+	})
+
+	t.Run("case-insensitive cookie merge and non-cookie override", func(t *testing.T) {
+		existing := map[string]string{"cookie": "site=1", "Authorization": "Basic orig"}
+		extra := map[string]string{"cookie": "sid=extra", "authorization": "Bearer global"}
+		host := map[string]string{"Cookie": "sid=host", "Authorization": "Bearer host"}
+
+		got := WithHostHeaders(extra, host, existing)
+		require.Equal(t, "site=1; sid=host", got["Cookie"])
+		require.NotContains(t, got, "cookie")
+		require.Equal(t, "Bearer host", got["Authorization"])
+		require.NotContains(t, got, "authorization")
+	})
 }
 
 func TestMergeHeaderValue(t *testing.T) {

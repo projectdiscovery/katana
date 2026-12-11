@@ -1158,7 +1158,7 @@ func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchReques
 	if !utils.SameOrigin(s.URL.String(), e.Request.URL) && !c.ValidateScope(e.Request.URL, s.Hostname) {
 		extra = nil
 	}
-	extra = withHostHeaders(extra, c.HostHeaders.For(e.Request.URL), e.Request.Headers)
+	extra = utils.WithHostHeaders(extra, c.HostHeaders.For(e.Request.URL), networkHeadersToMap(e.Request.Headers))
 	if len(extra) == 0 {
 		return FetchContinueRequest(page, e)
 	}
@@ -1196,33 +1196,15 @@ func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchReques
 	return FetchContinueRequest(page, e)
 }
 
-// withHostHeaders returns extra with the -host-header values for the request
-// on top. A Cookie value is joined to the one the request already carries.
-func withHostHeaders(extra, host map[string]string, existing proto.NetworkHeaders) map[string]string {
-	if len(host) == 0 {
-		return extra
+func networkHeadersToMap(existing proto.NetworkHeaders) map[string]string {
+	if len(existing) == 0 {
+		return nil
 	}
-	merged := make(map[string]string, len(extra)+len(host))
-	for k, v := range extra {
-		merged[k] = v
+	out := make(map[string]string, len(existing))
+	for name, value := range existing {
+		out[name] = value.Str()
 	}
-	for k, v := range host {
-		current, ok := lookupFold(merged, k)
-		if !ok {
-			for name, value := range existing {
-				if strings.EqualFold(name, k) {
-					current = value.Str()
-				}
-			}
-		}
-		for name := range merged {
-			if strings.EqualFold(name, k) {
-				delete(merged, name)
-			}
-		}
-		merged[k] = utils.MergeHeaderValue(k, current, v)
-	}
-	return merged
+	return out
 }
 
 func lookupFold(m map[string]string, key string) (string, bool) {

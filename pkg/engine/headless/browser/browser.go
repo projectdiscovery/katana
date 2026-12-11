@@ -823,7 +823,7 @@ func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRe
 	if !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
 		headers = nil
 	}
-	headers = withHostHeaders(headers, b.launcher.opts.HostHeaders.For(e.Request.URL), e.Request.Headers)
+	headers = utils.WithHostHeaders(headers, b.launcher.opts.HostHeaders.For(e.Request.URL), networkHeadersToMap(e.Request.Headers))
 	if len(headers) == 0 {
 		return fetchContinueRequest(page, e)
 	}

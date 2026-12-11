@@ -72,3 +72,34 @@ func MergeHeaderValue(name, existing, added string) string {
 	}
 	return strings.Join(append(kept, added), "; ")
 }
+
+// WithHostHeaders returns extra with the -host-header values for the request
+// on top. Cookie values are merged across existing, extra, and host so site
+// cookies already on the request are preserved even when extra also carries
+// Cookie.
+func WithHostHeaders(extra, host, existing map[string]string) map[string]string {
+	if len(host) == 0 {
+		return extra
+	}
+	merged := make(map[string]string, len(extra)+len(host))
+	for k, v := range extra {
+		merged[k] = v
+	}
+	for k, v := range host {
+		current := ""
+		for name, value := range existing {
+			if strings.EqualFold(name, k) {
+				current = value
+				break
+			}
+		}
+		for name, value := range merged {
+			if strings.EqualFold(name, k) {
+				current = MergeHeaderValue(k, current, value)
+				delete(merged, name)
+			}
+		}
+		merged[k] = MergeHeaderValue(k, current, v)
+	}
+	return merged
+}

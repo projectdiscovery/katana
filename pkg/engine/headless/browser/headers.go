@@ -96,32 +96,13 @@ func isFetchRequestStage(e *proto.FetchRequestPaused) bool {
 	return e != nil && e.ResponseStatusCode == nil && e.ResponseErrorReason == ""
 }
 
-// withHostHeaders returns extra with the -host-header values for the request
-// on top. A Cookie value is joined to the one the request already carries.
-func withHostHeaders(extra, host map[string]string, existing proto.NetworkHeaders) map[string]string {
-	if len(host) == 0 {
-		return extra
+func networkHeadersToMap(existing proto.NetworkHeaders) map[string]string {
+	if len(existing) == 0 {
+		return nil
 	}
-	merged := make(map[string]string, len(extra)+len(host))
-	for name, value := range extra {
-		merged[name] = value
+	out := make(map[string]string, len(existing))
+	for name, value := range existing {
+		out[name] = value.Str()
 	}
-	for name, value := range host {
-		current := ""
-		for k, v := range merged {
-			if strings.EqualFold(k, name) {
-				current = v
-				delete(merged, k)
-			}
-		}
-		if current == "" {
-			for k, v := range existing {
-				if strings.EqualFold(k, name) {
-					current = v.Str()
-				}
-			}
-		}
-		merged[name] = utils.MergeHeaderValue(name, current, value)
-	}
-	return merged
+	return out
 }
