@@ -39,6 +39,10 @@ func TestHostHeadersGoToTheirHostOnly(t *testing.T) {
 
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record(r)
+		if r.URL.Path == "/hop.js" {
+			http.Redirect(w, r, fmt.Sprintf("http://localhost:%d/landed.js", thirdPort), http.StatusFound)
+			return
+		}
 		if r.URL.Path == "/local.js" {
 			w.Header().Set("Content-Type", "application/javascript")
 			_, _ = fmt.Fprint(w, "var y = 1;")
@@ -46,7 +50,7 @@ func TestHostHeadersGoToTheirHostOnly(t *testing.T) {
 		}
 		http.SetCookie(w, &http.Cookie{Name: "site", Value: "x", Path: "/"})
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = fmt.Fprintf(w, `<html><body><script src="/local.js"></script><script src="http://localhost:%d/third.js"></script></body></html>`, thirdPort)
+		_, _ = fmt.Fprintf(w, `<html><body><script src="/local.js"></script><script src="/hop.js"></script><script src="http://localhost:%d/third.js"></script></body></html>`, thirdPort)
 	}))
 	defer site.Close()
 
@@ -63,7 +67,7 @@ func TestHostHeadersGoToTheirHostOnly(t *testing.T) {
 		Headless:          true,
 		HeadlessNoSandbox: true,
 		Silent:            true,
-		HostHeaders:       []string{"localhost=X-Tenant: b", "127.0.0.1=Cookie: tenant=a"},
+		HostHeaders:       []string{"localhost=X-Tenant: b", "127.0.0.1=Cookie: tenant=a", "127.0.0.1=X-Site: a"},
 		OnResult:          func(output.Result) {},
 	})
 	require.NoError(t, err)
@@ -83,4 +87,8 @@ func TestHostHeadersGoToTheirHostOnly(t *testing.T) {
 	require.Contains(t, got, "/local.js", "the site's own script was not requested")
 	require.Contains(t, got["/local.js"].Get("Cookie"), "site=x", "the site's own cookie must be kept")
 	require.Contains(t, got["/local.js"].Get("Cookie"), "tenant=a")
+	require.Equal(t, "a", got["/hop.js"].Get("X-Site"))
+	require.Contains(t, got, "/landed.js", "the redirect to the other host was not followed")
+	require.Empty(t, got["/landed.js"].Get("X-Site"), "a host header must not follow a redirect to another host")
+	require.Equal(t, "b", got["/landed.js"].Get("X-Tenant"), "the redirect target gets its own host headers")
 }
