@@ -134,6 +134,10 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		matched := strings.EqualFold(hostname, rootHostname)
 		return matched, nil
 	}
+	// an IP root has no domain name, so no host name is in its rdn or dn scope
+	if net.ParseIP(rootHostname) != nil {
+		return false, nil
+	}
 
 	rdn, dn, err := getDomainRDNandRDN(rootHostname)
 	if err != nil {
@@ -141,6 +145,11 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	}
 	switch m.fieldScope {
 	case dnDnsScopeField:
+		// a root without a public suffix (localhost) has no keyword, and an
+		// empty keyword would match every host
+		if dn == "" {
+			return matchesDomainOrSubdomain(hostname, rdn), nil
+		}
 		// dn is a domain-name keyword scope (see the -field-scope docs): any host
 		// whose name contains the keyword is in scope. DNS is case-insensitive, so
 		// compare without regard to case (the fqdn path above already uses EqualFold).

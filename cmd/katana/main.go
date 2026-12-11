@@ -153,6 +153,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.StringVar(&options.Proxy, "proxy", "", "http/socks5 proxy to use"),
 		flagSet.BoolVarP(&options.TechDetect, "tech-detect", "td", false, "enable technology detection"),
 		flagSet.StringSliceVarP(&options.CustomHeaders, "headers", "H", nil, "custom header/cookie to include in all http request in header:value format (file)", goflags.FileStringSliceOptions),
+		flagSet.StringSliceVar(&options.HostHeaders, "host-header", nil, "custom header/cookie sent only to one exact host, in host=header:value format (file)", goflags.FileStringSliceOptions),
 		flagSet.StringVar(&cfgFile, "config", "", "path to the katana configuration file"),
 		flagSet.StringVarP(&options.FormConfig, "form-config", "fc", "", "path to custom form configuration file"),
 		flagSet.StringVarP(&options.FieldConfig, "field-config", "flc", "", "path to custom field configuration file"),
@@ -377,14 +378,15 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		for range c {
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
-			if err := runner.Close(); err != nil {
-				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
-			}
-
+			// describe the crawl before closing the runner releases it
 			gologger.Info().Msgf("Creating resume file: %s\n", resumeFilename)
 			err := runner.SaveState(resumeFilename)
 			if err != nil {
 				gologger.Error().Msgf("Couldn't create resume file: %s\n", err)
+			}
+
+			if err := runner.Close(); err != nil {
+				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
 			os.Exit(0)

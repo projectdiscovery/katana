@@ -46,6 +46,7 @@ func NewResponseParser() *Parser {
 		{headerParser, headerContentLocationParser},
 		{headerParser, headerLinkParser},
 		{headerParser, headerRefreshParser},
+		{headerParser, headerReportingParser},
 
 		// Body based parsers
 		{bodyParser, bodyATagParser},
@@ -174,7 +175,7 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 		if !ok {
 			continue
 		}
-		base, err := url.Parse(resp.AbsoluteURL(href))
+		base, err := url.Parse(resp.DocumentURL(href))
 		if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
 			return requestURL
 		}
@@ -226,15 +227,25 @@ func documentResponse(resp *navigation.Response) *navigation.Response {
 }
 
 // documentURL resolves a reference found in the HTML of resp against the
-// document base URL.
+// document base URL. A URL a script built must use scriptRequest instead,
+// because its query goes out as UTF-8 rather than in the page's charset.
 func documentURL(path string, resp *navigation.Response) string {
-	return documentResponse(resp).AbsoluteURL(path)
+	return documentResponse(resp).DocumentURL(path)
 }
 
 // newDocumentRequest returns a navigation request for a reference found in
-// the HTML of resp, resolved against the document base URL.
+// the HTML of resp, resolved against the document base URL. A URL a script
+// built must use newScriptRequest instead, because a browser writes its query
+// as UTF-8 whatever the charset of the page it was found on.
 func newDocumentRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
 	return navigation.NewNavigationRequestURLFromResponse(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
+}
+
+// newScriptRequest returns a navigation request for a URL a script built, such
+// as a fetch() target mined from a script, whose query a browser sends as UTF-8
+// whatever the charset of the page the script came from.
+func newScriptRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
+	return navigation.NewScriptNavigationRequestURL(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
 }
 
 // -------------------------------------------------------------------------
@@ -283,6 +294,28 @@ func headerRefreshParser(resp *navigation.Response) (navigationRequests []*navig
 		return
 	}
 	navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(values, resp.Resp.Request.URL.String(), "header", "refresh", resp))
+	return
+}
+
+// headerReportingParser parses the endpoints that browsers send CSP
+// violation and other reports to
+func headerReportingParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	add := func(values []string, attribute string) {
+		for _, value := range values {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", attribute, resp))
+		}
+	}
+	for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+		for _, header := range resp.Resp.Header.Values(name) {
+			add(utils.ParseCSPReportURIs(header), strings.ToLower(name))
+		}
+	}
+	for _, header := range resp.Resp.Header.Values("Report-To") {
+		add(utils.ParseReportToURLs(header), "report-to")
+	}
+	for _, header := range resp.Resp.Header.Values("Reporting-Endpoints") {
+		add(utils.ParseReportingEndpoints(header), "reporting-endpoints")
+	}
 	return
 }
 
@@ -658,6 +691,123 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
+// formEncoding canonicalizes a form's enctype to the encoding the body is
+// written in. A browser understands three of them and sends a form urlencoded
+// for any other value.
+func formEncoding(encType string) string {
+	mediaType := encType
+	if i := strings.IndexByte(mediaType, ';'); i >= 0 {
+		mediaType = mediaType[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/plain":
+		return "text/plain"
+	case "multipart/form-data":
+		return "multipart/form-data"
+	default:
+		return "application/x-www-form-urlencoded"
+	}
+}
+
+// formDataSet collects the entries of a simulated form submission and encodes
+// them in the encoding the form declares. The encoding is picked once, from the
+// method and the enctype, so a text/plain form is not sent as a urlencoded body.
+type formDataSet struct {
+	post      bool
+	encoding  string
+	encType   string
+	values    *urlutil.OrderedParams
+	multipart *multipart.Writer
+	textPlain []string
+	charset   string
+	buf       strings.Builder
+}
+
+func newFormDataSet(method, encType string) *formDataSet {
+	encoding := formEncoding(encType)
+	set := &formDataSet{post: method == http.MethodPost, encoding: encoding, encType: encType}
+	set.values = urlutil.NewOrderedParams()
+	set.values.IncludeEquals = true
+	// the header carries the form's own enctype when it is one a browser
+	// understands, and the urlencoded default otherwise
+	if encoding == "application/x-www-form-urlencoded" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(encType)), encoding) {
+		set.encType = encoding
+	}
+	if set.post && encoding == "multipart/form-data" {
+		set.multipart = multipart.NewWriter(&set.buf)
+	}
+	return set
+}
+
+// isTextPlain reports whether the body is sent as text/plain, which writes the
+// entries as plain lines instead of a urlencoded query
+func (set *formDataSet) isTextPlain() bool {
+	return set.post && set.encoding == "text/plain"
+}
+
+// set adds an entry, replacing any earlier value under the same name, as the
+// form data set keeps one value per control name
+func (set *formDataSet) set(key, value string) {
+	set.write(key, value, true)
+}
+
+// add appends an entry without replacing an existing value under that name,
+// which is how an activated submit button contributes its own pair
+func (set *formDataSet) add(key, value string) {
+	set.write(key, value, false)
+}
+
+func (set *formDataSet) write(key, value string, replace bool) {
+	if key == "" {
+		return
+	}
+	// a multipart or text/plain body carries the bytes themselves, so the
+	// conversion to the submission charset happens here; a urlencoded data set
+	// is converted once it has been escaped, in encode
+	if set.multipart != nil || set.isTextPlain() {
+		key = navigation.TextInCharset(key, set.charset)
+		value = navigation.TextInCharset(value, set.charset)
+	}
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.WriteField(key, value)
+	case set.isTextPlain():
+		set.textPlain = append(set.textPlain, normalizeLineBreaks(key)+"="+normalizeLineBreaks(value))
+	case replace:
+		set.values.Set(key, value)
+	default:
+		set.values.Add(key, value)
+	}
+}
+
+// normalizeLineBreaks turns a lone CR or LF into the CRLF a text/plain body
+// separates its entries with, keeping an existing pair as it is
+func normalizeLineBreaks(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+	return strings.ReplaceAll(value, "\n", "\r\n")
+}
+
+// encode returns the POST body and the Content-Type that carries it
+func (set *formDataSet) encode() (string, string) {
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.Close()
+		return set.buf.String(), set.multipart.FormDataContentType()
+	case set.isTextPlain():
+		// text/plain writes each entry as name=value followed by CRLF, with
+		// no escaping and a CRLF after the last entry
+		var sb strings.Builder
+		for _, line := range set.textPlain {
+			sb.WriteString(line)
+			sb.WriteString("\r\n")
+		}
+		return sb.String(), set.encType
+	default:
+		return navigation.EncodeFormBodyInCharset(set.values.Encode(), set.charset), set.encType
+	}
+}
+
 // collectFormControls returns the form field suggestions for the controls
 // associated with a form: its descendants plus any controls elsewhere in the
 // document linked via the form attribute
@@ -855,30 +1005,13 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				if encType == "" {
 					encType = "application/x-www-form-urlencoded"
 				}
-				isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-				queryValuesWriter := urlutil.NewOrderedParams()
-				queryValuesWriter.IncludeEquals = true
-				var sb strings.Builder
-				var multipartWriter *multipart.Writer
-				if isMultipartForm {
-					multipartWriter = multipart.NewWriter(&sb)
-				}
-				writeField := func(key, value string) {
-					if key == "" {
-						return
-					}
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(key, value)
-					} else {
-						queryValuesWriter.Set(key, value)
-					}
-				}
+				body := newFormDataSet(method, encType)
+				body.charset = formSubmissionCharset(form, resp)
 
 				formFields := collectFormControls(resp.Reader.Selection, form)
 				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
 				dataMap.Iterate(func(key, value string) bool {
-					writeField(key, value)
+					body.set(key, value)
 					return true
 				})
 				// the activated submit button contributes its own name/value,
@@ -886,11 +1019,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				// (an image button submits coordinates instead, which are not simulated)
 				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(name, value)
-					} else {
-						queryValuesWriter.Add(name, value)
-					}
+					body.add(name, value)
 				}
 
 				switch method {
@@ -899,25 +1028,38 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 					if err == nil {
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
-						parsed.Params = queryValuesWriter
-						req.URL = parsed.String()
+						parsed.Params = body.values
+						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
 					}
 				case http.MethodPost:
-					req.Headers = make(map[string]string)
-					if multipartWriter != nil {
-						_ = multipartWriter.Close()
-						req.Body = sb.String()
-						req.Headers["Content-Type"] = multipartWriter.FormDataContentType()
-					} else {
-						req.Body = queryValuesWriter.Encode()
-						req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
-					}
+					bodyString, contentType := body.encode()
+					req.Body = bodyString
+					req.Headers = map[string]string{"Content-Type": contentType}
 				}
 			}
 			navigationRequests = append(navigationRequests, req)
 		})
 		return
 	}
+}
+
+// formSubmissionCharset returns the charset a form is submitted in: the first
+// charset its accept-charset attribute names that this build knows, and the
+// charset of the page when it names none.
+//
+// The data set is written in that charset, while the action reference is
+// resolved in the charset of the page, which is why the two are separate.
+func formSubmissionCharset(form *goquery.Selection, resp *navigation.Response) string {
+	if form != nil {
+		if accept, ok := form.Attr("accept-charset"); ok {
+			for _, label := range strings.Fields(accept) {
+				if name, known := navigation.KnownCharset(label); known {
+					return name
+				}
+			}
+		}
+	}
+	return resp.Charset
 }
 
 // bodyHtmlManifestTagParser parses body manifest tag from response
@@ -1036,30 +1178,17 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-		queryValuesWriter := urlutil.NewOrderedParams()
-		queryValuesWriter.IncludeEquals = true
-		var sb strings.Builder
-		var multipartWriter *multipart.Writer
-
-		if isMultipartForm {
-			multipartWriter = multipart.NewWriter(&sb)
-		}
-
+		body := newFormDataSet(method, encType)
+		// the data set is written in the charset of the form, which its
+		// accept-charset can override; the action reference is resolved in the
+		// charset of the page, which is why the two are separate
+		body.charset = formSubmissionCharset(item, resp)
 		// Get the form field suggestions for all controls associated with the form
 		formFields := collectFormControls(resp.Reader.Selection, item)
 
 		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
-			if key == "" {
-				return true
-			}
-			if isMultipartForm {
-				_ = multipartWriter.WriteField(key, value)
-			} else {
-				queryValuesWriter.Set(key, value)
-			}
+			body.set(key, value)
 			return true
 		})
 		// a plain form submission is made by its default submitter, which
@@ -1067,21 +1196,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		if submitterEntry {
 			if name, ok := submitter.Attr("name"); ok && name != "" {
 				value, _ := submitter.Attr("value")
-				if isMultipartForm {
-					_ = multipartWriter.WriteField(name, value)
-				} else {
-					queryValuesWriter.Add(name, value)
-				}
+				body.add(name, value)
 			}
-		}
-
-		// Guess content-type
-		var contentType string
-		if multipartWriter != nil {
-			_ = multipartWriter.Close()
-			contentType = multipartWriter.FormDataContentType()
-		} else {
-			contentType = encType
 		}
 
 		req := &navigation.Request{
@@ -1097,16 +1213,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		case "GET":
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
-			parsed.Params = queryValuesWriter
-			req.URL = parsed.String()
+			parsed.Params = body.values
+			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
 		case "POST":
-			if multipartWriter != nil {
-				req.Body = sb.String()
-			} else {
-				req.Body = queryValuesWriter.Encode()
-			}
-			req.Headers = make(map[string]string)
-			req.Headers["Content-Type"] = contentType
+			bodyString, contentType := body.encode()
+			req.Body = bodyString
+			req.Headers = map[string]string{"Content-Type": contentType}
 		}
 		navigationRequests = append(navigationRequests, req)
 	})
@@ -1122,10 +1234,19 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		// a refresh target is a URL of any shape, "0; url=/next" included,
 		// which the endpoint regex does not match without a file extension
-		if equiv, _ := item.Attr("http-equiv"); strings.EqualFold(strings.TrimSpace(equiv), "refresh") {
+		equiv, _ := item.Attr("http-equiv")
+		equiv = strings.TrimSpace(equiv)
+		if strings.EqualFold(equiv, "refresh") {
 			if target := utils.ParseRefreshTag(header); target != "" {
 				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "refresh", resp))
 				return
+			}
+		}
+		// browsers ignore report-uri in a meta policy, but the server-side
+		// endpoint it names is real
+		if strings.EqualFold(equiv, "content-security-policy") || strings.EqualFold(equiv, "content-security-policy-report-only") {
+			for _, target := range utils.ParseCSPReportURIs(header) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", strings.ToLower(equiv), resp))
 			}
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)
@@ -1181,7 +1302,7 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 
 		endpoints := utils.ExtractRelativeEndpoints(text)
 		for _, item := range endpoints {
-			navigationRequests = append(navigationRequests, newDocumentRequest(item, "script", "text", resp))
+			navigationRequests = append(navigationRequests, newScriptRequest(item, "script", "text", resp))
 		}
 	})
 	return
@@ -1198,7 +1319,7 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
 }
@@ -1221,7 +1342,7 @@ func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests 
 		return sourceMapEndpoints(data, resp)
 	}
 	return []*navigation.Request{
-		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+		navigation.NewScriptNavigationRequestURL(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
 	}
 }
 
@@ -1251,13 +1372,17 @@ func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationReque
 	source := resp.Resp.Request.URL.String()
 	for _, content := range contents {
 		for _, item := range utils.ExtractRelativeEndpoints(content) {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, source, "sourcemap", "regex", resp))
 		}
 	}
 	return
 }
 
 // openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+// An OpenAPI document is a document, not a script: the URLs it lists are
+// written in the document, so they keep the document rule and the charset of
+// the page that served them, even though they look like the script-derived
+// endpoints the parsers above mine.
 func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
@@ -1283,13 +1408,16 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+// A WebSocket URL is a URL a script builds, and the URL standard writes the
+// query of one as UTF-8 whatever charset the page that carried the script was
+// served in, so it takes the script path and not the document one.
 func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
 	}
 	source := resp.Resp.Request.URL.String()
 	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(endpoint, source, "websocket", "url", resp))
 	}
 	return
 }
@@ -1309,59 +1437,15 @@ func isJavaScriptContentType(contentType string) bool {
 	return false
 }
 
-// isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
-// for endpoints. Anything else is binary as far as this parser is concerned.
-//
-// Suffixes "+xml" / "+json" cover types such as image/svg+xml deliberately: an
-// SVG is XML text carrying href/xlink:href and possibly a <script>, so it is a
-// real endpoint source despite the image/ prefix.
-func isTextualMediaType(mediaType string) bool {
-	mediaType = strings.ToLower(mediaType)
-	if strings.HasPrefix(mediaType, "text/") {
-		return true
-	}
-	switch mediaType {
-	case "application/javascript", "application/x-javascript", "application/ecmascript",
-		"application/json", "application/xml", "application/xhtml+xml":
-		return true
-	}
-	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
-}
-
 // isTextualResponse reports whether resp's body should be regex-scraped for
-// endpoints.
-//
-// The declared Content-Type decides it when there is one. When the server sent
-// NONE -- or the generic application/octet-stream, which means the same thing
-// in practice -- the body is sniffed rather than skipped: an untyped response
-// is common on embedded servers and appliance interfaces, and refusing to scrape
-// those would trade one silent coverage gap for another. http.DetectContentType
-// identifies binary formats from their magic bytes, which is what this gate
-// actually needs to exclude.
+// endpoints. The media type decides it, and a response that declares no usable
+// type is sniffed from its bytes; utils.IsTextualBody owns both readings.
 func isTextualResponse(resp *navigation.Response) bool {
 	if resp == nil || resp.Resp == nil {
 		return false
 	}
-	mediaType, _, err := mime.ParseMediaType(resp.Resp.Header.Get("Content-Type"))
-	if err != nil || mediaType == "" || strings.EqualFold(mediaType, "application/octet-stream") {
-		if resp.Body == "" {
-			return false
-		}
-		body := resp.Body
-		if len(body) > sniffLen {
-			body = body[:sniffLen]
-		}
-		mediaType, _, err = mime.ParseMediaType(http.DetectContentType([]byte(body)))
-		if err != nil {
-			return false
-		}
-	}
-	return isTextualMediaType(mediaType)
+	return utils.IsTextualBody(resp.Body, resp.Resp.Header.Get("Content-Type"))
 }
-
-// sniffLen is the prefix http.DetectContentType examines; anything beyond it is
-// ignored by the algorithm, so there is no reason to copy more.
-const sniffLen = 512
 
 // bodyScrapeEndpointsParser parses scraped URLs from HTML body
 func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
@@ -1383,7 +1467,7 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 
 	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
 	for _, item := range endpoints {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
 	return
 }
@@ -1411,7 +1495,7 @@ func customFieldRegexParser(resp *navigation.Response) (navigationRequests []*na
 			}
 
 			for _, match := range matches {
-				if len(match) < (v.Group + 1) {
+				if v.Group < 0 || len(match) < (v.Group+1) {
 					continue
 				}
 				matchString := match[v.Group]

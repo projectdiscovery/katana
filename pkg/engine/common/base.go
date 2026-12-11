@@ -23,7 +23,9 @@ import (
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
+	"github.com/projectdiscovery/katana/pkg/utils/filters"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/rod"
@@ -48,8 +50,16 @@ type hostBackoff struct {
 
 const hostBackoffsCacheSize = 10000
 
+// maxCycleScanURLLength bounds the url handed to the cycle check. That check
+// looks for a repeating sequence in time quadratic in the url, which costs about
+// ten milliseconds at this length and about a minute at a quarter of a
+// megabyte, so a longer url is enqueued instead of scanned. It is still
+// deduplicated, and a url past MaxChromeURLLength is dropped without a scan.
+const maxCycleScanURLLength = 4096
+
 type Shared struct {
 	Headers           map[string]string
+	HostHeaders       utils.HostHeaders
 	KnownFiles        *files.KnownFiles
 	Options           *types.CrawlerOptions
 	Jar               *httputil.CookieJar
@@ -60,6 +70,9 @@ type Shared struct {
 	blockWarned       sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
+	// checkpoint records the crawl sessions for resuming, nil unless the
+	// engine enabled it
+	checkpoint *checkpointer
 }
 
 // NewShared creates a new Shared instance with the provided crawler options.
@@ -70,8 +83,13 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create backoff cache")
 	}
+	hostHeaders, err := utils.ParseHostHeaders(options.Options.HostHeaders)
+	if err != nil {
+		return nil, err
+	}
 	shared := &Shared{
 		Headers:      options.Options.ParseCustomHeaders(),
+		HostHeaders:  hostHeaders,
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
@@ -119,8 +137,24 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 // extracting and enqueuing parent directory paths.
 // Out-of-scope URLs are sent to output if DisplayOutScope is enabled.
 func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.Request) {
+	if s.checkpoint != nil {
+		// a checkpoint is not taken between a URL being marked seen and its
+		// request being queued
+		s.checkpoint.capture.RLock()
+		defer s.checkpoint.capture.RUnlock()
+	}
 	for _, nr := range navigationRequests {
 		if nr.URL == "" || !utils.IsURL(nr.URL) {
+			if s.Options.Options.OnSkipURL != nil {
+				s.Options.Options.OnSkipURL(nr.URL)
+			}
+			continue
+		}
+
+		// A host the -exclude policy denies is never requested, wherever it was
+		// discovered. The seed targets are checked in the runner; this is the
+		// gate for every link, redirect and form action the crawl uncovers.
+		if !ValidateNetworkPolicy(s.Options.NetworkPolicy, nr.URL) {
 			if s.Options.Options.OnSkipURL != nil {
 				s.Options.Options.OnSkipURL(nr.URL)
 			}
@@ -197,11 +231,23 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) && len(nr.CustomFields) == 0 {
 			continue
 		}
+		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
-		if s.Options.UniqueFilter.IsCycle(nr.RequestURL()) {
+		// a url past Chrome's own limit is a cycle, and that check is constant
+		// time, so it stays outside the bound on the scan below
+		if len(nr.URL) > filters.MaxChromeURLLength {
+			continue
+		}
+		// the cycle scan looks for a repeating sequence in time quadratic in
+		// the url: about ten milliseconds at four kilobytes and about a minute
+		// at a quarter of a megabyte, so it runs only on urls short enough to
+		// be a loop the crawl could follow. The body is not part of it, a long
+		// form body says nothing about a crawl loop, so a request with a long
+		// body still has its url checked.
+		if len(nr.URL) <= maxCycleScanURLLength && s.Options.UniqueFilter.IsCycle(nr.URL) {
 			continue
 		}
 
@@ -241,6 +287,7 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 		if !s.Options.UniqueFilter.UniqueURL(checkURL) {
 			continue
 		}
+		s.markVisited(queue, checkURL)
 		if !s.ValidateScope(extractedParentURL, nr.RootHostname) {
 			continue
 		}
@@ -267,6 +314,31 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 // ValidateScope checks whether a given URL is within the allowed crawling scope
 // based on the configured scope rules and the root hostname.
 // Returns true if the URL passes scope validation, false otherwise.
+// ValidateNetworkPolicy checks the host (with port, if present) of rawURL
+// against np so -exclude matches hosts rather than URL paths.
+func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool {
+	if np == nil {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return np.Validate(rawURL)
+	}
+	if !np.Validate(u.Host) {
+		return false
+	}
+	// networkpolicy.Validate short-circuits bare IP literals via its CIDR
+	// ranger without checking regex DenyRules; check DenyRules directly so
+	// regex exclusions also apply to IP-literal hosts without ports.
+	hostname := u.Hostname()
+	for _, rx := range np.DenyRules {
+		if rx.MatchString(u.Host) || (hostname != u.Host && rx.MatchString(hostname)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Shared) ValidateScope(URL string, root string) bool {
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
@@ -282,6 +354,18 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 // and error information (if any), then writes it to the output writer.
 // If an OnResult callback is configured and output writing succeeds, the callback is invoked.
 func (s *Shared) Output(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error) {
+	s.output(navigationRequest, navigationResponse, err, false)
+}
+
+// OutputBrowserResponse writes a result a browser engine produced. The standard
+// engine reads at most -mrs bytes off the wire, so its response already carries
+// the limit and Output leaves it alone. A browser hands the body over whole, so
+// this path applies the same limit before writing, to the body only.
+func (s *Shared) OutputBrowserResponse(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error) {
+	s.output(navigationRequest, navigationResponse, err, true)
+}
+
+func (s *Shared) output(navigationRequest *navigation.Request, navigationResponse *navigation.Response, err error, capBody bool) {
 	var errData string
 	if err != nil {
 		errData = err.Error()
@@ -294,11 +378,65 @@ func (s *Shared) Output(navigationRequest *navigation.Request, navigationRespons
 		Error:     errData,
 	}
 
+	if capBody {
+		CapResponseBody(result, s.Options.Options.BodyReadSize)
+	}
+
 	outputErr := s.Options.OutputWriter.Write(result)
 
 	if s.Options.Options.OnResult != nil && outputErr == nil {
 		s.Options.Options.OnResult(*result)
 	}
+}
+
+// CapResponseBody cuts a response body to the -mrs limit. The standard engine
+// reads at most BodyReadSize bytes off the wire, while the browser engines are
+// handed the body whole, so the limit has to be applied to what they write. A
+// limit of zero means an empty body, exactly what the standard engine's
+// LimitReader does with zero.
+//
+// The raw dump carries the headers plus the body, so only its body part is cut:
+// cutting the whole dump to the limit would eat into the body by the size of the
+// headers and leave the dump with fewer body bytes than the body field. The
+// result is copied rather than edited in place, because the caller keeps parsing
+// the response after writing it, and the caller's response is left untouched
+// when nothing has to be cut.
+func CapResponseBody(result *output.Result, maxBodySize int) {
+	if result == nil || result.Response == nil || maxBodySize < 0 {
+		return
+	}
+	response := *result.Response
+	changed := false
+	if len(response.Body) > maxBodySize {
+		response.Body = response.Body[:maxBodySize]
+		changed = true
+	}
+	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+		response.Raw = raw
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	result.Response = &response
+}
+
+// capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
+// leaving the status line and headers whole.
+func capRawBody(raw string, maxBodySize int) (string, bool) {
+	if raw == "" {
+		return raw, false
+	}
+	bodyStart := 0
+	if sep := strings.Index(raw, "\r\n\r\n"); sep >= 0 {
+		bodyStart = sep + 4
+	} else if sep := strings.Index(raw, "\n\n"); sep >= 0 {
+		bodyStart = sep + 2
+	}
+	if len(raw)-bodyStart <= maxBodySize {
+		return raw, false
+	}
+	return raw[:bodyStart+maxBodySize], true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -575,6 +713,23 @@ type CrawlSession struct {
 	redirects sync.Map
 }
 
+// Clone returns the session one visit runs with. It shares the crawl's
+// context, queue, http client and surface tracker, and starts with its own
+// browser and its own redirect bookkeeping. The session is never copied by
+// value: it holds a sync.Map, which must not be copied after first use.
+func (s *CrawlSession) Clone() *CrawlSession {
+	return &CrawlSession{
+		Ctx:        s.Ctx,
+		CancelFunc: s.CancelFunc,
+		URL:        s.URL,
+		Hostname:   s.Hostname,
+		Queue:      s.Queue,
+		HttpClient: s.HttpClient,
+		Browser:    s.Browser,
+		surface:    s.surface,
+	}
+}
+
 // inScopeSurface keeps the requests the crawl would follow: links it would not
 // follow, such as out of scope links and the logout links of an authenticated
 // crawl, are not surface of the target.
@@ -685,9 +840,20 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, err
 	}
-	queue.Push(&navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}, 0)
+	s.trackSession(URL, queue)
+	resumeState := s.takeResumeState(URL)
+	if resumeState != nil {
+		s.setSessionResumed(queue, resumeState)
+		s.restoreSeed(queue, resumeState)
+	} else {
+		root := &navigation.Request{Method: http.MethodGet, URL: URL, Depth: 0, SkipValidation: true}
+		queue.Push(root, 0)
+		// the root is crawled: a resumed run must not request it again when a
+		// page links back to it
+		s.markVisited(queue, s.uniqueKey(root))
+	}
 
-	if s.KnownFiles != nil {
+	if s.KnownFiles != nil && resumeState == nil {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(ctx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
@@ -699,9 +865,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		s.Enqueue(queue, navigationRequests...)
 	}
+	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
-	if s.Options.ScopeManager != nil {
+	if s.Options.ScopeManager != nil || s.Options.NetworkPolicy != nil {
 		scopeValidator = func(u *url.URL) bool {
+			if s.Options.NetworkPolicy != nil && !ValidateNetworkPolicy(s.Options.NetworkPolicy, u.String()) {
+				return false
+			}
+			if s.Options.ScopeManager == nil {
+				return true
+			}
 			validated, err := s.Options.ScopeManager.Validate(u, hostname)
 			if err != nil {
 				return false
@@ -748,6 +921,9 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
 	}
+	// the jar is applied to the transport, not to the requests alone: a cookie
+	// a server sets on a redirect is on a response the client never hands back
+	applyCookieJar(httpclient, s.Jar)
 	var surface *surfaceTracker
 	if s.Options.Options.StalePages > 0 {
 		surface = newSurfaceTracker(s.Options.Options.StalePages)
@@ -886,7 +1062,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 		req, inScope, ok := s.AcceptRequest(crawlSession, item)
 		if !ok {
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 		// A plain HTTP request cannot open a WebSocket, so the endpoint is
@@ -895,14 +1071,16 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if inScope {
 				s.Output(req, nil, nil)
 			}
-			crawlSession.Queue.Done()
+			// released like any other popped item: Done alone would leave it
+			// tracked as in flight and a resumed run would report it again
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 
 		wg.Add()
 		go func() {
 			defer wg.Done()
-			defer crawlSession.Queue.Done()
+			defer crawlSession.Queue.DoneItem(item)
 
 			reqHost := RequestHost(req.URL, crawlSession.Hostname)
 
@@ -922,12 +1100,14 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}()
 			select {
 			case <-crawlSession.Ctx.Done():
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 				return
 			case <-takeDone:
 			}
 			s.ApplyBackoff(reqHost)
 
 			if crawlSession.Ctx.Err() != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 				return
 			}
 
@@ -935,6 +1115,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.Delay > 0 {
 				select {
 				case <-crawlSession.Ctx.Done():
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 					return
 				case <-time.After(time.Duration(s.Options.Options.Delay) * time.Second):
 				}
@@ -943,6 +1124,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.MaxDomainPages > 0 {
 				counter := s.DomainCounter(crawlSession.Hostname)
 				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
+					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
 					return
 				}
 			}
@@ -968,7 +1150,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				gologger.Warning().Msgf("Could not request seed URL %s: %s\n", req.URL, err)
 				outputError := &output.Error{
 					Timestamp: time.Now(),
-					Endpoint:  req.RequestURL(),
+					Endpoint:  req.URL,
 					Source:    req.Source,
 					Error:     err.Error(),
 				}

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/adrianbrad/queue"
@@ -30,6 +31,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/headless/graph"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/katana/pkg/output"
+	katanautils "github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod"
 	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/projectdiscovery/rod/lib/utils"
@@ -52,6 +54,8 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
+	// domainPages counts the pages each host has spent from the -mdp budget.
+	domainPages sync.Map
 }
 
 type Options struct {
@@ -94,6 +98,7 @@ type Options struct {
 	RequestCallback       func(*output.Result)
 	TrafficCallback       func(*output.Result)
 	CustomHeaders         map[string]string
+	HostHeaders           katanautils.HostHeaders
 	RootURL               string
 	Interactive           bool
 	InteractionDepth      int
@@ -125,6 +130,13 @@ type Options struct {
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
 	RewalkSample int
+	// MaxDomainPages caps how many pages of one host the crawl navigates to
+	// (-mdp). The seed takes the first slot. Zero is unlimited.
+	MaxDomainPages int
+	// DomainPages is the -mdp budget shared by every crawler of one crawl, one
+	// per identity, so the cap holds for the whole crawl. Nil gives this
+	// crawler its own budget.
+	DomainPages *sync.Map
 
 	// LinkIdentityBudget is how many near-duplicate doors (same
 	// cartography.LinkKey) to enqueue. Zero or less disables the check.
@@ -190,6 +202,7 @@ func New(opts Options) (*Crawler, error) {
 		Proxy:               opts.Proxy,
 		UserArguments:       opts.UserArguments,
 		CustomHeaders:       opts.CustomHeaders,
+		HostHeaders:         opts.HostHeaders,
 		CookieURL:           opts.RootURL,
 	})
 	if err != nil {
@@ -409,6 +422,19 @@ func (c *Crawler) Crawl(URL string) error {
 				continue
 			}
 
+			// -mdp is spent on the actions the crawl queue navigates to, and
+			// only there: shortest-path navigation and -rewalk-sample replay
+			// their steps through executeCrawlStateAction, and charging a
+			// replay would spend a page the crawl already visited and leave
+			// the replay on the wrong page.
+			if !c.allowsNavigation(action) {
+				c.logger.Debug("Skipping navigation past the per-domain page limit",
+					slog.String("action", action.String()),
+					slog.Int("max_domain_pages", c.options.MaxDomainPages),
+				)
+				continue
+			}
+
 			page, err := c.launcher.GetPageFromPool()
 			if err != nil {
 				return err
@@ -521,7 +547,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			return err
 		}
 	}
-	if err := c.executeCrawlStateAction(ctx, action, page); err != nil {
+	if err := c.executeQueuedAction(ctx, action, page); err != nil {
 		return err
 	}
 
@@ -694,6 +720,10 @@ func (c *Crawler) revealLazyContent(page *browser.BrowserPage) (bool, error) {
 
 var ErrElementNotVisible = errors.New("element not visible")
 
+// executeCrawlStateAction runs one action for a path that is replaying steps the
+// crawl already visited: shortest-path navigation and -rewalk-sample. Such a
+// step does not move the -mdp budget, which the crawl queue spent when it first
+// queued it.
 func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
 	// every queued and replayed crawl-state action passes through here, so the
 	// request limits sit here for the state crawler (interactive mode calls
@@ -702,11 +732,28 @@ func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Act
 		return err
 	}
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
-		return c.dispatchCrawlAction(ctx, action, page)
+		return c.dispatchCrawlAction(ctx, action, page, false)
 	})
 }
 
-func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+// executeQueuedAction runs an action the crawl queue charged a -mdp page for, so
+// a hidden link it follows moves that charge to the page it actually loads.
+func (c *Crawler) executeQueuedAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	// a queued action is the request the crawl sends, so it waits for the same
+	// request limits a replayed one does; the -mdp slot it reserved is returned
+	// when the wait ends the action before it navigates
+	if err := c.waitForNavigation(ctx, action, page); err != nil {
+		if host := hostOfURL(c.navigationTarget(action)); host != "" && c.options.MaxDomainPages > 0 {
+			c.releaseDomainPage(host)
+		}
+		return err
+	}
+	return runWithActionHooks(c.options.Hooks, page, action, func() error {
+		return c.dispatchCrawlAction(ctx, action, page, true)
+	})
+}
+
+func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action, page *browser.BrowserPage, queued bool) error {
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
@@ -754,7 +801,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return err
 		}
 		if !visible {
-			return c.followHiddenLink(page, action.Element, element)
+			return c.followHiddenLink(page, action.Element, element, queued)
 		}
 		if err := element.Timeout(c.options.PageMaxTimeout).ScrollIntoView(); err != nil {
 			return err
@@ -763,12 +810,12 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 		interactable, err := element.Interactable()
 		if err != nil {
 			if isUnclickable(err) {
-				return c.followHiddenLink(page, action.Element, element)
+				return c.followHiddenLink(page, action.Element, element, queued)
 			}
 			return err
 		}
 		if interactable == nil {
-			return c.followHiddenLink(page, action.Element, element)
+			return c.followHiddenLink(page, action.Element, element, queued)
 		}
 
 		if err := element.Click(proto.InputMouseButtonLeft, 1); err != nil {
@@ -795,7 +842,7 @@ func isUnclickable(err error) bool {
 
 // followHiddenLink loads a link's URL directly when the link cannot be clicked,
 // such as one inside a CSS hover dropdown, so it is still visited.
-func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTMLElement, live *rod.Element) error {
+func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTMLElement, live *rod.Element, queued bool) error {
 	if element == nil || element.TagName != "A" {
 		return ErrElementNotVisible
 	}
@@ -817,6 +864,17 @@ func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTM
 		)
 		// an intentional skip, like the other destructive gates: the action ends
 		// here, but it is not a failure that counts against MaxFailureCount
+		return nil
+	}
+	// the queue charged the href it collected, and this loads the live one, so
+	// the budget follows the destination that is actually loaded. A replay was
+	// never charged, so it moves nothing and is not gated here.
+	if queued && !c.reconcileDomainPage(element.Href, target) {
+		c.logger.Debug("Skipping hidden link past the per-domain page limit",
+			slog.String("collected", element.Href),
+			slog.String("url", target),
+			slog.Int("max_domain_pages", c.options.MaxDomainPages),
+		)
 		return nil
 	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err != nil {
@@ -1111,4 +1169,79 @@ func (c *Crawler) actionHost(action *types.Action, page *browser.BrowserPage) (h
 		return ""
 	}
 	return hostOfURL(info.URL)
+}
+
+// allowsNavigation reports whether the crawl may navigate to the action's
+// target under -mdp, and spends a slot from the target host's budget when it
+// may. An action that names no target spends nothing.
+func (c *Crawler) allowsNavigation(action *types.Action) bool {
+	if c.options.MaxDomainPages <= 0 || action == nil {
+		return true
+	}
+	host := hostOfURL(c.navigationTarget(action))
+	if host == "" {
+		return true
+	}
+	return c.reserveDomainPage(host)
+}
+
+// releaseDomainPage returns a page a queued action reserved for a host it does
+// not end up navigating to.
+func (c *Crawler) releaseDomainPage(host string) {
+	if host == "" {
+		return
+	}
+	pages := &c.domainPages
+	if c.options.DomainPages != nil {
+		pages = c.options.DomainPages
+	}
+	if val, ok := pages.Load(strings.ToLower(host)); ok {
+		val.(*atomic.Int64).Add(-1)
+	}
+}
+
+// reconcileDomainPage moves the page the queue charged for an action to the host
+// the action actually loads, and reports whether it may still load. The queue
+// charges the target it collected; a hidden link loads the live href, which the
+// page can rewrite in between, so the charge has to follow the destination that
+// is loaded rather than the one that was queued.
+func (c *Crawler) reconcileDomainPage(charged, actual string) bool {
+	if c.options.MaxDomainPages <= 0 {
+		return true
+	}
+	chargedHost := hostOfURL(charged)
+	actualHost := hostOfURL(actual)
+	if strings.EqualFold(chargedHost, actualHost) {
+		return true
+	}
+	c.releaseDomainPage(chargedHost)
+	if actualHost == "" {
+		return true
+	}
+	return c.reserveDomainPage(actualHost)
+}
+
+func (c *Crawler) reserveDomainPage(host string) bool {
+	if c.options.MaxDomainPages <= 0 {
+		return true
+	}
+	pages := &c.domainPages
+	if c.options.DomainPages != nil {
+		pages = c.options.DomainPages
+	}
+	val, _ := pages.LoadOrStore(strings.ToLower(host), &atomic.Int64{})
+	counter := val.(*atomic.Int64)
+	limit := int64(c.options.MaxDomainPages)
+	// a refusal leaves the count as it was: a refused page is not a page the
+	// crawl visited, and a later refund on that host would otherwise leave the
+	// count at the cap and keep the host closed
+	for {
+		current := counter.Load()
+		if current >= limit {
+			return false
+		}
+		if counter.CompareAndSwap(current, current+1) {
+			return true
+		}
+	}
 }

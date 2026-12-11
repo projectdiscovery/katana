@@ -234,6 +234,7 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 	shared.hostBackoffs = newTestBackoffCache()
 	q, err := queue.New("depth-first")
 	require.NoError(t, err)
+	q.EnableTracking()
 	for _, u := range []string{"wss://example.com/socket", "https://example.com/page"} {
 		q.Push(&navigation.Request{Method: http.MethodGet, URL: u, SkipValidation: true}, 0)
 	}
@@ -255,4 +256,9 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 		written = append(written, r.Request.URL)
 	}
 	require.ElementsMatch(t, []string{"wss://example.com/socket", "https://example.com/page"}, written)
+
+	// a tracked item that is done is not in flight, so a checkpoint taken now
+	// does not carry the websocket url over to a resumed run
+	_, active := q.Snapshot()
+	require.Empty(t, active)
 }

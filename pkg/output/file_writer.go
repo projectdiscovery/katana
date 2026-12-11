@@ -17,7 +17,13 @@ func newFileOutputWriter(file string) (*fileWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileWriter{file: output, writer: bufio.NewWriter(output)}, nil
+	return newFileOutputWriterFromHandle(output), nil
+}
+
+// newFileOutputWriterFromHandle buffers writes to a descriptor the caller
+// already opened and reserved.
+func newFileOutputWriterFromHandle(file *os.File) *fileWriter {
+	return &fileWriter{file: file, writer: bufio.NewWriter(file)}
 }
 
 // WriteString writes an output to the underlying file
@@ -30,10 +36,17 @@ func (w *fileWriter) Write(data []byte) error {
 	return err
 }
 
-// Close closes the underlying writer flushing everything to disk
+// Close closes the underlying writer flushing everything to disk. The flush is
+// where buffered results reach the file, so its error is returned: a full disk
+// or a closed file would otherwise be reported as a clean close and leave a
+// truncated output file behind.
 func (w *fileWriter) Close() error {
-	_ = w.writer.Flush()
+	flushErr := w.writer.Flush()
 	//nolint:errcheck // we don't care whether sync failed or succeeded.
 	w.file.Sync()
-	return w.file.Close()
+	closeErr := w.file.Close()
+	if flushErr != nil {
+		return flushErr
+	}
+	return closeErr
 }

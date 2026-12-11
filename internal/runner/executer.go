@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -42,13 +43,19 @@ func (r *Runner) ExecuteCrawling() error {
 
 	wg := sizedwaitgroup.New(r.options.Parallelism)
 	for _, input := range inputs {
-		if !r.networkpolicy.Validate(input) {
+		normalized := addSchemeIfNotExists(input)
+		// the policy is a host filter, and a target is denied if it matches as
+		// given or as a host: a regex written for a host name then excludes a
+		// seed given with its scheme the same way it already excludes every
+		// discovered URL on that host, while a value that matched the target
+		// before keeps excluding it
+		if !r.networkpolicy.Validate(input) || !common.ValidateNetworkPolicy(r.networkpolicy, normalized) {
 			gologger.Info().Msgf("Skipping excluded host %s", input)
+			r.state.InFlightUrls.Delete(normalized)
 			done.Add(1)
 			continue
 		}
 		wg.Add()
-		input = addSchemeIfNotExists(input)
 		go func(input string) {
 			defer wg.Done()
 			defer done.Add(1)
@@ -57,7 +64,7 @@ func (r *Runner) ExecuteCrawling() error {
 				gologger.Warning().Msgf("Could not crawl %s: %s", input, err)
 			}
 			r.state.InFlightUrls.Delete(input)
-		}(input)
+		}(normalized)
 	}
 	wg.Wait()
 
@@ -70,10 +77,14 @@ func (r *Runner) ExecuteCrawling() error {
 // scheme less urls are skipped and are required for headless mode and other purposes
 // this method adds scheme if given input does not have any
 func addSchemeIfNotExists(inputURL string) string {
-	if strings.HasPrefix(inputURL, urlutil.HTTP) || strings.HasPrefix(inputURL, urlutil.HTTPS) {
+	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}
-	parsed, err := urlutil.Parse(inputURL)
+	toParse := inputURL
+	if i := strings.Index(inputURL, urlutil.SchemeSeparator); i != -1 && strings.Contains(inputURL[:i], "/") {
+		toParse = urlutil.HTTPS + urlutil.SchemeSeparator + inputURL
+	}
+	parsed, err := urlutil.Parse(toParse)
 	if err != nil {
 		gologger.Warning().Msgf("input %v is not a valid url got %v", inputURL, err)
 		return inputURL

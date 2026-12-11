@@ -37,6 +37,13 @@ func (e *interactiveExplorer) reserveAction() bool {
 }
 
 func (c *Crawler) crawlInteractive(ctx context.Context, rootURL string) error {
+	if !c.allowsNavigation(&types.Action{Type: types.ActionTypeLoadURL, Input: rootURL}) {
+		c.logger.Debug("Skipping interactive crawl past the per-domain page limit",
+			slog.String("url", rootURL),
+			slog.Int("max_domain_pages", c.options.MaxDomainPages),
+		)
+		return nil
+	}
 	page, err := c.launcher.GetPageFromPool()
 	if err != nil {
 		return err
@@ -49,6 +56,7 @@ func (c *Crawler) crawlInteractive(ctx context.Context, rootURL string) error {
 	page.SetPage(originalPage.Context(ctx))
 	// the root load is the interactive crawl's first request to the site
 	if err := c.waitForNavigation(ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: rootURL}, page); err != nil {
+		c.releaseDomainPage(hostOfURL(rootURL))
 		return err
 	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(rootURL); err != nil {
@@ -109,11 +117,30 @@ func (e *interactiveExplorer) explore(depth int, path []*types.HTMLElement) erro
 		if e.destructive(candidate) {
 			continue
 		}
+		var reservedHost string
+		if candidate.Href != "" {
+			if !e.crawler.allowsNavigation(&types.Action{Type: types.ActionTypeLeftClick, Element: candidate}) {
+				e.crawler.logger.Debug("Skipping interactive link past the per-domain page limit",
+					slog.String("url", candidate.Href),
+					slog.Int("max_domain_pages", e.crawler.options.MaxDomainPages),
+				)
+				continue
+			}
+			if e.crawler.options.MaxDomainPages > 0 {
+				reservedHost = hostOfURL(candidate.Href)
+			}
+		}
 		if !e.reserveAction() {
+			if reservedHost != "" {
+				e.crawler.releaseDomainPage(reservedHost)
+			}
 			return nil
 		}
 		beforeTabs, _ := e.page.Browser.Pages()
 		if err := e.click(candidate); err != nil {
+			if reservedHost != "" {
+				e.crawler.releaseDomainPage(reservedHost)
+			}
 			e.failures++
 			e.crawler.logger.Debug("interactive click failed", slog.String("xpath", candidate.XPath), slog.String("error", err.Error()))
 			continue
@@ -212,9 +239,17 @@ func (e *interactiveExplorer) exploreOpenedPage(page *rod.Page, depth int) error
 	if validate := e.crawler.options.ScopeValidator; validate != nil && !validate(popupURL) {
 		return nil
 	}
+	if !e.crawler.allowsNavigation(&types.Action{Type: types.ActionTypeLoadURL, Input: popupURL}) {
+		e.crawler.logger.Debug("Skipping interactive popup past the per-domain page limit",
+			slog.String("url", popupURL),
+			slog.Int("max_domain_pages", e.crawler.options.MaxDomainPages),
+		)
+		return nil
+	}
 	// the popup is opened, then loaded again here, so the reload is charged the
 	// navigation it sends
 	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: popupURL}, popup); err != nil {
+		e.crawler.releaseDomainPage(hostOfURL(popupURL))
 		return err
 	}
 	if err := popup.Timeout(e.crawler.options.PageMaxTimeout).Navigate(popupURL); err != nil {
@@ -301,6 +336,7 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 			if validate := e.crawler.options.ScopeValidator; validate != nil && !validate(target) {
 				continue
 			}
+			item.Href = target
 		}
 		if _, ok := seen[item.XPath]; ok {
 			continue

@@ -137,6 +137,9 @@ func loadCustomFields(filePath string, fields string) error {
 		return errkit.Wrap(err, "customfield: could not decode field config")
 	}
 	for _, item := range data {
+		if item.Group < 0 {
+			return errkit.Newf("customfield: invalid negative group %d for custom field %q", item.Group, item.Name)
+		}
 		for _, rg := range item.Regex {
 			regex, err := regexp.Compile(rg)
 			if err != nil {
