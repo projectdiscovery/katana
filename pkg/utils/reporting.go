@@ -9,8 +9,8 @@ import (
 // value. A header can join several policies with commas.
 func ParseCSPReportURIs(policy string) []string {
 	var uris []string
-	for _, p := range strings.Split(policy, ",") {
-		for _, directive := range strings.Split(p, ";") {
+	for p := range strings.SplitSeq(policy, ",") {
+		for directive := range strings.SplitSeq(p, ";") {
 			fields := strings.Fields(directive)
 			if len(fields) < 2 || !strings.EqualFold(fields[0], "report-uri") {
 				continue

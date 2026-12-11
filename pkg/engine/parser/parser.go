@@ -1155,9 +1155,9 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		// browsers ignore report-uri in a meta policy, but the server-side
 		// endpoint it names is real
-		if strings.EqualFold(equiv, "content-security-policy") {
+		if strings.EqualFold(equiv, "content-security-policy") || strings.EqualFold(equiv, "content-security-policy-report-only") {
 			for _, target := range utils.ParseCSPReportURIs(header) {
-				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "content-security-policy", resp))
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", strings.ToLower(equiv), resp))
 			}
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)

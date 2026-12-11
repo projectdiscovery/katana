@@ -487,6 +487,13 @@ func TestBodyParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-csp", navigationRequests[0].URL, "could not get correct url")
 		require.Equal(t, "content-security-policy", navigationRequests[0].Attribute)
 
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy-Report-Only" content="script-src 'self'; report-uri /csp-ro">`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/csp-ro", navigationRequests[0].URL)
+		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
+
 		//	var gotURL string
 		//	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<meta http-equiv=\"refresh\" content=\"10; url=/test/html/head/meta/content-redirect.found\">"))
 		//	resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
