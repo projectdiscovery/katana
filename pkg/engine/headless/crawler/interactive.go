@@ -54,6 +54,11 @@ func (c *Crawler) crawlInteractive(ctx context.Context, rootURL string) error {
 		c.launcher.PutBrowserToPool(page)
 	}()
 	page.SetPage(originalPage.Context(ctx))
+	// the root load is the interactive crawl's first request to the site
+	if err := c.waitForNavigation(ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: rootURL}, page); err != nil {
+		c.releaseDomainPage(hostOfURL(rootURL))
+		return err
+	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(rootURL); err != nil {
 		return err
 	}
@@ -241,6 +246,12 @@ func (e *interactiveExplorer) exploreOpenedPage(page *rod.Page, depth int) error
 		)
 		return nil
 	}
+	// the popup is opened, then loaded again here, so the reload is charged the
+	// navigation it sends
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: popupURL}, popup); err != nil {
+		e.crawler.releaseDomainPage(hostOfURL(popupURL))
+		return err
+	}
 	if err := popup.Timeout(e.crawler.options.PageMaxTimeout).Navigate(popupURL); err != nil {
 		return err
 	}
@@ -377,6 +388,12 @@ func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 	if e.destructive(item) {
 		return fmt.Errorf("skipping destructive control %s", item.XPath)
 	}
+	// a click sends the request a link or a script makes, so it is charged the
+	// same wait a queued click is: a link carries its target, and a control that
+	// names none is charged to the page it is made on
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLeftClick, Element: item}, e.page); err != nil {
+		return err
+	}
 	page := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout)
 	value, err := page.Eval(`() => {
 		const el = document.evaluate(` + strconv.Quote(item.XPath) + `, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
@@ -440,6 +457,11 @@ func (e *interactiveExplorer) restore(path []*types.HTMLElement, expected, expec
 				return nil
 			}
 		}
+	}
+	// the return to the state origin is a request to the site too, and it runs
+	// on the crawl's context so a cancelled crawl does not sit out the delay
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: e.rootURL}, nil); err != nil {
+		return err
 	}
 	if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).Navigate(e.rootURL); err != nil {
 		return err

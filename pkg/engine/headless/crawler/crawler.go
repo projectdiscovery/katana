@@ -123,6 +123,10 @@ type Options struct {
 	// URLFingerprint maps a link target to its similar-URL key (-fsu), so
 	// links sharing a key are followed once. Nil follows every link.
 	URLFingerprint func(rawURL string) string
+	// WaitRequest, when set, applies the crawl request limits (-rl, -rlm,
+	// -hrl and -rd) before an action that sends a request to the site: a page
+	// load, a link click, or a form submission.
+	WaitRequest func(ctx context.Context, host string) error
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
 	RewalkSample int
@@ -721,6 +725,12 @@ var ErrElementNotVisible = errors.New("element not visible")
 // step does not move the -mdp budget, which the crawl queue spent when it first
 // queued it.
 func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	// every queued and replayed crawl-state action passes through here, so the
+	// request limits sit here for the state crawler (interactive mode calls
+	// waitForNavigation directly on its own navigations and clicks)
+	if err := c.waitForNavigation(ctx, action, page); err != nil {
+		return err
+	}
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
 		return c.dispatchCrawlAction(ctx, action, page, false)
 	})
@@ -729,6 +739,15 @@ func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Act
 // executeQueuedAction runs an action the crawl queue charged a -mdp page for, so
 // a hidden link it follows moves that charge to the page it actually loads.
 func (c *Crawler) executeQueuedAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	// a queued action is the request the crawl sends, so it waits for the same
+	// request limits a replayed one does; the -mdp slot it reserved is returned
+	// when the wait ends the action before it navigates
+	if err := c.waitForNavigation(ctx, action, page); err != nil {
+		if host := hostOfURL(c.navigationTarget(action)); host != "" && c.options.MaxDomainPages > 0 {
+			c.releaseDomainPage(host)
+		}
+		return err
+	}
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
 		return c.dispatchCrawlAction(ctx, action, page, true)
 	})
@@ -755,7 +774,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return err
 		}
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
-		if !c.options.AllowDestructiveActions && isDestructiveElement(action.Element) {
+		if c.refusesAction(action) {
 			c.logger.Debug("Skipping click on element that looks destructive",
 				slog.String("element", action.Element.String()),
 			)
@@ -1083,6 +1102,73 @@ var logoutPattern = regexp.MustCompile(`(?i)(log[\s-]?out|sign[\s-]?out|signout|
 func isLogoutPage(element *types.HTMLElement) bool {
 	return logoutPattern.MatchString(element.TextContent) ||
 		logoutPattern.MatchString(element.Attributes["href"])
+}
+
+// waitForNavigation applies the crawl's request limits before an action that
+// sends a request to the site: a page load, a link click, or a form
+// submission. The crawler queues links as clicks and forms as fills, so
+// gating load_url alone would limit only the seed.
+func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	if c.options.WaitRequest == nil || action == nil {
+		return nil
+	}
+	switch action.Type {
+	case types.ActionTypeLoadURL:
+	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+		// the destructive guard drops a click before the element is resolved, so
+		// a click it refuses is not charged a navigation it never makes
+		if c.refusesAction(action) {
+			return nil
+		}
+	case types.ActionTypeFillForm:
+		// a form is queued as a fill whether or not the crawl may fill it, and
+		// processForm submits nothing when automatic form fill is off, when the
+		// form has no submit control, or when the destructive guard refuses it,
+		// so an action that sends nothing is not charged a navigation
+		if !c.options.AutomaticFormFill || firstSubmitControl(action.Form) == nil || c.refusesAction(action) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return c.options.WaitRequest(ctx, c.actionHost(action, page))
+}
+
+// refusesAction reports whether the destructive guard drops this action before
+// the browser is asked to do anything. The verdict is reached from the element
+// the action carries, so the navigation gate can ask it without a page.
+func (c *Crawler) refusesAction(action *types.Action) bool {
+	if c.options.AllowDestructiveActions || action == nil {
+		return false
+	}
+	switch action.Type {
+	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+		return isDestructiveElement(action.Element)
+	case types.ActionTypeFillForm:
+		return isDestructiveForm(action.Form, firstSubmitControl(action.Form))
+	}
+	return false
+}
+
+// actionHost is the host an action sends the browser to, for the per-host rate
+// limit: the target the action carries when it carries one, and otherwise the
+// host of the page the click is made on. A button or a click listener names no
+// URL, so the page it is made on has to answer for the request it may send.
+func (c *Crawler) actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
+	if host := hostOfURL(c.navigationTarget(action)); host != "" {
+		return host
+	}
+	if page == nil {
+		return ""
+	}
+	// a page with no browser behind it has no URL to read, and asking it is a
+	// nil dereference rather than an error
+	defer func() { _ = recover() }()
+	info, err := page.Info()
+	if err != nil {
+		return ""
+	}
+	return hostOfURL(info.URL)
 }
 
 // allowsNavigation reports whether the crawl may navigate to the action's

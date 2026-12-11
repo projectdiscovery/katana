@@ -52,7 +52,7 @@ func formSubmitTarget(form *types.HTMLForm) string {
 	submitter := firstSubmitControl(form)
 	if submitter == nil {
 		// processForm fills the fields and clicks nothing, so a form without a
-		// submit control sends no request and spends no page
+		// submit control sends no request
 		return ""
 	}
 	formAction, ok := submitter.Attributes["formaction"]
