@@ -25,6 +25,9 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	// Single Host
 	retryablehttpOptions := retryablehttp.DefaultOptionsSingle
 	retryablehttpOptions.RetryMax = options.Retries
+	// set before the client is built: NewWithHTTPClient copies the options, so
+	// a Backoff assigned to the client afterwards would never be used
+	retryablehttpOptions.Backoff = retryAfterBackoff
 	// the client built from these options takes its timeout from them, so the
 	// -timeout value has to be set here as well as on the http.Client
 	if options.Timeout > 0 {
@@ -84,6 +87,12 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			return nil
 		},
 	}, retryablehttpOptions)
-	client.CheckRetry = retryablehttp.HostSprayRetryPolicy()
+	// a transient status is retried while -retry allows it, waiting what the
+	// server asked for in Retry-After
+	client.CheckRetry = transientRetryPolicy
+	// the retries run out on a response the server did send: hand that last
+	// response back so the crawl reports the URL with its status, instead of an
+	// error that carries no status at all
+	client.ErrorHandler = retryExhaustedHandler
 	return client, dialer, nil
 }

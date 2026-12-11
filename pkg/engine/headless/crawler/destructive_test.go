@@ -92,3 +92,30 @@ func TestIsDestructiveTarget(t *testing.T) {
 	require.True(t, isDestructiveForm(&types.HTMLForm{Action: "/payments/purchase"}, &types.HTMLElement{TagName: "BUTTON", TextContent: "Continue"}))
 	require.False(t, isDestructiveForm(&types.HTMLForm{Action: "/blog/transfer-learning-guide"}, &types.HTMLElement{TagName: "BUTTON", TextContent: "Continue"}))
 }
+
+// The segment table names payment endpoints in hyphenated form, but routes are
+// written with underscores or camelCase just as often. The same endpoint must be
+// refused whatever the separator it is written with.
+func TestIsDestructiveTargetSeparatorVariants(t *testing.T) {
+	for _, target := range []string{
+		"/cart/place_order",
+		"/cart/placeOrder",
+		"/shop/buy_now",
+		"/shop/buyNow",
+		"/api/v1/pay_now",
+		"/api/v1/payNow",
+		"/orders/confirm_order",
+		"/api/confirm_purchase",
+		"/api/confirmPurchase",
+		"/checkout/place-order",
+		"/checkOut",
+		"/api/checkOut",
+		"/shop/checkout",
+	} {
+		require.True(t, isDestructiveTarget(target), target)
+	}
+	// a segment that only contains the words is still not one of them
+	for _, target := range []string{"/blog/buy-now-or-later", "/docs/place-orders-in-sql"} {
+		require.False(t, isDestructiveTarget(target), target)
+	}
+}
