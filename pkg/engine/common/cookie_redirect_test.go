@@ -331,3 +331,44 @@ func TestCookieTransport_NoDuplicateAfterPathChange(t *testing.T) {
 	require.Len(t, cookies, 3)
 	require.Equal(t, "session=abc", cookies[2], "the cookie is sent once on the request after the chain")
 }
+
+// The client retries the same request, so the cookies the transport adds have to
+// go on a copy of it: a retry after the jar rotated a cookie has to send the new
+// one, not the value the first attempt wrote into the shared header.
+func TestCookieTransport_RetriedRequestSeesTheRotatedCookie(t *testing.T) {
+	var mu sync.Mutex
+	var cookies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cookies = append(cookies, r.Header.Get("Cookie"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	jar, err := httputil.NewCookieJar()
+	require.NoError(t, err)
+	parsed := mustParse(t, server.URL)
+	jar.SetCookies(parsed, []*http.Cookie{{Name: "session", Value: "old", Path: "/"}})
+
+	transport := newCookieTransport(http.DefaultTransport, jar)
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/page", nil)
+	require.NoError(t, err)
+
+	resp, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	// the server rotates the session before the client retries the same request
+	jar.SetCookies(parsed, []*http.Cookie{{Name: "session", Value: "new", Path: "/"}})
+
+	retry, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	_ = retry.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "session=old", cookies[0])
+	require.Equal(t, "session=new", cookies[1], "the retry sends the cookie the jar holds now")
+	require.Empty(t, req.Header.Get("Cookie"), "the caller's request is left as it was built")
+}

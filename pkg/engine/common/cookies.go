@@ -25,9 +25,16 @@ func newCookieTransport(base http.RoundTripper, jar http.CookieJar) *cookieTrans
 }
 
 func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	mergeCookies(req, t.jar.Cookies(req.URL))
+	// the cookies the jar adds go on a copy of the request, never on the one the
+	// caller holds: the client retries that same request, and a redirect copies
+	// its header onto the next hop. Writing them into the shared header would
+	// make the next attempt read its own automatic cookies as explicit ones and
+	// keep a session the jar has already rotated.
+	outbound := req.Clone(req.Context())
+	outbound.Header = req.Header.Clone()
+	mergeCookies(outbound, t.jar.Cookies(req.URL))
 
-	resp, err := t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(outbound)
 	if resp != nil {
 		if cookies := resp.Cookies(); len(cookies) > 0 {
 			t.jar.SetCookies(req.URL, cookies)
