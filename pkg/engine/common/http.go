@@ -44,6 +44,7 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	return t.base.RoundTrip(req)
 }
+
 type ScopeValidator func(u *url.URL) bool
 
 // BuildHttpClient builds a http client based on a profile
