@@ -407,6 +407,10 @@ func (e *interactiveExplorer) restore(path []*types.HTMLElement, expected, expec
 			}
 		}
 	}
+	// the return to the state origin is a request to the site too
+	if err := e.crawler.waitForNavigation(context.Background(), &types.Action{Type: types.ActionTypeLoadURL, Input: e.rootURL}, nil); err != nil {
+		return err
+	}
 	if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).Navigate(e.rootURL); err != nil {
 		return err
 	}

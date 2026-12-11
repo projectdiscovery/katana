@@ -411,11 +411,9 @@ func (c *Crawler) Crawl(URL string) error {
 
 			// A navigation is a request to the site, so the crawl's request
 			// limits apply to it as they do in the standard and hybrid engines.
-			if c.options.WaitRequest != nil && action.Type == types.ActionTypeLoadURL {
-				if err := c.options.WaitRequest(ctx, hostOfAction(action)); err != nil {
-					continue
-				}
-			}
+			// The wait itself is in executeCrawlStateAction, which every path
+			// that performs an action goes through, so a click the state
+			// explorer makes is limited too.
 
 			page, err := c.launcher.GetPageFromPool()
 			if err != nil {
@@ -703,6 +701,11 @@ func (c *Crawler) revealLazyContent(page *browser.BrowserPage) (bool, error) {
 var ErrElementNotVisible = errors.New("element not visible")
 
 func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	// every action that reaches the site passes through here, whichever loop
+	// queued it, so the request limits sit here rather than in one of them
+	if err := c.waitForNavigation(ctx, action, page); err != nil {
+		return err
+	}
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
 		return c.dispatchCrawlAction(ctx, action, page)
 	})
@@ -1051,6 +1054,52 @@ func isLogoutPage(element *types.HTMLElement) bool {
 // hostOfAction returns the host a navigation action requests, for the
 // per-host rate limit. A URL that does not parse has no host, which the
 // per-host limiter treats as its own bucket.
+// waitForNavigation applies the crawl's request limits before an action that
+// sends a request to the site.
+//
+// A page load is one, but in a browser crawl most of the site is reached
+// another way: a link found on a page is queued as a click, and a form is
+// queued as a fill. Gating only the load_url action therefore limited the seed
+// and left every link and submission unthrottled, which is what -rl, -rlm and
+// -hrl are for. The gate sits on the actions that navigate rather than on one
+// action type, so a crawl's request rate follows the limits the user set.
+func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	if c.options.WaitRequest == nil || action == nil {
+		return nil
+	}
+	switch action.Type {
+	case types.ActionTypeLoadURL, types.ActionTypeLeftClick, types.ActionTypeLeftClickDown, types.ActionTypeFillForm:
+	default:
+		return nil
+	}
+	return c.options.WaitRequest(ctx, actionHost(action, page))
+}
+
+// actionHost is the host an action sends the browser to: the target it carries
+// when it carries one, and otherwise the host of the page the click is made on.
+// A click queued for an element names no URL, and -hrl buckets a request by its
+// host, so the page it is made on has to answer for it.
+func actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
+	if host := hostOfAction(action); host != "" {
+		return host
+	}
+	if page == nil {
+		return ""
+	}
+	// a page with no browser behind it has no URL to read, and asking it is a
+	// nil dereference rather than an error
+	defer func() { _ = recover() }()
+	info, err := page.Info()
+	if err != nil {
+		return ""
+	}
+	parsed, err := url.Parse(info.URL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 func hostOfAction(action *types.Action) string {
 	if action == nil || action.Input == "" {
 		return ""
