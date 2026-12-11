@@ -658,11 +658,30 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
+// formEncoding canonicalizes a form's enctype to the encoding the body is
+// written in. A browser understands three of them and sends a form urlencoded
+// for any other value.
+func formEncoding(encType string) string {
+	mediaType := encType
+	if i := strings.IndexByte(mediaType, ';'); i >= 0 {
+		mediaType = mediaType[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/plain":
+		return "text/plain"
+	case "multipart/form-data":
+		return "multipart/form-data"
+	default:
+		return "application/x-www-form-urlencoded"
+	}
+}
+
 // formDataSet collects the entries of a simulated form submission and encodes
-// them the way the form declares. The encoding is picked once, from the method
-// and the enctype, so a text/plain form is not sent as a urlencoded body.
+// them in the encoding the form declares. The encoding is picked once, from the
+// method and the enctype, so a text/plain form is not sent as a urlencoded body.
 type formDataSet struct {
 	post      bool
+	encoding  string
 	encType   string
 	values    *urlutil.OrderedParams
 	multipart *multipart.Writer
@@ -671,10 +690,16 @@ type formDataSet struct {
 }
 
 func newFormDataSet(method, encType string) *formDataSet {
-	set := &formDataSet{post: method == http.MethodPost, encType: encType}
+	encoding := formEncoding(encType)
+	set := &formDataSet{post: method == http.MethodPost, encoding: encoding, encType: encType}
 	set.values = urlutil.NewOrderedParams()
 	set.values.IncludeEquals = true
-	if set.post && strings.HasPrefix(encType, "multipart/") {
+	// the header carries the form's own enctype when it is one a browser
+	// understands, and the urlencoded default otherwise
+	if encoding == "application/x-www-form-urlencoded" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(encType)), encoding) {
+		set.encType = encoding
+	}
+	if set.post && encoding == "multipart/form-data" {
 		set.multipart = multipart.NewWriter(&set.buf)
 	}
 	return set
@@ -683,7 +708,7 @@ func newFormDataSet(method, encType string) *formDataSet {
 // isTextPlain reports whether the body is sent as text/plain, which writes the
 // entries as plain lines instead of a urlencoded query
 func (set *formDataSet) isTextPlain() bool {
-	return set.post && strings.HasPrefix(set.encType, "text/plain")
+	return set.post && set.encoding == "text/plain"
 }
 
 // set adds an entry, replacing any earlier value under the same name, as the
@@ -706,12 +731,20 @@ func (set *formDataSet) write(key, value string, replace bool) {
 	case set.multipart != nil:
 		_ = set.multipart.WriteField(key, value)
 	case set.isTextPlain():
-		set.textPlain = append(set.textPlain, key+"="+value)
+		set.textPlain = append(set.textPlain, normalizeLineBreaks(key)+"="+normalizeLineBreaks(value))
 	case replace:
 		set.values.Set(key, value)
 	default:
 		set.values.Add(key, value)
 	}
+}
+
+// normalizeLineBreaks turns a lone CR or LF into the CRLF a text/plain body
+// separates its entries with, keeping an existing pair as it is
+func normalizeLineBreaks(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+	return strings.ReplaceAll(value, "\n", "\r\n")
 }
 
 // encode returns the POST body and the Content-Type that carries it
@@ -728,7 +761,7 @@ func (set *formDataSet) encode() (string, string) {
 			sb.WriteString(line)
 			sb.WriteString("\r\n")
 		}
-		return sb.String(), "text/plain"
+		return sb.String(), set.encType
 	default:
 		return set.values.Encode(), set.encType
 	}
@@ -736,9 +769,7 @@ func (set *formDataSet) encode() (string, string) {
 
 // collectFormControls returns the form field suggestions for the controls
 // associated with a form: its descendants plus any controls elsewhere in the
-// document linked via the form attribute. Only the controls a browser would
-// submit join the data set: a disabled control and an unchecked box are not
-// successful, and a checked box without a value submits "on".
+// document linked via the form attribute
 func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
@@ -752,30 +783,10 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 			switch strings.ToLower(item.AttrOr("type", "")) {
 			case "submit", "button", "image", "reset":
 				return
-			case "checkbox", "radio":
-				// an unchecked box is not successful
-				if _, checked := item.Attr("checked"); !checked {
-					return
-				}
 			}
-		}
-		// a disabled control is never successful, whether it is disabled
-		// itself or sits inside a disabled fieldset
-		if isDisabledControl(item) {
-			return
 		}
 		seen[item.Nodes[0]] = true
-		field := utils.ConvertGoquerySelectionToFormField(item)
-		// a checked box without a value submits the literal "on" rather than
-		// a suggested value, which no page would send
-		if input, ok := field.(utils.FormInput); ok && input.Value == "" {
-			switch strings.ToLower(input.Type) {
-			case "checkbox", "radio":
-				input.Value = "on"
-				field = input
-			}
-		}
-		formFields = append(formFields, field)
+		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
 	}
 	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
 		add(item)
