@@ -55,6 +55,24 @@ func TestHeaderParsers(t *testing.T) {
 		navigationRequests := headerRefreshParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/headers/refresh.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("reporting", func(t *testing.T) {
+		header := http.Header{}
+		header.Add("Content-Security-Policy", "default-src 'self'; report-uri /test/headers/csp.found; report-to grp")
+		header.Add("Content-Security-Policy-Report-Only", "script-src 'none'; report-uri https://reports.example/csp-ro")
+		header.Add("Report-To", `{"group":"grp","max_age":10,"endpoints":[{"url":"/test/headers/report-to.found"}]}`)
+		header.Add("Reporting-Endpoints", `main="/test/headers/reporting-endpoints.found"`)
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}}
+		var got []string
+		for _, r := range headerReportingParser(resp) {
+			got = append(got, r.Attribute+" "+r.URL)
+		}
+		require.Equal(t, []string{
+			"content-security-policy https://security-crawl-maze.app/test/headers/csp.found",
+			"content-security-policy-report-only https://reports.example/csp-ro",
+			"report-to https://security-crawl-maze.app/test/headers/report-to.found",
+			"reporting-endpoints https://security-crawl-maze.app/test/headers/reporting-endpoints.found",
+		}, got)
+	})
 }
 
 func TestBodyParsers(t *testing.T) {
@@ -462,6 +480,13 @@ func TestBodyParsers(t *testing.T) {
 	})
 
 	t.Run("meta", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy" content="script-src 'self'; report-uri /test/html/head/meta/content-csp">`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-csp", navigationRequests[0].URL, "could not get correct url")
+		require.Equal(t, "content-security-policy", navigationRequests[0].Attribute)
+
 		//	var gotURL string
 		//	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<meta http-equiv=\"refresh\" content=\"10; url=/test/html/head/meta/content-redirect.found\">"))
 		//	resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -469,13 +494,6 @@ func TestBodyParsers(t *testing.T) {
 		//		gotURL = resp.URL
 		//	})
 		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-redirect.found", gotURL, "could not get correct url")
-		//
-		//	documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy" content="script-src 'self'; report-uri /test/html/head/meta/content-csp.found">`))
-		//	resp = navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		//	bodyMetaContentTagParser(resp, func(resp navigation.Request) {
-		//		gotURL = resp.URL
-		//	})
-		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-csp.found", gotURL, "could not get correct url")
 		//
 		//	documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta name="msapplication-config" content="/test/html/head/meta/content-pinned-websites.found">`))
 		//	resp = navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}

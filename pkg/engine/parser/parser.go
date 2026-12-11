@@ -46,6 +46,7 @@ func NewResponseParser() *Parser {
 		{headerParser, headerContentLocationParser},
 		{headerParser, headerLinkParser},
 		{headerParser, headerRefreshParser},
+		{headerParser, headerReportingParser},
 
 		// Body based parsers
 		{bodyParser, bodyATagParser},
@@ -283,6 +284,28 @@ func headerRefreshParser(resp *navigation.Response) (navigationRequests []*navig
 		return
 	}
 	navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(values, resp.Resp.Request.URL.String(), "header", "refresh", resp))
+	return
+}
+
+// headerReportingParser parses the endpoints that browsers send CSP
+// violation and other reports to
+func headerReportingParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	add := func(values []string, attribute string) {
+		for _, value := range values {
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", attribute, resp))
+		}
+	}
+	for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+		for _, header := range resp.Resp.Header.Values(name) {
+			add(utils.ParseCSPReportURIs(header), strings.ToLower(name))
+		}
+	}
+	for _, header := range resp.Resp.Header.Values("Report-To") {
+		add(utils.ParseReportToURLs(header), "report-to")
+	}
+	for _, header := range resp.Resp.Header.Values("Reporting-Endpoints") {
+		add(utils.ParseReportingEndpoints(header), "reporting-endpoints")
+	}
 	return
 }
 
@@ -1122,10 +1145,19 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		// a refresh target is a URL of any shape, "0; url=/next" included,
 		// which the endpoint regex does not match without a file extension
-		if equiv, _ := item.Attr("http-equiv"); strings.EqualFold(strings.TrimSpace(equiv), "refresh") {
+		equiv, _ := item.Attr("http-equiv")
+		equiv = strings.TrimSpace(equiv)
+		if strings.EqualFold(equiv, "refresh") {
 			if target := utils.ParseRefreshTag(header); target != "" {
 				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "refresh", resp))
 				return
+			}
+		}
+		// browsers ignore report-uri in a meta policy, but the server-side
+		// endpoint it names is real
+		if strings.EqualFold(equiv, "content-security-policy") {
+			for _, target := range utils.ParseCSPReportURIs(header) {
+				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", "content-security-policy", resp))
 			}
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)
