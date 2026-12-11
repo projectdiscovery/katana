@@ -43,18 +43,19 @@ func (r *Runner) ExecuteCrawling() error {
 
 	wg := sizedwaitgroup.New(r.options.Parallelism)
 	for _, input := range inputs {
+		normalized := addSchemeIfNotExists(input)
 		// the policy is a host filter, and a target is denied if it matches as
 		// given or as a host: a regex written for a host name then excludes a
 		// seed given with its scheme the same way it already excludes every
 		// discovered URL on that host, while a value that matched the target
 		// before keeps excluding it
-		if !r.networkpolicy.Validate(input) || !common.ValidateNetworkPolicy(r.networkpolicy, input) {
+		if !r.networkpolicy.Validate(input) || !common.ValidateNetworkPolicy(r.networkpolicy, normalized) {
 			gologger.Info().Msgf("Skipping excluded host %s", input)
+			r.state.InFlightUrls.Delete(normalized)
 			done.Add(1)
 			continue
 		}
 		wg.Add()
-		input = addSchemeIfNotExists(input)
 		go func(input string) {
 			defer wg.Done()
 			defer done.Add(1)
@@ -63,7 +64,7 @@ func (r *Runner) ExecuteCrawling() error {
 				gologger.Warning().Msgf("Could not crawl %s: %s", input, err)
 			}
 			r.state.InFlightUrls.Delete(input)
-		}(input)
+		}(normalized)
 	}
 	wg.Wait()
 

@@ -318,7 +318,19 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 	if err != nil || u.Host == "" {
 		return np.Validate(rawURL)
 	}
-	return np.Validate(u.Host)
+	if !np.Validate(u.Host) {
+		return false
+	}
+	// networkpolicy.Validate short-circuits bare IP literals via its CIDR
+	// ranger without checking regex DenyRules; check DenyRules directly so
+	// regex exclusions also apply to IP-literal hosts without ports.
+	hostname := u.Hostname()
+	for _, rx := range np.DenyRules {
+		if rx.MatchString(u.Host) || (hostname != u.Host && rx.MatchString(hostname)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Shared) ValidateScope(URL string, root string) bool {

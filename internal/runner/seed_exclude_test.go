@@ -66,3 +66,27 @@ func TestSeedExcludeKeepsAllowedHosts(t *testing.T) {
 	require.NoError(t, runner.ExecuteCrawling())
 	require.Equal(t, []string{"http://127.0.0.1:18999/"}, crawler.crawled)
 }
+
+func TestSeedExcludeSchemelessWithPath(t *testing.T) {
+	runner, crawler := seedRunRunner(t, []string{`^excluded\.test$`}, "excluded.test/path")
+
+	require.NoError(t, runner.ExecuteCrawling())
+	require.Empty(t, crawler.crawled, "schemeless seed with path on excluded host must not be crawled")
+	require.Empty(t, runner.state.InFlightUrls.GetAll(), "excluded seed must be removed from InFlightUrls")
+}
+
+func TestSeedExcludeIPLiteralWithoutPort(t *testing.T) {
+	runner, crawler := seedRunRunner(t, []string{`^127\.0\.0\.1`}, "http://127.0.0.1/")
+
+	require.NoError(t, runner.ExecuteCrawling())
+	require.Empty(t, crawler.crawled, "IP-literal seed without port matching regex deny rule must not be crawled")
+	require.Empty(t, runner.state.InFlightUrls.GetAll(), "excluded IP-literal seed must be removed from InFlightUrls")
+}
+
+func TestSeedExcludeHostnameWithPath(t *testing.T) {
+	runner, crawler := seedRunRunner(t, []string{`^excluded\.test$`}, "https://excluded.test/some/path", "https://allowed.test/excluded.test")
+
+	require.NoError(t, runner.ExecuteCrawling())
+	require.Equal(t, []string{"https://allowed.test/excluded.test"}, crawler.crawled)
+	require.Empty(t, runner.state.InFlightUrls.GetAll(), "InFlightUrls must be empty after crawling completes")
+}
