@@ -39,3 +39,20 @@ func TestCustomFieldsConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestLoadCustomFieldsRejectsNegativeGroup(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "field-config-*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("- name: badgroup\n  type: regex\n  part: body\n  group: -1\n  regex: [\"(x)\"]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := loadCustomFields(f.Name(), ""); err == nil {
+		t.Fatal("expected error for negative custom field group index, got nil")
+	}
+}

@@ -99,11 +99,15 @@ func (f *FormFillData) Resolve() {
 
 // FormInput is an input for a form field
 
-// lowerASCII folds ASCII letters only. The html input type keyword match is
+// ChoiceValue is the value a checkbox or radio submits when it carries no
+// value attribute: the browser sends "on" for it.
+const ChoiceValue = "on"
+
+// LowerASCII folds ASCII letters only. The html input type keyword match is
 // ASCII case-insensitive, so Unicode case folding must not turn a non-ASCII
 // type into a keyword match (strings.ToLower folds U+0130 İ to 'i', which
 // would match "radİo" as radio while a browser treats it as text).
-func lowerASCII(s string) string {
+func LowerASCII(s string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {
 			b := []byte(s)
@@ -144,6 +148,15 @@ type FormTextArea struct {
 	Attributes mapsutil.OrderedMap[string, string]
 }
 
+// choiceValue is the value a choice input submits: its value attribute, or
+// "on" when it has none, which is what the browser sends.
+func choiceValue(input FormInput) string {
+	if input.Value != "" {
+		return input.Value
+	}
+	return ChoiceValue
+}
+
 // FormInputFillSuggestions returns a list of form filling suggestions
 // for inputs returning the specified recommended values.
 func FormInputFillSuggestions(inputs []FormInput) mapsutil.OrderedMap[string, string] {
@@ -158,14 +171,14 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 	// Fill checkboxes and radioboxes first or default values first
 	// (the html input type is ASCII case-insensitive, so match it in lowercase)
 	for _, input := range inputs {
-		switch lowerASCII(input.Type) {
+		switch LowerASCII(input.Type) {
 		case "radio":
 			// Use a single radio name per value
 			if !data.Has(input.Name) {
-				data.Set(input.Name, input.Value)
+				data.Set(input.Name, choiceValue(input))
 			}
 		case "checkbox":
-			data.Set(input.Name, input.Value)
+			data.Set(input.Name, choiceValue(input))
 
 		default:
 			// A real value wins. Placeholder text is only a fallback after
@@ -191,7 +204,11 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 		if input.Value != "" {
 			continue
 		}
-		switch lowerASCII(input.Type) {
+		switch LowerASCII(input.Type) {
+		case "radio", "checkbox":
+			// A choice input is set above from its own value; it is not a
+			// text field, so a placeholder must not replace that value.
+			continue
 		case "color":
 			data.Set(input.Name, FormData.Color)
 		case "number", "range":
@@ -216,7 +233,7 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 			}
 			// padding or cutting an email or url breaks its format, which
 			// fails validation as surely as the length does
-			if !slices.Contains([]string{"email", "url"}, lowerASCII(input.Type)) {
+			if !slices.Contains([]string{"email", "url"}, LowerASCII(input.Type)) {
 				if fitted := fitLength(input.Attributes, value); patternAllows(input.Attributes, fitted) {
 					value = fitted
 				}
