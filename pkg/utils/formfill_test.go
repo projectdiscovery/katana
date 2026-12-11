@@ -602,6 +602,12 @@ func TestFormInputFillHonorsLengthLimits(t *testing.T) {
 		{Name: "kept", Type: "text", Value: "abc", Attributes: attrs("minlength", "10")},
 		{Name: "huge", Type: "text", Attributes: attrs("minlength", "2147483647")},
 		{Name: "mail", Type: "email", Attributes: attrs("maxlength", "5")},
+		{Name: "phone", Type: "tel", Attributes: attrs("maxlength", "4")},
+		{Name: "when", Type: "date", Attributes: attrs("maxlength", "4")},
+		{Name: "searchq", Type: "search", Attributes: attrs("minlength", "10")},
+		{Name: "secret", Type: "password", Attributes: attrs("maxlength", "8")},
+		{Name: "bare", Type: "", Attributes: attrs("minlength", "10")},
+		{Name: "jspat", Type: "text", Attributes: attrs("pattern", "(?=x)", "minlength", "10")},
 	}
 	data := FormInputFillSuggestions(inputs)
 
@@ -619,6 +625,12 @@ func TestFormInputFillHonorsLengthLimits(t *testing.T) {
 	require.Equal(t, "abc", get("kept"))
 	require.Len(t, get("huge"), MaxFillLength, "padding is capped")
 	require.Equal(t, DefaultFormFillData.Email, get("mail"), "an email is never cut")
+	require.Equal(t, DefaultFormFillData.PhoneNumber, get("phone"), "a tel input is not length-fitted")
+	require.Equal(t, "2024-01-15", get("when"), "a date input is not length-fitted")
+	require.Equal(t, "katanakata", get("searchq"), "search is a free-text input")
+	require.Len(t, get("secret"), 8, "password is a free-text input")
+	require.Equal(t, "katanakata", get("bare"), "empty type defaults to text")
+	require.Equal(t, DefaultFormFillData.Placeholder, get("jspat"), "uncompilable pattern does not allow length rewrite")
 }
 
 func TestFormTextAreaFillHonorsLengthLimits(t *testing.T) {

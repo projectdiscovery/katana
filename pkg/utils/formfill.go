@@ -231,9 +231,9 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 					value = FormData.Placeholder
 				}
 			}
-			// padding or cutting an email or url breaks its format, which
-			// fails validation as surely as the length does
-			if !slices.Contains([]string{"email", "url"}, LowerASCII(input.Type)) {
+			// only fit length on free-text input types; padding or cutting
+			// structured types (email, url, date, tel, etc.) breaks their format
+			if slices.Contains([]string{"", "text", "search", "password"}, LowerASCII(input.Type)) {
 				if fitted := fitLength(input.Attributes, value); patternAllows(input.Attributes, fitted) {
 					value = fitted
 				}

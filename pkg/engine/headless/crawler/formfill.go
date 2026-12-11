@@ -190,12 +190,25 @@ var repairInvalidFieldsJS = fmt.Sprintf(`() => {
 			// do not keep half of a surrogate pair
 			if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
 			el.value = cut;
-		} else if (v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) {
-			// min is the step base and always valid; without it the base is 0,
-			// or the highest step below max when max is under 0
+		} else if ((v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) && (el.type === "number" || el.type === "range")) {
+			// min is the step base and always valid; without it use defaultValue
+			// if finite, else 0, clamped to the highest aligned step below max
 			const step = el.step && el.step !== "any" ? Number(el.step) : 1;
-			let value = el.min !== "" ? Number(el.min) : 0;
-			if (el.max !== "" && value > Number(el.max)) value = Math.floor(Number(el.max) / step) * step;
+			if (!(step > 0 && Number.isFinite(step))) continue;
+			let base = 0;
+			if (el.min !== "") {
+				base = Number(el.min);
+			} else if (el.defaultValue !== "" && Number.isFinite(Number(el.defaultValue))) {
+				base = Number(el.defaultValue);
+			}
+			let value = base;
+			if (el.max !== "") {
+				const maxVal = Number(el.max);
+				if (Number.isFinite(maxVal) && value > maxVal) {
+					value = base + Math.floor((maxVal - base) / step) * step;
+				}
+			}
+			if (!Number.isFinite(value)) continue;
 			el.value = String(value);
 		} else {
 			continue;

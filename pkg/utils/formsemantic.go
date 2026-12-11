@@ -249,7 +249,7 @@ func patternAllows(attributes mapsutil.OrderedMap[string, string], value string)
 		return true
 	}
 	re, err := regexp.Compile("^(?:" + pattern + ")$")
-	return err != nil || re.MatchString(value)
+	return err == nil && re.MatchString(value)
 }
 
 func askDecider(ctx context.Context, d decider.Decider, input FormInput) string {
