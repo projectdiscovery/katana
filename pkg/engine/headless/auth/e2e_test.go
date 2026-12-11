@@ -249,3 +249,66 @@ func TestE2E_RecordedFlow_NavigateHonorsCancellation(t *testing.T) {
 	require.Error(t, err)
 	require.Less(t, time.Since(started), 2*time.Second)
 }
+
+func TestE2E_RecordedFlow_TextSelectorClicksRecordedControl(t *testing.T) {
+	lab, err := authlab.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lab.Close() })
+
+	_, page := launchPage(t)
+	// Recorders fall back to a text selector for controls without a stable id.
+	// The flow below can only reach the password panel by clicking "Next".
+	path := writeFlow(t, fmt.Sprintf(`{
+  "title": "authlab text selector step login",
+  "steps": [
+    {"type": "navigate", "url": %q},
+    {"type": "change", "value": %q, "selectors": [["#email"]]},
+    {"type": "click", "selectors": [["text/Next"]]},
+    {"type": "waitForElement", "selectors": [["#password"]]},
+    {"type": "change", "value": %q, "selectors": [["#password"]]},
+    {"type": "click", "selectors": [["#submit"]]}
+  ]
+}`, lab.URL+"/login/step", authlab.Username, authlab.Password))
+
+	steps, err := auth.StepsFromFile(path, authlab.Username, authlab.Password)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	require.NoError(t, auth.RunLoginSteps(ctx, page, steps, authlab.Username, authlab.Password, 5*time.Second))
+	assertSecretReachable(t, page, lab)
+}
+
+func TestE2E_RecordedFlow_TextSelectorSkipsHiddenAndTitleMatches(t *testing.T) {
+	_, page := launchPage(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html>
+<html>
+<head><title>Sign in</title></head>
+<body>
+  <span style="display:none">Sign in</span>
+  <button onclick="document.body.setAttribute('data-clicked', 'yes')">Sign in</button>
+</body>
+</html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	rec := fmt.Sprintf(`{
+  "title": "text selector skips hidden and title",
+  "steps": [
+    {"type": "navigate", "url": %q},
+    {"type": "click", "selectors": [["text/Sign in"]]}
+  ]
+}`, server.URL)
+	steps, err := auth.StepsFromRecording([]byte(rec), "", "")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	require.NoError(t, auth.RunLoginSteps(ctx, page, steps, "", "", 5*time.Second))
+
+	val, err := page.Eval(`() => document.body.getAttribute('data-clicked')`)
+	require.NoError(t, err)
+	require.Equal(t, "yes", val.Value.Str(), "click must skip <title> and hidden elements and hit the visible button")
+}
