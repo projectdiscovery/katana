@@ -94,7 +94,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		hostBackoffs: backoffCache,
 	}
 	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil)
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not create http client")
 		}
@@ -567,6 +567,27 @@ func (s *Shared) DomainCounter(domain string) *atomic.Int64 {
 	return val.(*atomic.Int64)
 }
 
+// ReservePage takes one page from the domain's -mdp budget and reports whether
+// that page may be fetched. The check and the charge are one atomic step, so
+// two workers cannot both take the last page, and a page that is not fetched is
+// never charged.
+func (s *Shared) ReservePage(domain string) bool {
+	max := s.Options.Options.MaxDomainPages
+	if max <= 0 {
+		return true
+	}
+	counter := s.DomainCounter(domain)
+	for {
+		spent := counter.Load()
+		if spent >= int64(max) {
+			return false
+		}
+		if counter.CompareAndSwap(spent, spent+1) {
+			return true
+		}
+	}
+}
+
 // RequestHost returns the normalized lowercase hostname for rawURL, falling
 // back to fallback when rawURL is empty or has no hostname.
 func RequestHost(rawURL, fallback string) string {
@@ -882,6 +903,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	var pageBudget PageBudget
+	if s.Options.Options.MaxDomainPages > 0 {
+		pageBudget = func() bool { return s.ReservePage(hostname) }
+	}
 	// the redirect callback below runs only once the session is returned
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
@@ -916,7 +941,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the final response may not repeat
 		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
-	}, scopeValidator)
+	}, pageBudget, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
@@ -1121,12 +1146,9 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				}
 			}
 
-			if s.Options.Options.MaxDomainPages > 0 {
-				counter := s.DomainCounter(crawlSession.Hostname)
-				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
-					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
-					return
-				}
+			if !s.ReservePage(crawlSession.Hostname) {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
 			}
 
 			resp, err := doRequest(crawlSession, req)

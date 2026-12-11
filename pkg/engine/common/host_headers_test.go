@@ -67,7 +67,7 @@ func TestHostHeaderTransportKeepsClientBehaviour(t *testing.T) {
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
 	t.Cleanup(dialer.Close)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5, HostHeaders: []string{"example.com=X-Tenant: a"}}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5, HostHeaders: []string{"example.com=X-Tenant: a"}}, nil, nil)
 	require.NoError(t, err)
 	for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
 		wrapped, ok := c.Transport.(*hostHeaderTransport)

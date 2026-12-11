@@ -42,7 +42,7 @@ func TestRedirect_CustomHeaders_KeptInScope(t *testing.T) {
 		return true
 	}
 
-	client, _, err := BuildHttpClient(dialer, options, nil, scopeValidator)
+	client, _, err := BuildHttpClient(dialer, options, nil, nil, scopeValidator)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest("GET", ts.URL+"/redirect", nil)
@@ -89,7 +89,7 @@ func TestRedirect_OutOfScope_NotFollowed(t *testing.T) {
 	}
 
 	var callbacks atomic.Int32
-	client, _, err := BuildHttpClient(dialer, options, func(*http.Response, int) { callbacks.Add(1) }, scopeValidator)
+	client, _, err := BuildHttpClient(dialer, options, func(*http.Response, int) { callbacks.Add(1) }, nil, scopeValidator)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest("GET", initialServer.URL, nil)
@@ -127,7 +127,7 @@ func TestRedirect_InScopeChain_StillFollowed(t *testing.T) {
 	require.NoError(t, err)
 
 	var callbacks atomic.Int32
-	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, func(*http.Response, int) { callbacks.Add(1) },
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, func(*http.Response, int) { callbacks.Add(1) }, nil,
 		func(*url.URL) bool { return true })
 	require.NoError(t, err)
 
@@ -152,7 +152,7 @@ func TestRedirect_NoScopeValidator_Followed(t *testing.T) {
 
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest("GET", initial.URL, nil)

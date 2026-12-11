@@ -164,7 +164,7 @@ CONFIGURATION:
    -kb-secrets                   enable secrets extractor in the knowledge base
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
 DEBUG:
@@ -731,6 +731,8 @@ katana -u https://tesla.com -fsu -fst 5
 
 Option to limit the number of pages crawled per domain. Prevents any single domain from consuming the entire crawl budget, useful for large sites or crawler trap protection.
 
+Every page crawled counts, including each redirect followed during standard HTTP crawl requests (headless browser redirects and `-kf` known-file fetches are not counted as redirect hops). A site that redirects most of its links, for example from `/page` to `/page/`, spends a page on each of those hops, so the same `-mdp` value covers fewer distinct pages there.
+
 ```
 katana -u https://tesla.com -mdp 100
 ```
@@ -931,7 +933,7 @@ CONFIGURATION:
    -iqp, -ignore-query-params    Ignore crawling same path with different query-param values
    -fsu, -filter-similar         filter crawling of similar looking URLs (e.g., /users/123 and /users/456)
    -fst, -filter-similar-threshold int  number of distinct values before a path position is treated as parameter (default 10)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 ```
 
