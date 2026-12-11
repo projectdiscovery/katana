@@ -36,7 +36,9 @@ func TestMakeRequestHostHeaders(t *testing.T) {
 		HostHeaders: hostHeaders,
 		Options:     &types.CrawlerOptions{Options: &types.Options{BodyReadSize: 1 << 20, DisableUniqueFilter: true}},
 	}}
-	session := &common.CrawlSession{Ctx: context.Background(), HttpClient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)}
+	// the default client's resolver does not know localhost on every runner
+	client := retryablehttp.NewWithHTTPClient(&http.Client{}, retryablehttp.DefaultOptionsSingle)
+	session := &common.CrawlSession{Ctx: context.Background(), HttpClient: client}
 	for _, u := range []string{srv.URL + "/", "http://localhost:" + port + "/"} {
 		_, err := c.makeRequest(session, &navigation.Request{Method: "GET", URL: u})
 		require.NoError(t, err)
