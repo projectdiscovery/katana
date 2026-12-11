@@ -75,9 +75,9 @@ func TestDispatchCrawlAction_skipsDestructiveClick(t *testing.T) {
 		Element: &types.HTMLElement{TagName: "BUTTON", TextContent: "Delete account", XPath: "//button"},
 	}
 	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, nil))
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, nil, true))
 	action.Type = types.ActionTypeLeftClickDown
-	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, nil))
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, nil, true))
 }
 
 func TestIsDestructiveTarget(t *testing.T) {
