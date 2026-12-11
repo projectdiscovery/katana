@@ -6,18 +6,44 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	proxyutil "github.com/projectdiscovery/utils/proxy"
 )
 
 type RedirectCallback func(resp *http.Response, depth int)
+
+// hostHeaderTransport adds the -host-header values to each request as it is
+// sent. Set on the request instead, they would be copied to the target of a
+// redirect, which may be another host.
+type hostHeaderTransport struct {
+	base        http.RoundTripper
+	hostHeaders utils.HostHeaders
+}
+
+func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	headers := t.hostHeaders.For(req.URL.String())
+	if len(headers) == 0 {
+		return t.base.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	for name, value := range headers {
+		req.Header.Set(name, utils.MergeHeaderValue(name, req.Header.Get(name), value))
+		// net/http only honors a Host override on req.Host
+		if strings.EqualFold(name, "Host") {
+			req.Host = value
+		}
+	}
+	return t.base.RoundTrip(req)
+}
 type ScopeValidator func(u *url.URL) bool
 
 // BuildHttpClient builds a http client based on a profile
@@ -59,8 +85,13 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
+	var roundTripper http.RoundTripper = transport
+	// a parse error is reported where the crawl options are validated
+	if hostHeaders, _ := utils.ParseHostHeaders(options.HostHeaders); len(hostHeaders) > 0 {
+		roundTripper = &hostHeaderTransport{base: transport, hostHeaders: hostHeaders}
+	}
 	client := retryablehttp.NewWithHTTPClient(&http.Client{
-		Transport: transport,
+		Transport: roundTripper,
 		Timeout:   time.Duration(options.Timeout) * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if options.DisableRedirects {

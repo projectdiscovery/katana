@@ -56,13 +56,6 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 
-	for k, v := range c.HostHeaders.For(request.URL) {
-		req.Header.Set(k, utils.MergeHeaderValue(k, req.Header.Get(k), v))
-		if strings.EqualFold(k, "Host") {
-			req.Host = v
-		}
-	}
-
 	// Apply cookies
 	if c.Jar != nil {
 		cookies := c.Jar.Cookies(req.Request.URL)

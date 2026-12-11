@@ -24,7 +24,15 @@ func ParseHostHeaders(values []string) (HostHeaders, error) {
 		if hostHeaders[host] == nil {
 			hostHeaders[host] = map[string]string{}
 		}
-		hostHeaders[host][name] = strings.TrimSpace(headerValue)
+		headerValue = strings.TrimSpace(headerValue)
+		for existing, current := range hostHeaders[host] {
+			if strings.EqualFold(existing, name) {
+				// several cookie entries for one host all go out
+				headerValue = MergeHeaderValue(name, current, headerValue)
+				delete(hostHeaders[host], existing)
+			}
+		}
+		hostHeaders[host][name] = headerValue
 	}
 	return hostHeaders, nil
 }
@@ -43,10 +51,23 @@ func (h HostHeaders) For(rawURL string) map[string]string {
 
 // MergeHeaderValue returns the value to send for name when added is set on
 // top of existing. Cookies are joined so the session cookies a site set during
-// the crawl are kept; any other header is replaced.
+// the crawl are kept, except those with a name added sets again; any other
+// header is replaced.
 func MergeHeaderValue(name, existing, added string) string {
-	if strings.EqualFold(name, "Cookie") && existing != "" {
-		return existing + "; " + added
+	if !strings.EqualFold(name, "Cookie") || existing == "" {
+		return added
 	}
-	return added
+	replaced := map[string]bool{}
+	for _, pair := range strings.Split(added, ";") {
+		cookieName, _, _ := strings.Cut(pair, "=")
+		replaced[strings.TrimSpace(cookieName)] = true
+	}
+	kept := []string{}
+	for _, pair := range strings.Split(existing, ";") {
+		cookieName, _, _ := strings.Cut(pair, "=")
+		if pair = strings.TrimSpace(pair); pair != "" && !replaced[strings.TrimSpace(cookieName)] {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(append(kept, added), "; ")
 }
