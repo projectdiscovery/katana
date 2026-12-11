@@ -703,7 +703,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
-		if err := c.navigateWithRetries(page, action.Input); err != nil {
+		if err := c.navigateWithRetries(ctx, page, action.Input); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
@@ -777,20 +777,34 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 // navigateWithRetries retries queued page loads only for transport failures.
 // -retry must not repeat a slow page operation after its deadline or a caller
 // cancellation, and it must not retry application-level navigation failures.
-func (c *Crawler) navigateWithRetries(page *browser.BrowserPage, url string) error {
+func (c *Crawler) navigateWithRetries(ctx context.Context, page *browser.BrowserPage, url string) error {
+	return c.navigateWithRetriesFunc(ctx, page.GetContext(), url, func() error {
+		return page.Timeout(c.options.PageMaxTimeout).Navigate(url)
+	})
+}
+
+func (c *Crawler) navigateWithRetriesFunc(ctx, pageCtx context.Context, url string, navigate func() error) error {
 	attempts := 1 + max(c.options.Retries, 0)
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		err = page.Timeout(c.options.PageMaxTimeout).Navigate(url)
+		err = navigate()
 		if err == nil || !isRetryableNavigationError(err) || attempt == attempts {
 			return err
 		}
-		c.logger.Debug("Retrying a failed page load",
-			slog.String("url", url),
-			slog.Int("attempt", attempt),
-			slog.Int("retries", c.options.Retries),
-			slog.String("error", err.Error()),
-		)
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if pageCtx != nil && pageCtx.Err() != nil {
+			return pageCtx.Err()
+		}
+		if c.logger != nil {
+			c.logger.Debug("Retrying a failed page load",
+				slog.String("url", url),
+				slog.Int("attempt", attempt),
+				slog.Int("retries", c.options.Retries),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 	return err
 }

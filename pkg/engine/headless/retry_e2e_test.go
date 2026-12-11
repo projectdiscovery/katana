@@ -25,7 +25,6 @@ func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	deadURL := "http://" + deadListener.Addr().String() + "/unreachable"
-	require.NoError(t, deadListener.Close())
 
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +36,7 @@ func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body>ok</body></html>`)
 	}))
 	t.Cleanup(server.Close)
+	require.NoError(t, deadListener.Close())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
