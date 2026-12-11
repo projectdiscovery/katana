@@ -48,3 +48,36 @@ func TestStoreFieldsSingleQueryParameter(t *testing.T) {
 		}
 	}
 }
+
+// Malformed segments that url.ParseQuery discards (semicolon-containing
+// segments or invalid percent-escapes in values) must not claim an earlier
+// position for a key that later appears in a valid pair.
+func TestStoreFieldsQueryOrderSkipsMalformedSegments(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+	}{
+		{name: "semicolon", target: "https://example.com/a?z=0;a=bad&b=2&a=3"},
+		{name: "bad_value_escape", target: "https://example.com/a?a=%ZZ&b=2&a=3"},
+	}
+	want := map[string]string{
+		"key":   "b\na\n",
+		"value": "2\n3\n",
+		"kv":    "b=2\na=3\n",
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			storeFields(&Result{Request: &navigation.Request{URL: tc.target}}, []string{"key", "value", "kv"}, dir)
+			for field, expected := range want {
+				data, err := os.ReadFile(filepath.Join(dir, "https_example.com_"+field+".txt"))
+				if err != nil {
+					t.Fatalf("%s: %v", field, err)
+				}
+				if string(data) != expected {
+					t.Errorf("%s stored %q, want %q", field, strings.ReplaceAll(string(data), "\n", `\n`), strings.ReplaceAll(expected, "\n", `\n`))
+				}
+			}
+		})
+	}
+}

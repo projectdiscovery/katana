@@ -300,10 +300,16 @@ func orderedQuery(u *url.URL) ([]string, url.Values) {
 	query := u.Query()
 	keys := make([]string, 0, len(query))
 	seen := make(map[string]struct{}, len(query))
-	for _, pair := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		name, _, _ := strings.Cut(pair, "=")
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+		if pair == "" || strings.Contains(pair, ";") {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
 		key, err := url.QueryUnescape(name)
 		if err != nil {
+			continue
+		}
+		if _, err := url.QueryUnescape(value); err != nil {
 			continue
 		}
 		if _, ok := query[key]; !ok {
