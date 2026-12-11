@@ -57,6 +57,11 @@ func TestBuildAgentsSessionHeader(t *testing.T) {
 	}
 	got := buildAgents(&types.Options{CustomHeaders: []string{"X-Test: 1"}, HeadlessAgents: []string{"anon", "bob:pw"}})
 	require.Len(t, got, 2, "other headers keep every identity")
+
+	got = buildAgents(&types.Options{HostHeaders: []string{"example.com=Cookie: sid=1"}, HeadlessAgents: []string{"anon", "bob:pw"}})
+	require.Equal(t, []agent{{label: "anon"}}, got, "a host session header is shared by every identity too")
+	got = buildAgents(&types.Options{HostHeaders: []string{"example.com=X-Test: 1"}, HeadlessAgents: []string{"anon", "bob:pw"}})
+	require.Len(t, got, 2)
 }
 
 func TestBuildAgentsUniqueLabels(t *testing.T) {

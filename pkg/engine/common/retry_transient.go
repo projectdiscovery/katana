@@ -56,21 +56,30 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 // transientRetryPolicy retries a transient status while -retry allows it, and
 // every recoverable transport error the client's own policy retries. A
 // Retry-After past the cap stops the retry and fails the request with the
-// reason rather than stalling the crawl on it.
-func transientRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
-	retry, policyErr := retryablehttp.HostSprayRetryPolicy()(ctx, resp, err)
-	if retry || policyErr != nil || resp == nil {
-		return retry, policyErr
+// reason rather than stalling the crawl on it. When budgeted is true, a
+// transient status returned after following a redirect is not retried:
+// retryablehttp replays the original URL, which would re-enter CheckRedirect
+// after the page budget is spent and return the 3xx response instead of the
+// transient status.
+func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
+	return func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		retry, policyErr := retryablehttp.HostSprayRetryPolicy()(ctx, resp, err)
+		if retry || policyErr != nil || resp == nil {
+			return retry, policyErr
+		}
+		if !transientStatus(resp.StatusCode) {
+			return false, nil
+		}
+		if budgeted && resp.Request != nil && resp.Request.Response != nil {
+			return false, nil
+		}
+		if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay > retryAfterCap {
+			// the server is asking the crawl to stop for longer than a retry may
+			// wait: report the response as it came instead of stalling on it
+			return false, nil
+		}
+		return true, nil
 	}
-	if !transientStatus(resp.StatusCode) {
-		return false, nil
-	}
-	if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay > retryAfterCap {
-		// the server is asking the crawl to stop for longer than a retry may
-		// wait: report the response as it came instead of stalling on it
-		return false, nil
-	}
-	return true, nil
 }
 
 // retryExhaustedHandler returns the last response the server sent once the

@@ -59,6 +59,7 @@ const maxCycleScanURLLength = 4096
 
 type Shared struct {
 	Headers           map[string]string
+	HostHeaders       utils.HostHeaders
 	KnownFiles        *files.KnownFiles
 	Options           *types.CrawlerOptions
 	Jar               *httputil.CookieJar
@@ -82,13 +83,18 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create backoff cache")
 	}
+	hostHeaders, err := utils.ParseHostHeaders(options.Options.HostHeaders)
+	if err != nil {
+		return nil, err
+	}
 	shared := &Shared{
 		Headers:      options.Options.ParseCustomHeaders(),
+		HostHeaders:  hostHeaders,
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
 	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil)
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not create http client")
 		}
@@ -318,7 +324,19 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 	if err != nil || u.Host == "" {
 		return np.Validate(rawURL)
 	}
-	return np.Validate(u.Host)
+	if !np.Validate(u.Host) {
+		return false
+	}
+	// networkpolicy.Validate short-circuits bare IP literals via its CIDR
+	// ranger without checking regex DenyRules; check DenyRules directly so
+	// regex exclusions also apply to IP-literal hosts without ports.
+	hostname := u.Hostname()
+	for _, rx := range np.DenyRules {
+		if rx.MatchString(u.Host) || (hostname != u.Host && rx.MatchString(hostname)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Shared) ValidateScope(URL string, root string) bool {
@@ -547,6 +565,27 @@ func isLogoutURL(rawURL string) bool {
 func (s *Shared) DomainCounter(domain string) *atomic.Int64 {
 	val, _ := s.DomainPageCounter.LoadOrStore(domain, &atomic.Int64{})
 	return val.(*atomic.Int64)
+}
+
+// ReservePage takes one page from the domain's -mdp budget and reports whether
+// that page may be fetched. The check and the charge are one atomic step, so
+// two workers cannot both take the last page, and a page that is not fetched is
+// never charged.
+func (s *Shared) ReservePage(domain string) bool {
+	max := s.Options.Options.MaxDomainPages
+	if max <= 0 {
+		return true
+	}
+	counter := s.DomainCounter(domain)
+	for {
+		spent := counter.Load()
+		if spent >= int64(max) {
+			return false
+		}
+		if counter.CompareAndSwap(spent, spent+1) {
+			return true
+		}
+	}
 }
 
 // RequestHost returns the normalized lowercase hostname for rawURL, falling
@@ -864,6 +903,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	var pageBudget PageBudget
+	if s.Options.Options.MaxDomainPages > 0 {
+		pageBudget = func() bool { return s.ReservePage(hostname) }
+	}
 	// the redirect callback below runs only once the session is returned
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
@@ -898,11 +941,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the final response may not repeat
 		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
-	}, scopeValidator)
+	}, pageBudget, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
 	}
+	// the jar is applied to the transport, not to the requests alone: a cookie
+	// a server sets on a redirect is on a response the client never hands back
+	applyCookieJar(httpclient, s.Jar)
 	var surface *surfaceTracker
 	if s.Options.Options.StalePages > 0 {
 		surface = newSurfaceTracker(s.Options.Options.StalePages)
@@ -1100,12 +1146,9 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				}
 			}
 
-			if s.Options.Options.MaxDomainPages > 0 {
-				counter := s.DomainCounter(crawlSession.Hostname)
-				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
-					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
-					return
-				}
+			if !s.ReservePage(crawlSession.Hostname) {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
 			}
 
 			resp, err := doRequest(crawlSession, req)

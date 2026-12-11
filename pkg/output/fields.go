@@ -206,12 +206,8 @@ func formatField(output *Result, fields string) []fieldOutput {
 				}
 			}
 		case "udir":
-			if parsed.Path != "" && parsed.Path != "/" {
-				if strings.Contains(parsed.Path[1:], "/") {
-					directory := parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2]
-					rootURL := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
-					svalue = append(svalue, fieldOutput{field: "udir", value: fmt.Sprintf("%s%s", rootURL, directory)})
-				}
+			if value := udirValue(parsed.URL); value != "" {
+				svalue = append(svalue, fieldOutput{field: "udir", value: value})
 			}
 		case "dir":
 			if parsed.Path != "" && parsed.Path != "/" {
@@ -259,9 +255,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 			return parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2]
 		}
 	case "udir":
-		if parsed.Path != "" && parsed.Path != "/" && strings.Contains(parsed.Path[1:], "/") {
-			return fmt.Sprintf("%s%s", rurl, parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2])
-		}
+		return udirValue(parsed)
 	case "qpath":
 		if len(parsed.Query()) > 0 {
 			return fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())
@@ -271,25 +265,63 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 			return ufileValue(parsed)
 		}
 	case "key":
-		values := make([]string, 0, len(parsed.Query()))
-		for k := range parsed.Query() {
-			values = append(values, k)
-		}
-		return strings.Join(values, "\n")
+		keys, _ := orderedQuery(parsed)
+		return strings.Join(keys, "\n")
 	case "value":
-		values := make([]string, 0, len(parsed.Query()))
-		for _, v := range parsed.Query() {
-			values = append(values, v...)
+		keys, query := orderedQuery(parsed)
+		values := make([]string, 0, len(keys))
+		for _, k := range keys {
+			values = append(values, query[k]...)
 		}
 		return strings.Join(values, "\n")
 	case "kv":
-		values := make([]string, 0, len(parsed.Query()))
-		for k, v := range parsed.Query() {
-			for _, value := range v {
+		keys, query := orderedQuery(parsed)
+		values := make([]string, 0, len(keys))
+		for _, k := range keys {
+			for _, value := range query[k] {
 				values = append(values, strings.Join([]string{k, value}, "="))
 			}
 		}
 		return strings.Join(values, "\n")
+	}
+	return ""
+}
+
+// orderedQuery returns the query keys in the order they first appear in the
+// URL, with the values of each key. url.Values is a map, so ranging over it
+// gives a different order on every run.
+func orderedQuery(u *url.URL) ([]string, url.Values) {
+	query := u.Query()
+	keys := make([]string, 0, len(query))
+	seen := make(map[string]struct{}, len(query))
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+		if pair == "" || strings.Contains(pair, ";") {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		if _, err := url.QueryUnescape(value); err != nil {
+			continue
+		}
+		if _, ok := query[key]; !ok {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	return keys, query
+}
+
+func udirValue(u *url.URL) string {
+	escapedPath := u.EscapedPath()
+	if i := strings.LastIndexByte(escapedPath, '/'); i > 0 {
+		return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, escapedPath[:i+1])
 	}
 	return ""
 }

@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,6 +38,10 @@ type Headless struct {
 	pathTries  map[string]*utils.PathTrie
 	pathTrieMu sync.Mutex
 
+	// domainPages is the -mdp budget of the whole crawl: every identity
+	// spends from it, so -mdp caps a host once rather than once per identity.
+	domainPages *sync.Map
+
 	debugger *CrawlDebugger
 
 	hooks Hooks
@@ -54,6 +59,7 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 		logger:         logger,
 		options:        options,
 		activeCrawlers: make(map[*crawler.Crawler]struct{}),
+		domainPages:    &sync.Map{},
 	}
 	if options.Options.FilterSimilar {
 		headless.pathTrie = utils.NewPathTrie(options.Options.FilterSimilarThreshold)
@@ -222,6 +228,10 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	customHeaders := h.options.Options.ParseCustomHeaders()
+	hostHeaders, err := utils.ParseHostHeaders(h.options.Options.HostHeaders)
+	if err != nil {
+		return err
+	}
 	blockedResources, err := blocker.ResourceTypes(h.options.Options.BlockResources)
 	if err != nil {
 		return err
@@ -231,6 +241,9 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
 		ChromiumPath:            h.options.Options.SystemChromePath,
 		MaxDepth:                h.options.Options.MaxDepth,
+		WaitRequest:             newWaitRequest(h.options),
+		MaxDomainPages:          h.options.Options.MaxDomainPages,
+		DomainPages:             h.domainPages,
 		ShowBrowser:             h.options.Options.ShowBrowser,
 		MaxCrawlDuration:        h.options.Options.CrawlDuration,
 		MaxFailureCount:         h.options.Options.MaxFailureCount,
@@ -244,6 +257,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		ScopeValidator:          scopeValidator,
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
+		HostHeaders:             hostHeaders,
 		RootURL:                 URL,
 		Interactive:             h.options.Options.Interactive,
 		InteractionDepth:        h.options.Options.InteractionDepth,
@@ -323,6 +337,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 				}
 			}
 			dropCustomHeaders(rr.Request.Headers, customHeaders)
+			dropCustomHeaders(rr.Request.Headers, hostHeaders.For(rr.Request.URL))
 			// Name the identity so results of several agents can be told apart.
 			if agents > 1 {
 				labelAgent(rr, a.label)
@@ -515,4 +530,49 @@ func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope strin
 		})
 	}
 	return navigationRequests
+}
+
+// newWaitRequest returns the gate the headless crawl applies before each page
+// navigation: the -rl, -rlm and -hrl rate limits and the -rd delay. The
+// standard and hybrid engines apply them before every request; the browser
+// engine applied none of them, so a headless crawl ignored the limits the user
+// set. It returns nil when no limit is configured, so the crawl keeps its
+// current path in that case.
+func newWaitRequest(options *types.CrawlerOptions) func(context.Context, string) error {
+	if options == nil || options.Options == nil {
+		return nil
+	}
+	if options.RateLimit == nil && options.RateLimitMinute == nil && options.HostRateLimit == nil && options.Options.Delay == 0 {
+		return nil
+	}
+	return func(ctx context.Context, host string) error {
+		// every take is context-aware: a crawl that ends while it waits for a
+		// token returns without taking one, so the token is not lost to a crawl
+		// that has already stopped
+		if options.RateLimit != nil {
+			if err := options.RateLimit.TakeContext(ctx); err != nil {
+				return err
+			}
+		}
+		if options.RateLimitMinute != nil {
+			if err := options.RateLimitMinute.TakeContext(ctx); err != nil {
+				return err
+			}
+		}
+		if options.HostRateLimit != nil {
+			// the auto limiter creates a host's bucket on its first take and
+			// hands a concurrent first take the bucket already stored
+			if err := options.HostRateLimit.TakeContext(ctx, strings.ToLower(host)); err != nil {
+				return err
+			}
+		}
+		if options.Options.Delay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(options.Options.Delay) * time.Second):
+			}
+		}
+		return nil
+	}
 }
