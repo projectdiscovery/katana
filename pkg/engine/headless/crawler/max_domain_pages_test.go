@@ -17,30 +17,33 @@ func TestAllowsNavigationStopsDiscoveredPagesAtMaxDomainPages(t *testing.T) {
 	c := &Crawler{options: Options{MaxDomainPages: 1}}
 
 	// the seed spends the first slot
-	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
-	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/a")), "the first discovered page is past the limit")
-	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/b")))
+	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/"), "example.com"), "the seed is allowed")
+	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/a"), "example.com"), "the first discovered page is past the limit")
+	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/b"), "example.com"))
 
 	// the budget is per host
-	require.True(t, c.allowsNavigation(loadURLAction("https://other.test/a")))
+	require.True(t, c.allowsNavigation(loadURLAction("https://other.test/a"), "other.test"))
 }
 
 func TestAllowsNavigationWithoutLimit(t *testing.T) {
 	c := &Crawler{}
 	for i := 0; i < 50; i++ {
-		require.True(t, c.allowsNavigation(loadURLAction("https://example.com/page")))
+		require.True(t, c.allowsNavigation(loadURLAction("https://example.com/page"), "example.com"))
 	}
 }
 
-// A rewalk replays its path steps through executeCrawlStateAction instead of
-// the crawl queue, so an exhausted -mdp budget leaves the steps it replays
-// alone: a click is never a navigation the queue gates.
-func TestAllowsNavigationDoesNotGateRewalkSteps(t *testing.T) {
+// A click and a form submission navigate, so they spend the budget too: a
+// budget spent only on the load_url action capped the seed and nothing else.
+func TestAllowsNavigationGatesClicksAndFormFills(t *testing.T) {
 	c := &Crawler{options: Options{MaxDomainPages: 1}}
 
-	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
-	require.False(t, c.allowsNavigation(loadURLAction("https://example.com/a")), "the budget is spent")
-	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeLeftClick, Input: "#next"}), "a replayed click step is not gated")
+	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/"), "example.com"), "the seed is allowed")
+	require.False(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeLeftClick, Input: "https://example.com/a"}, "example.com"),
+		"a click on a page of the host is past the budget")
+	require.False(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeFillForm, Input: "https://example.com/f"}, "example.com"))
+	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeLeftClick, Input: "https://other.test/a"}, "other.test"),
+		"another host has its own budget")
+	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeScroll}, ""), "an action that navigates nowhere is not charged")
 }
 
 // Identities of one crawl share the -mdp budget: the second identity cannot
@@ -50,7 +53,7 @@ func TestAllowsNavigationSharesBudgetAcrossIdentities(t *testing.T) {
 	first := &Crawler{options: Options{MaxDomainPages: 2, DomainPages: shared}}
 	second := &Crawler{options: Options{MaxDomainPages: 2, DomainPages: shared}}
 
-	require.True(t, first.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
-	require.True(t, second.allowsNavigation(loadURLAction("https://example.com/a")), "the second slot is allowed")
-	require.False(t, first.allowsNavigation(loadURLAction("https://example.com/b")), "the host budget of two is spent across identities")
+	require.True(t, first.allowsNavigation(loadURLAction("https://example.com/"), "example.com"), "the seed is allowed")
+	require.True(t, second.allowsNavigation(loadURLAction("https://example.com/a"), "example.com"), "the second slot is allowed")
+	require.False(t, first.allowsNavigation(loadURLAction("https://example.com/b"), "example.com"), "the host budget of two is spent across identities")
 }

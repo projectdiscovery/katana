@@ -417,14 +417,9 @@ func (c *Crawler) Crawl(URL string) error {
 
 			// -mdp is spent where a page is navigated to, not where a link
 			// is discovered, so the pages a host serves are capped the same
-			// way the standard and hybrid engines cap them.
-			if !c.allowsNavigation(action) {
-				c.logger.Debug("Skipping navigation past the per-domain page limit",
-					slog.String("url", action.Input),
-					slog.Int("max_domain_pages", c.options.MaxDomainPages),
-				)
-				continue
-			}
+			// way the standard and hybrid engines cap them. The check itself
+			// is in executeCrawlStateAction, which every path that navigates
+			// goes through, so a link clicked from a page is capped too.
 
 			page, err := c.launcher.GetPageFromPool()
 			if err != nil {
@@ -712,6 +707,16 @@ func (c *Crawler) revealLazyContent(page *browser.BrowserPage) (bool, error) {
 var ErrElementNotVisible = errors.New("element not visible")
 
 func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
+	// A page is navigated to from here, whichever loop queued the action, so
+	// the -mdp budget is spent here: a link on a page is queued as a click and
+	// a form as a fill, and a budget spent only on load_url capped the seed.
+	if !c.allowsNavigation(action, c.actionHost(action, page)) {
+		c.logger.Debug("Skipping navigation past the per-domain page limit",
+			slog.String("url", action.Input),
+			slog.Int("max_domain_pages", c.options.MaxDomainPages),
+		)
+		return nil
+	}
 	return runWithActionHooks(c.options.Hooks, page, action, func() error {
 		return c.dispatchCrawlAction(ctx, action, page)
 	})
@@ -1070,15 +1075,41 @@ func hostOfURL(rawURL string) string {
 }
 
 // allowsNavigation reports whether the crawl may navigate to the action's
-// page under -mdp. Only navigations the crawl queue performs spend the
-// budget, so a clean-session rewalk and interactive exploration, which replay
-// their own steps through executeCrawlStateAction, never starve the crawl of
-// the pages it was allowed to visit.
-func (c *Crawler) allowsNavigation(action *types.Action) bool {
-	if c.options.MaxDomainPages <= 0 || action == nil || action.Type != types.ActionTypeLoadURL {
+// page under -mdp, and spends a slot when it may. Every action that sends the
+// browser to a page spends from the budget: a load, a click on a link and a
+// form submission all navigate, so capping only the load capped the seed.
+func (c *Crawler) allowsNavigation(action *types.Action, host string) bool {
+	if c.options.MaxDomainPages <= 0 || action == nil {
 		return true
 	}
-	return c.reserveDomainPage(hostOfURL(action.Input))
+	switch action.Type {
+	case types.ActionTypeLoadURL, types.ActionTypeLeftClick, types.ActionTypeLeftClickDown, types.ActionTypeFillForm:
+	default:
+		return true
+	}
+	return c.reserveDomainPage(host)
+}
+
+// actionHost is the host an action navigates on: the target it carries when it
+// carries one, and otherwise the host of the page the click is made on. A
+// click queued for an element names no URL, and charging it to no host at all
+// spent its slot in a bucket no page belongs to.
+func (c *Crawler) actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
+	if action != nil {
+		if host := hostOfURL(action.Input); host != "" {
+			return host
+		}
+	}
+	if page == nil {
+		return ""
+	}
+	// a page with no browser behind it has no URL to read, and asking it is a
+	// nil dereference rather than an error
+	defer func() { _ = recover() }()
+	if info, err := page.Info(); err == nil {
+		return hostOfURL(info.URL)
+	}
+	return ""
 }
 
 // reserveDomainPage takes one page from host's budget and reports whether the
