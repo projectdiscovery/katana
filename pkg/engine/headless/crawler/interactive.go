@@ -47,6 +47,10 @@ func (c *Crawler) crawlInteractive(ctx context.Context, rootURL string) error {
 		c.launcher.PutBrowserToPool(page)
 	}()
 	page.SetPage(originalPage.Context(ctx))
+	// the root load is the interactive crawl's first request to the site
+	if err := c.waitForNavigation(ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: rootURL}, page); err != nil {
+		return err
+	}
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(rootURL); err != nil {
 		return err
 	}
@@ -208,6 +212,11 @@ func (e *interactiveExplorer) exploreOpenedPage(page *rod.Page, depth int) error
 	if validate := e.crawler.options.ScopeValidator; validate != nil && !validate(popupURL) {
 		return nil
 	}
+	// the popup is opened, then loaded again here, so the reload is charged the
+	// navigation it sends
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: popupURL}, popup); err != nil {
+		return err
+	}
 	if err := popup.Timeout(e.crawler.options.PageMaxTimeout).Navigate(popupURL); err != nil {
 		return err
 	}
@@ -343,6 +352,12 @@ func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 	if e.destructive(item) {
 		return fmt.Errorf("skipping destructive control %s", item.XPath)
 	}
+	// a click sends the request a link or a script makes, so it is charged the
+	// same wait a queued click is: a link carries its target, and a control that
+	// names none is charged to the page it is made on
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLeftClick, Element: item}, e.page); err != nil {
+		return err
+	}
 	page := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout)
 	value, err := page.Eval(`() => {
 		const el = document.evaluate(` + strconv.Quote(item.XPath) + `, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
@@ -399,13 +414,11 @@ func (e *interactiveExplorer) settle(previous string) {
 }
 
 func (e *interactiveExplorer) restore(path []*types.HTMLElement, expected, expectedURL string) error {
-	if e.page != nil {
-		if _, currentURL, err := interactiveState(e.page); err == nil && currentURL != expectedURL {
-			if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).NavigateBack(); err == nil {
-				_ = e.page.WaitPageLoadHeurisitics()
-				if state, _, err := interactiveState(e.page); err == nil && state == expected {
-					return nil
-				}
+	if _, currentURL, err := interactiveState(e.page); err == nil && currentURL != expectedURL {
+		if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).NavigateBack(); err == nil {
+			_ = e.page.WaitPageLoadHeurisitics()
+			if state, _, err := interactiveState(e.page); err == nil && state == expected {
+				return nil
 			}
 		}
 	}

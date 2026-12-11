@@ -19,11 +19,13 @@ func TestWaitForNavigationCoversEveryActionThatRequests(t *testing.T) {
 		return nil
 	}}}
 
+	// the shapes FindNavigations queues: a click carries its target on the
+	// element and a form carries it on the form, never on the action's Input
 	for _, action := range []*types.Action{
 		{Type: types.ActionTypeLoadURL, Input: "https://example.com/"},
-		{Type: types.ActionTypeLeftClick, Input: "https://example.com/a"},
-		{Type: types.ActionTypeLeftClickDown, Input: "https://example.com/b"},
-		{Type: types.ActionTypeFillForm, Input: "https://example.com/f"},
+		{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "A", Href: "https://example.com/a"}},
+		{Type: types.ActionTypeLeftClickDown, Element: &types.HTMLElement{TagName: "A", Href: "https://example.com/b"}},
+		{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: "https://example.com/f"}},
 	} {
 		require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil), action.Type)
 	}

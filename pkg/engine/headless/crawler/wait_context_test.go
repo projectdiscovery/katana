@@ -2,7 +2,6 @@ package crawler
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
@@ -19,7 +18,7 @@ func TestWaitForNavigationSkipsFormFillWhenAutomaticFormFillIsOff(t *testing.T) 
 		hosts = append(hosts, host)
 		return nil
 	}}}
-	action := &types.Action{Type: types.ActionTypeFillForm, Input: "https://example.com/f"}
+	action := &types.Action{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: "https://example.com/f"}}
 
 	require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil))
 	require.Empty(t, hosts, "a form the crawl is not allowed to fill sends no request")
@@ -27,23 +26,4 @@ func TestWaitForNavigationSkipsFormFillWhenAutomaticFormFillIsOff(t *testing.T) 
 	crawler.options.AutomaticFormFill = true
 	require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil))
 	require.Equal(t, []string{"example.com"}, hosts, "a form the crawl fills is a request and is charged")
-}
-
-// The return to the state origin is a request to the site, so it is charged a
-// navigation like any other. It runs inside the crawl, which means a cancelled
-// crawl has to end it rather than sit out the whole delay.
-func TestRestoreChargesItsWaitAgainstTheCrawlContext(t *testing.T) {
-	var waited context.Context
-	stop := errors.New("stop")
-	crawler := &Crawler{options: Options{WaitRequest: func(ctx context.Context, _ string) error {
-		waited = ctx
-		return stop
-	}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	explorer := &interactiveExplorer{crawler: crawler, ctx: ctx, rootURL: "https://example.com/"}
-	require.ErrorIs(t, explorer.restore(nil, "", ""), stop)
-	require.ErrorIs(t, waited.Err(), context.Canceled,
-		"the wait runs on the crawl's context, so cancelling the crawl ends it")
 }

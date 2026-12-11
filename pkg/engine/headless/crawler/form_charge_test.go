@@ -18,8 +18,7 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 		return nil
 	}}}
 	refused := &types.Action{
-		Type:  types.ActionTypeFillForm,
-		Input: "https://example.com/account/delete",
+		Type: types.ActionTypeFillForm,
 		Form: &types.HTMLForm{
 			Action:   "https://example.com/account/delete",
 			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "a"}}},
@@ -35,8 +34,7 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 
 	crawler.options.AllowDestructiveActions = false
 	ordinary := &types.Action{
-		Type:  types.ActionTypeFillForm,
-		Input: "https://example.com/search",
+		Type: types.ActionTypeFillForm,
 		Form: &types.HTMLForm{
 			Action:   "https://example.com/search",
 			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "q"}}},
@@ -47,8 +45,7 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 
 	// a submit control that names a destructive action of its own is refused too
 	button := &types.Action{
-		Type:  types.ActionTypeFillForm,
-		Input: "https://example.com/search",
+		Type: types.ActionTypeFillForm,
 		Form: &types.HTMLForm{
 			Action: "https://example.com/search",
 			Elements: []*types.HTMLElement{
@@ -59,4 +56,28 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 	}
 	require.NoError(t, crawler.waitForNavigation(context.Background(), button, nil))
 	require.Len(t, hosts, 2, "a form submitted through a destructive control is not charged either")
+}
+
+// The gate judges the control processForm submits with, which is the first
+// submit input or button in document order: a form whose first submit input is
+// harmless is submitted through it, so it is charged even when a later submit
+// button on the same form looks destructive.
+func TestWaitForNavigationChargesTheFormTheSubmitControlSends(t *testing.T) {
+	var hosts []string
+	crawler := &Crawler{options: Options{AutomaticFormFill: true, WaitRequest: func(_ context.Context, host string) error {
+		hosts = append(hosts, host)
+		return nil
+	}}}
+	action := &types.Action{
+		Type: types.ActionTypeFillForm,
+		Form: &types.HTMLForm{
+			Action: "https://example.com/search",
+			Elements: []*types.HTMLElement{
+				{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]", Attributes: map[string]string{"value": "Search"}},
+				{TagName: "BUTTON", Type: "submit", XPath: "//form/button", TextContent: "Delete account"},
+			},
+		},
+	}
+	require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil))
+	require.Equal(t, []string{"example.com"}, hosts, "the submission the crawl makes is charged")
 }

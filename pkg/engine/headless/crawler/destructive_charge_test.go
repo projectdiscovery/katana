@@ -19,8 +19,7 @@ func TestWaitForNavigationSkipsClicksTheDestructiveGuardRefuses(t *testing.T) {
 	}}}
 	refused := &types.Action{
 		Type:    types.ActionTypeLeftClick,
-		Input:   "https://example.com/account/delete",
-		Element: &types.HTMLElement{TagName: "BUTTON", TextContent: "Delete account"},
+		Element: &types.HTMLElement{TagName: "BUTTON", TextContent: "Delete account", Href: "https://example.com/account/delete"},
 	}
 
 	require.NoError(t, crawler.waitForNavigation(context.Background(), refused, nil))
@@ -33,8 +32,7 @@ func TestWaitForNavigationSkipsClicksTheDestructiveGuardRefuses(t *testing.T) {
 	crawler.options.AllowDestructiveActions = false
 	ordinary := &types.Action{
 		Type:    types.ActionTypeLeftClick,
-		Input:   "https://example.com/a",
-		Element: &types.HTMLElement{TagName: "A", TextContent: "Read more"},
+		Element: &types.HTMLElement{TagName: "A", TextContent: "Read more", Href: "https://example.com/a"},
 	}
 	require.NoError(t, crawler.waitForNavigation(context.Background(), ordinary, nil))
 	require.Equal(t, []string{"example.com", "example.com"}, hosts, "an ordinary click is charged as before")

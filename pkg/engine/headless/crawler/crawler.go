@@ -119,8 +119,8 @@ type Options struct {
 	// links sharing a key are followed once. Nil follows every link.
 	URLFingerprint func(rawURL string) string
 	// WaitRequest, when set, applies the crawl request limits (-rl, -rlm,
-	// -hrl and -rd) before a page navigation. The browser engine made no such
-	// wait, so those controls were ignored in headless mode.
+	// -hrl and -rd) before an action that sends a request to the site: a page
+	// load, a link click, or a form submission.
 	WaitRequest func(ctx context.Context, host string) error
 
 	// RewalkSample is how many discovered paths to clean-session rewalk after the crawl (0 = off).
@@ -408,12 +408,6 @@ func (c *Crawler) Crawl(URL string) error {
 			if c.options.MaxDepth > 0 && action.Depth > c.options.MaxDepth {
 				continue
 			}
-
-			// A navigation is a request to the site, so the crawl's request
-			// limits apply to it as they do in the standard and hybrid engines.
-			// The wait itself is in executeCrawlStateAction, which every path
-			// that performs an action goes through, so a click the state
-			// explorer makes is limited too.
 
 			page, err := c.launcher.GetPageFromPool()
 			if err != nil {
@@ -1051,18 +1045,10 @@ func isLogoutPage(element *types.HTMLElement) bool {
 		logoutPattern.MatchString(element.Attributes["href"])
 }
 
-// hostOfAction returns the host a navigation action requests, for the
-// per-host rate limit. A URL that does not parse has no host, which the
-// per-host limiter treats as its own bucket.
 // waitForNavigation applies the crawl's request limits before an action that
-// sends a request to the site.
-//
-// A page load is one, but in a browser crawl most of the site is reached
-// another way: a link found on a page is queued as a click, and a form is
-// queued as a fill. Gating only the load_url action therefore limited the seed
-// and left every link and submission unthrottled, which is what -rl, -rlm and
-// -hrl are for. The gate sits on the actions that navigate rather than on one
-// action type, so a crawl's request rate follows the limits the user set.
+// sends a request to the site: a page load, a link click, or a form
+// submission. The crawler queues links as clicks and forms as fills, so
+// gating load_url alone would limit only the seed.
 func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
 	if c.options.WaitRequest == nil || action == nil {
 		return nil
@@ -1085,7 +1071,7 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 	default:
 		return nil
 	}
-	return c.options.WaitRequest(ctx, actionHost(action, page))
+	return c.options.WaitRequest(ctx, c.actionHost(action, page))
 }
 
 // refusesAction reports whether the destructive guard drops this action before
@@ -1099,35 +1085,17 @@ func (c *Crawler) refusesAction(action *types.Action) bool {
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
 		return isDestructiveElement(action.Element)
 	case types.ActionTypeFillForm:
-		return isDestructiveForm(action.Form, formSubmitField(action.Form))
+		return isDestructiveForm(action.Form, firstSubmitControl(action.Form))
 	}
 	return false
 }
 
-// formSubmitField is the control a form is submitted through: the first submit
-// button among its elements, which is the one processForm picks. Its verdict on
-// the form needs nothing from the page.
-func formSubmitField(form *types.HTMLForm) *types.HTMLElement {
-	if form == nil {
-		return nil
-	}
-	for _, field := range form.Elements {
-		if field == nil || field.XPath == "" {
-			continue
-		}
-		if field.TagName == "BUTTON" && field.Type == "submit" {
-			return field
-		}
-	}
-	return nil
-}
-
-// actionHost is the host an action sends the browser to: the target it carries
-// when it carries one, and otherwise the host of the page the click is made on.
-// A click queued for an element names no URL, and -hrl buckets a request by its
-// host, so the page it is made on has to answer for it.
-func actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
-	if host := hostOfAction(action); host != "" {
+// actionHost is the host an action sends the browser to, for the per-host rate
+// limit: the target the action carries when it carries one, and otherwise the
+// host of the page the click is made on. A button or a click listener names no
+// URL, so the page it is made on has to answer for the request it may send.
+func (c *Crawler) actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
+	if host := hostOfURL(c.navigationTarget(action)); host != "" {
 		return host
 	}
 	if page == nil {
@@ -1140,20 +1108,5 @@ func actionHost(action *types.Action, page *browser.BrowserPage) (host string) {
 	if err != nil {
 		return ""
 	}
-	parsed, err := url.Parse(info.URL)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
-}
-
-func hostOfAction(action *types.Action) string {
-	if action == nil || action.Input == "" {
-		return ""
-	}
-	parsed, err := url.Parse(action.Input)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
+	return hostOfURL(info.URL)
 }
