@@ -815,8 +815,9 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 }
 
 // continueWithScopedHeaders resumes a request-stage pause, attaching
-// non-cookie custom headers only to in-scope requests (see
-// shouldAttachExtraHeaders).
+// non-cookie -H headers only to in-scope requests (see
+// shouldAttachExtraHeaders) and the -host-header values, cookies included,
+// to every request for their host, in scope or not.
 func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused) error {
 	headers := b.extraHeaders
 	if !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/stretchr/testify/require"
 )
@@ -50,4 +52,32 @@ func TestHostHeaderTransport(t *testing.T) {
 	require.NotContains(t, got["localhost/landed"].Get("Cookie"), "tenant=a")
 	require.Equal(t, "kept", got["localhost/landed"].Get("X-Other"))
 	require.Empty(t, req.Header.Get("X-Tenant"), "the caller's request must not change")
+}
+
+type closeCounter struct {
+	http.RoundTripper
+	closed int
+}
+
+func (c *closeCounter) CloseIdleConnections() { c.closed++ }
+
+// The wrapper must keep what the plain transport gave the client: the HTTP/2
+// fallback client and closing idle connections.
+func TestHostHeaderTransportKeepsClientBehaviour(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	t.Cleanup(dialer.Close)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5, HostHeaders: []string{"example.com=X-Tenant: a"}}, nil)
+	require.NoError(t, err)
+	for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
+		wrapped, ok := c.Transport.(*hostHeaderTransport)
+		require.True(t, ok, "both clients add the host headers")
+		_, ok = wrapped.base.(*http.Transport)
+		require.True(t, ok)
+	}
+	require.True(t, client.HTTPClient2.Transport.(*hostHeaderTransport).base.(*http.Transport).ForceAttemptHTTP2, "the HTTP/2 fallback client keeps HTTP/2")
+
+	counter := &closeCounter{RoundTripper: http.DefaultTransport}
+	(&http.Client{Transport: &hostHeaderTransport{base: counter}}).CloseIdleConnections()
+	require.Equal(t, 1, counter.closed)
 }

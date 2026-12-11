@@ -124,7 +124,8 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		RequestStage: proto.FetchRequestStageResponse,
 	}}
 	if len(extraHeaders) > 0 || len(c.HostHeaders) > 0 {
-		// custom headers are added per request so they only go to hosts in scope
+		// custom headers are added per request: -H only to hosts in scope,
+		// -host-header values only to their own host
 		patterns = append(patterns, &proto.FetchRequestPattern{
 			URLPattern:   "*",
 			RequestStage: proto.FetchRequestStageRequest,
@@ -1148,10 +1149,11 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 	return extra
 }
 
-// continueWithScopedHeaders resumes a request-stage pause and adds the custom
+// continueWithScopedHeaders resumes a request-stage pause and adds the -H
 // headers only to requests the crawl scope admits, as the standard engine
 // does, and to the seed's own origin, so URL patterns (-cs, -cos) do not strip
-// them from the target's own scripts and API calls.
+// them from the target's own scripts and API calls. The -host-header values go
+// to every request for their host, in scope or not.
 func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, s *common.CrawlSession) error {
 	if !utils.SameOrigin(s.URL.String(), e.Request.URL) && !c.ValidateScope(e.Request.URL, s.Hostname) {
 		extra = nil

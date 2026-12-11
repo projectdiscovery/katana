@@ -13,13 +13,14 @@ type HostHeaders map[string]map[string]string
 // ParseHostHeaders parses host=Name: value entries.
 func ParseHostHeaders(values []string) (HostHeaders, error) {
 	hostHeaders := HostHeaders{}
-	for _, value := range values {
+	for i, value := range values {
 		host, header, ok := strings.Cut(value, "=")
 		name, headerValue, okHeader := strings.Cut(header, ":")
 		host = strings.ToLower(strings.TrimSpace(host))
 		name = strings.TrimSpace(name)
 		if !ok || !okHeader || host == "" || name == "" || strings.ContainsAny(host, "/:") {
-			return nil, fmt.Errorf("invalid host header %q, expected host=Name: value", value)
+			// the entry is not echoed: it may carry a credential
+			return nil, fmt.Errorf("invalid -host-header entry %d, expected host=Name: value", i+1)
 		}
 		if hostHeaders[host] == nil {
 			hostHeaders[host] = map[string]string{}

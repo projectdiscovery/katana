@@ -29,6 +29,14 @@ type hostHeaderTransport struct {
 	hostHeaders utils.HostHeaders
 }
 
+// CloseIdleConnections reaches the wrapped transport, which http.Client only
+// does for a transport that has the method.
+func (t *hostHeaderTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
 func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	headers := t.hostHeaders.For(req.URL.String())
 	if len(headers) == 0 {
@@ -86,13 +94,8 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
-	var roundTripper http.RoundTripper = transport
-	// a parse error is reported where the crawl options are validated
-	if hostHeaders, _ := utils.ParseHostHeaders(options.HostHeaders); len(hostHeaders) > 0 {
-		roundTripper = &hostHeaderTransport{base: transport, hostHeaders: hostHeaders}
-	}
 	client := retryablehttp.NewWithHTTPClient(&http.Client{
-		Transport: roundTripper,
+		Transport: transport,
 		Timeout:   time.Duration(options.Timeout) * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if options.DisableRedirects {
@@ -126,5 +129,15 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	// response back so the crawl reports the URL with its status, instead of an
 	// error that carries no status at all
 	client.ErrorHandler = retryExhaustedHandler
+	// wrapped once the client is built: retryablehttp derives its HTTP/2
+	// client from a concrete *http.Transport only.
+	// A parse error is reported where the crawl options are validated.
+	if hostHeaders, _ := utils.ParseHostHeaders(options.HostHeaders); len(hostHeaders) > 0 {
+		for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
+			if c != nil {
+				c.Transport = &hostHeaderTransport{base: c.Transport, hostHeaders: hostHeaders}
+			}
+		}
+	}
 	return client, dialer, nil
 }
