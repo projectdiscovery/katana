@@ -95,7 +95,11 @@ func TextInCharset(text, charsetName string) string {
 // and a byte order. The body is still decoded from UTF-16.
 func isUTF16Output(charsetName string) bool {
 	name := strings.ToLower(strings.TrimSpace(charsetName))
-	return strings.HasPrefix(name, "utf-16") || name == "unicode" || name == "ucs-2"
+	if name == "" {
+		return false
+	}
+	_, canonical := charset.Lookup(name)
+	return canonical == "utf-16le" || canonical == "utf-16be"
 }
 
 // KnownCharset reports whether label names a charset this build can encode to,
@@ -120,15 +124,15 @@ func KnownCharset(label string) (string, bool) {
 // this build does not know.
 func lookupCharset(charsetName string) encoding.Encoding {
 	name := strings.ToLower(strings.TrimSpace(charsetName))
+	if name == "" || strings.EqualFold(name, "utf-8") {
+		return nil
+	}
+	enc, canonical := charset.Lookup(name)
 	// UTF-16 is an input encoding only: the URL standard and the form
 	// submission algorithm both map it to UTF-8 before a URL or a data set is
 	// written, because its bytes carry NULs and a byte order.
-	if name == "" || strings.EqualFold(name, "utf-8") ||
-		strings.HasPrefix(name, "utf-16") || name == "unicode" || name == "ucs-2" {
-		return nil
-	}
-	enc, _ := charset.Lookup(name)
-	if enc == nil || enc == encoding.Nop {
+	if enc == nil || enc == encoding.Nop || canonical == "utf-8" ||
+		canonical == "utf-16le" || canonical == "utf-16be" {
 		return nil
 	}
 	return enc

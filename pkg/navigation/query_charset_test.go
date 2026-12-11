@@ -90,8 +90,13 @@ func TestResponseDocumentURLEncodesTheQueryInThePageCharset(t *testing.T) {
 // UTF-16 is an input encoding only: a URL and a form data set are written in
 // UTF-8 when the page's encoding is UTF-16, so nothing is re-encoded here.
 func TestEncodeQueryInCharsetLeavesUTF16Alone(t *testing.T) {
-	for _, name := range []string{"utf-16", "utf-16le", "utf-16be", "UTF-16LE"} {
+	for _, name := range []string{
+		"utf-16", "utf-16le", "utf-16be", "UTF-16LE",
+		"unicode", "ucs-2", "csunicode", "unicodefffe", "iso-10646-ucs-2",
+	} {
 		require.Equal(t, "/s?q=%E4%B8%AD%E6%96%87", EncodeQueryInCharset("/s?q=中文", name), name)
 		require.Equal(t, "中文", TextInCharset("中文", name), name)
+		require.Equal(t, "q=%E4%B8%AD%E6%96%87", EncodeFormBodyInCharset("q=%E4%B8%AD%E6%96%87", name), name)
+		require.Equal(t, "/s?q=%E4%B8%AD%E6%96%87", EncodeFormURLInCharset("/s?q=%E4%B8%AD%E6%96%87", name), name)
 	}
 }

@@ -252,4 +252,63 @@ func TestTextBodyCharsetOfAMetaDeclaredASCIIBody(t *testing.T) {
 	require.Empty(t, TextBodyCharset(`<html><body><a href="/s?q=&#20013;">x</a></body></html>`, "text/html"))
 	// A meta declaration naming UTF-8 leaves the query alone.
 	require.Empty(t, TextBodyCharset(`<html><head><meta charset="utf-8"></head><body>x</body></html>`, "text/html"))
+
+	t.Run("a meta declaration naming utf-8 stops scanning before later meta tags", func(t *testing.T) {
+		page := `<html><head><meta charset="utf-8"><meta charset="gbk"></head><body><a href="/s?q=&#20013;">x</a></body></html>`
+		require.Empty(t, TextBodyCharset(page, "text/html"))
+
+		httpEquiv := `<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta charset="gbk"></head><body><a href="/s?q=&#20013;">x</a></body></html>`
+		require.Empty(t, TextBodyCharset(httpEquiv, "text/html"))
+	})
+}
+
+func TestTrimPartialRune(t *testing.T) {
+	t.Run("does not strip complete rune followed by stray continuation byte", func(t *testing.T) {
+		s := "caf\xc3\xa9\x80"
+		require.Equal(t, s, trimPartialRune(s))
+	})
+
+	t.Run("does not strip invalid utf-8 lead bytes", func(t *testing.T) {
+		for _, b := range []byte{0xC0, 0xC1, 0xF5, 0xF8, 0xFE, 0xFF} {
+			s := "café" + string([]byte{b})
+			require.Equal(t, s, trimPartialRune(s), "byte 0x%02x", b)
+		}
+	})
+
+	t.Run("does not misclassify short non-utf-8 string ending in high byte", func(t *testing.T) {
+		require.Equal(t, "caf\xe9", trimPartialRune("caf\xe9"))
+		require.Equal(t, "café", DecodeTextBody("caf\xe9", "text/html"))
+	})
+
+	t.Run("does not strip invalid overlong or surrogate prefixes", func(t *testing.T) {
+		for _, s := range []string{"é\xe0\x80", "é\xed\xa0", "é\xf0\x80", "é\xf4\x90"} {
+			require.Equal(t, s, trimPartialRune(s))
+		}
+	})
+
+	t.Run("trims incomplete trailing utf-8 rune when prefix has non-ascii utf-8", func(t *testing.T) {
+		full := "café中"
+		require.Equal(t, "café", trimPartialRune(full[:len(full)-1]))
+		require.Equal(t, "café", trimPartialRune(full[:len(full)-2]))
+	})
+}
+
+func TestDecodeTextBodyESCBypassRestrictedToISO2022JP(t *testing.T) {
+	// A UTF-8 page containing an ANSI escape byte (0x1b) with a wrong single-byte
+	// label must keep its UTF-8 text instead of being re-decoded as latin-1.
+	body := "<pre>\x1b[31mcafé\x1b[0m</pre>"
+	require.Equal(t, body, DecodeTextBody(body, "text/html; charset=iso-8859-1"))
+	require.Equal(t, body, DecodeTextBody(body, "text/html"))
+}
+
+func TestDecodeTextBodyIgnoresMetaCharsetInBody(t *testing.T) {
+	// <meta charset="gbk"> inside <body> must not override decoding or charset detection.
+	latinBody := "<html><head></head><body><meta charset=\"gbk\"><a href=\"/caf\xe9\">x</a></body></html>"
+	decoded := DecodeTextBody(latinBody, "text/html")
+	require.Contains(t, decoded, `href="/café"`)
+	require.Equal(t, "windows-1252", TextBodyCharset(latinBody, "text/html"))
+
+	gbkBytesInBody := "<html><head></head><body><meta charset=\"gbk\"><a href=\"/\xd6\xd0\xce\xc4\">x</a></body></html>"
+	require.NotContains(t, DecodeTextBody(gbkBytesInBody, "text/html"), `href="/中文"`)
+	require.NotEqual(t, "gbk", TextBodyCharset(gbkBytesInBody, "text/html"))
 }

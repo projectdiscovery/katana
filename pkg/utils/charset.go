@@ -91,13 +91,11 @@ func DecodeTextBody(content, contentType string) string {
 		return content
 	}
 	text := content
-	if needsCharsetDecoding(content, contentType) {
-		// charset.NewReader decodes the declared encoding and replaces a byte
-		// it cannot decode instead of failing the whole body.
-		if reader, err := charset.NewReader(strings.NewReader(content), contentType); err == nil {
-			if decoded, err := io.ReadAll(reader); err == nil {
-				text = string(decoded)
-			}
+	if enc, _, needs, _ := charsetDecoding(content, contentType); needs && enc != nil {
+		// Decode with the resolved encoding (using the same head-only prescan
+		// policy as charsetDecoding); invalid bytes are replaced with U+FFFD.
+		if decoded, err := io.ReadAll(enc.NewDecoder().Reader(strings.NewReader(content))); err == nil {
+			text = string(decoded)
 		}
 	}
 	// A byte order mark is not part of the text, whatever the encoding: a
@@ -116,7 +114,7 @@ func TextBodyCharset(content, contentType string) string {
 	if content == "" || !IsTextualBody(content, contentType) {
 		return ""
 	}
-	name, needs, declared := charsetDecoding(content, contentType)
+	_, name, needs, declared := charsetDecoding(content, contentType)
 	if needs {
 		return name
 	}
@@ -142,7 +140,7 @@ func TextBodyCharset(content, contentType string) string {
 	// Nothing in the bytes or the header named a charset, so a meta element in
 	// the head is the declaration: a declaration is what a browser goes by
 	// whether it came in the header or in the markup.
-	if label, ok := metaCharsetLabel(content); ok {
+	if label, ok := metaCharsetLabel(content); ok && !strings.EqualFold(label, "utf-8") {
 		return label
 	}
 	return ""
@@ -237,17 +235,19 @@ func contentCharsetLabel(content string) string {
 	return label
 }
 
-// usableCharsetLabel trims a label and reports whether it names a charset this
-// build can encode to. UTF-8 needs no encoding, so it is not reported.
+// usableCharsetLabel trims a label and reports whether it names a known
+// charset, returning its canonical name (including "utf-8" so callers stop
+// scanning at the first valid declaration).
 func usableCharsetLabel(label string) (string, bool) {
 	label = strings.TrimSpace(strings.Trim(label, `"'`))
-	if label == "" || strings.EqualFold(label, "utf-8") {
+	if label == "" {
 		return "", false
 	}
-	if enc, _ := charset.Lookup(label); enc == nil {
+	enc, canonical := charset.Lookup(label)
+	if enc == nil {
 		return "", false
 	}
-	return label, true
+	return canonical, true
 }
 
 // endsCharsetLabel reports whether r cannot be part of a charset label.
@@ -269,36 +269,44 @@ func hasNonASCIIByte(content string) bool {
 	return false
 }
 
-// needsCharsetDecoding reports whether content is not already UTF-8 text.
-func needsCharsetDecoding(content, contentType string) bool {
-	_, needs, _ := charsetDecoding(content, contentType)
-	return needs
+// determineEncoding resolves the encoding of content using BOM, Content-Type
+// header, head-only <meta> prescan, and finally the windows-1252 default.
+func determineEncoding(content, contentType string) (encoding.Encoding, string, bool) {
+	bom := content
+	if len(bom) > 3 {
+		bom = bom[:3]
+	}
+	enc, name, certain := charset.DetermineEncoding([]byte(bom), contentType)
+	if certain {
+		return enc, name, true
+	}
+	if label, ok := metaCharsetLabel(content); ok {
+		if metaEnc, canonical := charset.Lookup(label); metaEnc != nil {
+			return metaEnc, canonical, false
+		}
+	}
+	return enc, name, false
 }
 
 // charsetDecoding names the charset content is read in, whether reading it as
 // UTF-8 would be wrong, and whether the page declared that charset rather than
 // falling back to the default of the specification.
-func charsetDecoding(content, contentType string) (string, bool, bool) {
-	head := content
-	if len(head) > encodingSniffLen {
-		head = head[:encodingSniffLen]
-	}
-	enc, name, certain := charset.DetermineEncoding([]byte(head), contentType)
+func charsetDecoding(content, contentType string) (encoding.Encoding, string, bool, bool) {
+	enc, name, certain := determineEncoding(content, contentType)
 	if enc == encoding.Nop || strings.EqualFold(name, "utf-8") {
-		return name, false, certain
+		return enc, name, false, certain
 	}
 	// A stateful encoding such as ISO-2022-JP writes its non-ASCII text between
 	// escape sequences, so a body of it can be all ASCII and still not be the
 	// text the page means: 世界 is ESC $ B @ $ 3 & ESC ( B. An escape byte
-	// therefore rules out the shortcut, whatever the rest of the bytes look
-	// like.
-	if strings.ContainsRune(content, 0x1b) {
-		return name, true, certain
+	// therefore rules out the shortcut for ISO-2022-JP.
+	if strings.EqualFold(name, "iso-2022-jp") && strings.ContainsRune(content, 0x1b) {
+		return enc, name, true, certain
 	}
 	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(trimPartialRune(content)) {
-		return name, false, certain
+		return enc, name, false, certain
 	}
-	return name, true, certain
+	return enc, name, true, certain
 }
 
 // trimPartialRune drops an incomplete UTF-8 sequence at the end of s, which is
@@ -306,13 +314,58 @@ func charsetDecoding(content, contentType string) (string, bool, bool) {
 // UTF-8: the label does not get to decide how to read it because the last
 // character was cut in half.
 func trimPartialRune(s string) string {
-	for i := len(s) - 1; i >= 0 && i > len(s)-utf8.UTFMax; i-- {
-		if s[i] < utf8.RuneSelf {
-			break
-		}
-		if utf8.RuneStart(s[i]) {
-			return s[:i]
+	n := len(s)
+	if n == 0 || s[n-1] < utf8.RuneSelf {
+		return s
+	}
+	// Walk back over at most utf8.UTFMax-1 trailing continuation bytes (0x80..0xBF)
+	// to locate a candidate UTF-8 lead byte.
+	i := n - 1
+	for i > 0 && n-1-i < utf8.UTFMax-1 && (s[i]&0xC0) == 0x80 {
+		i--
+	}
+	lead := s[i]
+	var expected int
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		expected = 2
+	case lead >= 0xE0 && lead <= 0xEF:
+		expected = 3
+	case lead >= 0xF0 && lead <= 0xF4:
+		expected = 4
+	default:
+		return s
+	}
+	tail := s[i:]
+	if len(tail) >= expected {
+		return s
+	}
+	if len(tail) >= 2 {
+		switch lead {
+		case 0xE0:
+			if tail[1] < 0xA0 {
+				return s
+			}
+		case 0xED:
+			if tail[1] > 0x9F {
+				return s
+			}
+		case 0xF0:
+			if tail[1] < 0x90 {
+				return s
+			}
+		case 0xF4:
+			if tail[1] > 0x8F {
+				return s
+			}
 		}
 	}
-	return s
+	// Only treat a trailing incomplete sequence as a truncated UTF-8 body when
+	// the prefix already contains valid non-ASCII UTF-8 bytes; otherwise a
+	// short single-byte-encoded string ending in a high byte (e.g. "caf\xe9")
+	// would be misclassified as UTF-8.
+	if !hasNonASCIIByte(s[:i]) {
+		return s
+	}
+	return s[:i]
 }
