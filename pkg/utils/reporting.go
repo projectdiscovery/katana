@@ -49,26 +49,51 @@ func ParseReportToURLs(header string) []string {
 func ParseReportingEndpoints(header string) []string {
 	var urls []string
 	for rest := header; rest != ""; {
-		_, after, ok := strings.Cut(rest, "=")
-		if !ok {
-			break
-		}
-		after = strings.TrimLeft(after, " \t")
-		if !strings.HasPrefix(after, `"`) {
-			// not a quoted URL: skip to the next member
-			_, rest, _ = strings.Cut(after, ",")
+		var member string
+		member, rest = splitDictionaryMember(rest)
+		member = strings.TrimLeft(member, " \t")
+		if member == "" {
 			continue
 		}
-		value, tail, closed := quotedString(after[1:])
+		sep := strings.IndexAny(member, "=;")
+		if sep < 0 || member[sep] != '=' {
+			// bare/boolean member (optionally with ;params), not an endpoint assignment
+			continue
+		}
+		after := strings.TrimLeft(member[sep+1:], " \t")
+		if !strings.HasPrefix(after, `"`) {
+			continue
+		}
+		value, _, closed := quotedString(after[1:])
 		if !closed {
 			break
 		}
 		if value != "" {
 			urls = append(urls, value)
 		}
-		_, rest, _ = strings.Cut(tail, ",")
 	}
 	return urls
+}
+
+// splitDictionaryMember splits off the first comma-delimited member of a
+// structured field dictionary, ignoring commas inside quoted strings.
+func splitDictionaryMember(s string) (member, rest string) {
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if inQuotes && i+1 < len(s) {
+				i++
+			}
+		case '"':
+			inQuotes = !inQuotes
+		case ',':
+			if !inQuotes {
+				return s[:i], s[i+1:]
+			}
+		}
+	}
+	return s, ""
 }
 
 // quotedString reads a structured field string body up to its closing quote,

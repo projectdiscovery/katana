@@ -28,4 +28,8 @@ func TestParseReportingEndpoints(t *testing.T) {
 	require.Empty(t, ParseReportingEndpoints(``))
 	require.Equal(t, []string{"/r?ids=1,2", "/r;v=1", "/ok"},
 		ParseReportingEndpoints(`main="/r?ids=1,2", semi="/r;v=1";p=1, other="/ok"`), "delimiters inside the quoted URL are kept")
+	require.Equal(t, []string{"/a", "/b"},
+		ParseReportingEndpoints(`main="/a";p="x,y";q="/metadata", other="/b"`), "commas inside quoted parameter values do not split members")
+	require.Equal(t, []string{"/a"},
+		ParseReportingEndpoints(`flag;p="/bad", main="/a"`), "parameters on bare/boolean members are not endpoint assignments")
 }
