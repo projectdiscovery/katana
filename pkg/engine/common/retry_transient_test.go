@@ -139,7 +139,7 @@ func TestBuildHttpClient_StopsAtRetryLimit(t *testing.T) {
 	resp, err := doRequest(t, 2, server.URL)
 	require.NoError(t, err, "the last response is reported, not an error")
 	require.NotNil(t, resp)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the status the server gave must reach the caller")
 	require.EqualValues(t, 3, seen.Load(), "one attempt plus -retry retries")
 }
@@ -153,7 +153,7 @@ func TestBuildHttpClient_RetryAfterPastCapReportsResponse(t *testing.T) {
 	resp, err := doRequest(t, 3, server.URL)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	require.EqualValues(t, 1, seen.Load(), "no retry is attempted past the cap")
 	require.Less(t, time.Since(start), 5*time.Second, "the cap must not stall the crawl")
