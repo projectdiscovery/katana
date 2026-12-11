@@ -2,7 +2,6 @@ package common
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,9 +66,23 @@ func transientRetryPolicy(ctx context.Context, resp *http.Response, err error) (
 		return false, nil
 	}
 	if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay > retryAfterCap {
-		return false, fmt.Errorf("%s answered %d and asked to wait %s, more than the %s retry cap", resp.Request.URL, resp.StatusCode, delay, retryAfterCap)
+		// the server is asking the crawl to stop for longer than a retry may
+		// wait: report the response as it came instead of stalling on it
+		return false, nil
 	}
 	return true, nil
+}
+
+// retryExhaustedHandler returns the last response the server sent once the
+// retries are used up. The client drops it by default and returns an error, so
+// a URL that kept answering 429 or 503 vanished from the output with no status;
+// the crawl reports it with the status it got. A failure that never produced a
+// response is returned as the error it is.
+func retryExhaustedHandler(resp *http.Response, err error, numTries int) (*http.Response, error) {
+	if resp != nil {
+		return resp, nil
+	}
+	return nil, err
 }
 
 // retryAfterBackoff waits what the server asked for when it sent a readable

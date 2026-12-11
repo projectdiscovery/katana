@@ -3,6 +3,7 @@ package common
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -124,7 +125,8 @@ func TestBuildHttpClient_DoesNotRetryServerError(t *testing.T) {
 	require.EqualValues(t, 1, seen.Load(), "a 500 must not be retried")
 }
 
-// -retry bounds the retries, whatever the status.
+// -retry bounds the retries, whatever the status, and the last response the
+// server sent is what comes back: the URL keeps its status in the output.
 func TestBuildHttpClient_StopsAtRetryLimit(t *testing.T) {
 	var seen atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,25 +137,59 @@ func TestBuildHttpClient_StopsAtRetryLimit(t *testing.T) {
 	defer server.Close()
 
 	resp, err := doRequest(t, 2, server.URL)
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-	require.Error(t, err, "a request that keeps being throttled fails once the retries are used")
+	require.NoError(t, err, "the last response is reported, not an error")
+	require.NotNil(t, resp)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the status the server gave must reach the caller")
 	require.EqualValues(t, 3, seen.Load(), "one attempt plus -retry retries")
 }
 
 // A Retry-After past the cap is a server asking the crawl to stop, not to retry
-// in a minute: the request fails with the reason instead of stalling.
-func TestBuildHttpClient_RetryAfterPastCapFails(t *testing.T) {
+// in an hour: the response is reported as it came, without waiting.
+func TestBuildHttpClient_RetryAfterPastCapReportsResponse(t *testing.T) {
 	server, seen := transientServer(t, http.StatusTooManyRequests, "3600")
 
 	start := time.Now()
 	resp, err := doRequest(t, 3, server.URL)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	require.EqualValues(t, 1, seen.Load(), "no retry is attempted past the cap")
+	require.Less(t, time.Since(start), 5*time.Second, "the cap must not stall the crawl")
+}
+
+// The wait between attempts is the Retry-After the server asked for, measured
+// at the server rather than trusted from the option: the client's own default
+// wait is one second, so a two second Retry-After tells the two apart.
+func TestBuildHttpClient_WaitsTheRetryAfter(t *testing.T) {
+	var mu sync.Mutex
+	var times []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		times = append(times, time.Now())
+		attempt := len(times)
+		mu.Unlock()
+		if attempt == 1 {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	resp, err := doRequest(t, 2, server.URL)
+	require.NoError(t, err)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	require.Error(t, err, "a Retry-After past the cap must fail the request")
-	require.Contains(t, err.Error(), "retry cap")
-	require.EqualValues(t, 1, seen.Load(), "no retry is attempted past the cap")
-	require.Less(t, time.Since(start), 5*time.Second, "the cap must not stall the crawl")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, times, 2)
+	gap := times[1].Sub(times[0])
+	require.GreaterOrEqual(t, gap, 1900*time.Millisecond, "the retry must wait the Retry-After the server sent, got %s", gap)
+	require.Less(t, gap, 5*time.Second, "the retry must not wait longer than the Retry-After, got %s", gap)
 }
