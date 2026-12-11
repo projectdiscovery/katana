@@ -51,7 +51,9 @@ func (c *Crawler) navigationTarget(action *types.Action) string {
 func formSubmitTarget(form *types.HTMLForm) string {
 	submitter := firstSubmitControl(form)
 	if submitter == nil {
-		return form.Action
+		// processForm fills the fields and clicks nothing, so a form without a
+		// submit control sends no request
+		return ""
 	}
 	formAction, ok := submitter.Attributes["formaction"]
 	if !ok || formAction == "" {

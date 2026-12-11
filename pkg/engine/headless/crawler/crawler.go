@@ -695,8 +695,9 @@ func (c *Crawler) revealLazyContent(page *browser.BrowserPage) (bool, error) {
 var ErrElementNotVisible = errors.New("element not visible")
 
 func (c *Crawler) executeCrawlStateAction(ctx context.Context, action *types.Action, page *browser.BrowserPage) error {
-	// every action that reaches the site passes through here, whichever loop
-	// queued it, so the request limits sit here rather than in one of them
+	// every queued and replayed crawl-state action passes through here, so the
+	// request limits sit here for the state crawler (interactive mode calls
+	// waitForNavigation directly on its own navigations and clicks)
 	if err := c.waitForNavigation(ctx, action, page); err != nil {
 		return err
 	}
@@ -1063,9 +1064,10 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 		}
 	case types.ActionTypeFillForm:
 		// a form is queued as a fill whether or not the crawl may fill it, and
-		// processForm returns without touching the page when it may not, so the
-		// action that sends nothing is not charged a navigation
-		if !c.options.AutomaticFormFill || c.refusesAction(action) {
+		// processForm submits nothing when automatic form fill is off, when the
+		// form has no submit control, or when the destructive guard refuses it,
+		// so an action that sends nothing is not charged a navigation
+		if !c.options.AutomaticFormFill || firstSubmitControl(action.Form) == nil || c.refusesAction(action) {
 			return nil
 		}
 	default:

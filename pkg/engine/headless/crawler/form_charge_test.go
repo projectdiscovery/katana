@@ -20,8 +20,11 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 	refused := &types.Action{
 		Type: types.ActionTypeFillForm,
 		Form: &types.HTMLForm{
-			Action:   "https://example.com/account/delete",
-			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "a"}}},
+			Action: "https://example.com/account/delete",
+			Elements: []*types.HTMLElement{
+				{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "a"}},
+				{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]", Attributes: map[string]string{"value": "Go"}},
+			},
 		},
 	}
 
@@ -36,8 +39,11 @@ func TestWaitForNavigationSkipsFormsTheDestructiveGuardRefuses(t *testing.T) {
 	ordinary := &types.Action{
 		Type: types.ActionTypeFillForm,
 		Form: &types.HTMLForm{
-			Action:   "https://example.com/search",
-			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "q"}}},
+			Action: "https://example.com/search",
+			Elements: []*types.HTMLElement{
+				{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "q"}},
+				{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]", Attributes: map[string]string{"value": "Search"}},
+			},
 		},
 	}
 	require.NoError(t, crawler.waitForNavigation(context.Background(), ordinary, nil))
@@ -80,4 +86,24 @@ func TestWaitForNavigationChargesTheFormTheSubmitControlSends(t *testing.T) {
 	}
 	require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil))
 	require.Equal(t, []string{"example.com"}, hosts, "the submission the crawl makes is charged")
+}
+
+// A form without a submit control is filled and never submitted: processForm
+// clicks nothing, so the action sends no request and must not be charged.
+func TestWaitForNavigationSkipsFormsWithoutSubmitControl(t *testing.T) {
+	var hosts []string
+	crawler := &Crawler{options: Options{AutomaticFormFill: true, WaitRequest: func(_ context.Context, host string) error {
+		hosts = append(hosts, host)
+		return nil
+	}}}
+	form := &types.HTMLForm{
+		Action: "https://example.com/search",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "q"}},
+		},
+	}
+
+	require.Equal(t, "", formSubmitTarget(form), "submit-less form has no navigation target")
+	require.NoError(t, crawler.waitForNavigation(context.Background(), &types.Action{Type: types.ActionTypeFillForm, Form: form}, nil))
+	require.Empty(t, hosts, "a form without a submit control sends no request and is not charged")
 }

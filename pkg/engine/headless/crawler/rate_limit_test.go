@@ -26,7 +26,13 @@ func queuedButton() *types.Action {
 
 // queuedForm is the action the crawl queues for a form.
 func queuedForm(action string) *types.Action {
-	return &types.Action{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: action}}
+	return &types.Action{
+		Type: types.ActionTypeFillForm,
+		Form: &types.HTMLForm{
+			Action:   action,
+			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]"}},
+		},
+	}
 }
 
 // A link whose target is on another host is charged that host, so the page's

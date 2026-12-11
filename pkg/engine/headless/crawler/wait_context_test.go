@@ -18,7 +18,13 @@ func TestWaitForNavigationSkipsFormFillWhenAutomaticFormFillIsOff(t *testing.T) 
 		hosts = append(hosts, host)
 		return nil
 	}}}
-	action := &types.Action{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: "https://example.com/f"}}
+	action := &types.Action{
+		Type: types.ActionTypeFillForm,
+		Form: &types.HTMLForm{
+			Action:   "https://example.com/f",
+			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]"}},
+		},
+	}
 
 	require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil))
 	require.Empty(t, hosts, "a form the crawl is not allowed to fill sends no request")

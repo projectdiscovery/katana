@@ -25,7 +25,10 @@ func TestWaitForNavigationCoversEveryActionThatRequests(t *testing.T) {
 		{Type: types.ActionTypeLoadURL, Input: "https://example.com/"},
 		{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "A", Href: "https://example.com/a"}},
 		{Type: types.ActionTypeLeftClickDown, Element: &types.HTMLElement{TagName: "A", Href: "https://example.com/b"}},
-		{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: "https://example.com/f"}},
+		{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{
+			Action:   "https://example.com/f",
+			Elements: []*types.HTMLElement{{TagName: "INPUT", Type: "submit", XPath: "//form/input[@type=submit]"}},
+		}},
 	} {
 		require.NoError(t, crawler.waitForNavigation(context.Background(), action, nil), action.Type)
 	}
