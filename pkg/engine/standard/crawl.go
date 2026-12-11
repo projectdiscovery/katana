@@ -28,6 +28,8 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if err != nil {
 		return response, err
 	}
+	ctx, getSentCookies := common.WithSentCookies(ctx, httpReq.URL.String())
+	httpReq = httpReq.WithContext(ctx)
 	if request.Body != "" && request.Method != "GET" {
 		httpReq.Body = io.NopCloser(strings.NewReader(request.Body))
 	}
@@ -56,13 +58,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 
-	// Apply cookies
-	if c.Jar != nil {
-		cookies := c.Jar.Cookies(req.Request.URL)
-		for _, cookie := range cookies {
-			req.AddCookie(cookie)
-		}
-	}
+	// Cookies are applied by the client's cookie transport, to every request it
+	// sends: the hop of a redirect carries the jar as it is at that moment, not
+	// the copy this request was built with.
 
 	resp, err := s.HttpClient.Do(req)
 	if resp != nil {
@@ -74,12 +72,15 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}()
 	}
 
-	// Collect cookies from the response
-	if c.Jar != nil && resp != nil {
-		c.Jar.SetCookies(req.Request.URL, resp.Cookies())
-	}
+	// Response cookies are stored by the client's cookie transport, which sees
+	// every response including the ones inside a redirect chain; storing them
+	// here as well would file the same cookie under two paths.
 
-	rawRequestBytes, _ := req.Dump()
+	dumpReq := req.Clone(req.Context())
+	if cookies := getSentCookies(); len(cookies) > 0 {
+		dumpReq.Header["Cookie"] = cookies
+	}
+	rawRequestBytes, _ := dumpReq.Dump()
 	request.Raw = string(rawRequestBytes)
 
 	if err != nil {

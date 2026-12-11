@@ -921,6 +921,9 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
 	}
+	// the jar is applied to the transport, not to the requests alone: a cookie
+	// a server sets on a redirect is on a response the client never hands back
+	applyCookieJar(httpclient, s.Jar)
 	var surface *surfaceTracker
 	if s.Options.Options.StalePages > 0 {
 		surface = newSurfaceTracker(s.Options.Options.StalePages)
