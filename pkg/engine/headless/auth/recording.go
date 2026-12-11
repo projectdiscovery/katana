@@ -289,10 +289,11 @@ func textToXPath(t string) string {
 	if t == "" || strings.Contains(t, `"`) {
 		return ""
 	}
-	// Match the innermost element carrying the label. A plain
+	// Match the innermost elements carrying the label. A plain
 	// //*[contains(normalize-space(.), T)] also matches <html> and <body>, which
 	// come first in document order, so a click would target the document root
-	// instead of the recorded control and a fill would type nowhere.
+	// instead of the recorded control and a fill would type nowhere. Avoid an
+	// outer (...)[1] so findVisible can skip hidden or <title> matches.
 	match := fmt.Sprintf(`contains(normalize-space(.), "%s")`, t)
-	return fmt.Sprintf(`xpath=(//*[%s and not(.//*[%s])])[1]`, match, match)
+	return fmt.Sprintf(`xpath=//*[%s and not(.//*[%s])]`, match, match)
 }

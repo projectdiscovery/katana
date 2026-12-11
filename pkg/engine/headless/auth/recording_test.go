@@ -212,7 +212,9 @@ func TestStepsFromRecording_TextSelectorTargetsInnermostElement(t *testing.T) {
 	require.Len(t, steps, 1)
 	// A plain //*[contains(...)] also matches <html> and <body>, which come
 	// first in document order, so the click would target the document root.
+	// Returning all innermost matches (without (...)[1]) lets findVisible skip
+	// invisible matches such as <title> or display:none elements.
 	require.Equal(t,
-		`xpath=(//*[contains(normalize-space(.), "Sign in") and not(.//*[contains(normalize-space(.), "Sign in")])])[1]`,
+		`xpath=//*[contains(normalize-space(.), "Sign in") and not(.//*[contains(normalize-space(.), "Sign in")])]`,
 		steps[0].Selector)
 }
