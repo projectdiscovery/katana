@@ -123,7 +123,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		URLPattern:   "*",
 		RequestStage: proto.FetchRequestStageResponse,
 	}}
-	if len(extraHeaders) > 0 {
+	if len(extraHeaders) > 0 || len(c.HostHeaders) > 0 {
 		// custom headers are added per request so they only go to hosts in scope
 		patterns = append(patterns, &proto.FetchRequestPattern{
 			URLPattern:   "*",
@@ -148,7 +148,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			if slices.Contains(c.blockedResources, e.ResourceType) {
 				return blocker.Fail(handlerPage, e)
 			}
-			if len(extraHeaders) > 0 {
+			if len(extraHeaders) > 0 || len(c.HostHeaders) > 0 {
 				return c.continueWithScopedHeaders(handlerPage, e, extraHeaders, s)
 			}
 			return FetchContinueRequest(handlerPage, e)
@@ -1154,6 +1154,10 @@ func (c *Crawler) addHeadersToPage(page *rod.Page) map[string]string {
 // them from the target's own scripts and API calls.
 func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused, extra map[string]string, s *common.CrawlSession) error {
 	if !utils.SameOrigin(s.URL.String(), e.Request.URL) && !c.ValidateScope(e.Request.URL, s.Hostname) {
+		extra = nil
+	}
+	extra = withHostHeaders(extra, c.HostHeaders.For(e.Request.URL), e.Request.Headers)
+	if len(extra) == 0 {
 		return FetchContinueRequest(page, e)
 	}
 	entries := make([]*proto.FetchHeaderEntry, 0, len(e.Request.Headers)+len(extra))
@@ -1188,6 +1192,35 @@ func (c *Crawler) continueWithScopedHeaders(page *rod.Page, e *proto.FetchReques
 		gologger.Warning().Msgf("hybrid: could not add custom headers to %s, retrying without custom headers: %v", e.Request.URL, err)
 	}
 	return FetchContinueRequest(page, e)
+}
+
+// withHostHeaders returns extra with the -host-header values for the request
+// on top. A Cookie value is joined to the one the request already carries.
+func withHostHeaders(extra, host map[string]string, existing proto.NetworkHeaders) map[string]string {
+	if len(host) == 0 {
+		return extra
+	}
+	merged := make(map[string]string, len(extra)+len(host))
+	for k, v := range extra {
+		merged[k] = v
+	}
+	for k, v := range host {
+		current, ok := lookupFold(merged, k)
+		if !ok {
+			for name, value := range existing {
+				if strings.EqualFold(name, k) {
+					current = value.Str()
+				}
+			}
+		}
+		for name := range merged {
+			if strings.EqualFold(name, k) {
+				delete(merged, name)
+			}
+		}
+		merged[k] = utils.MergeHeaderValue(k, current, v)
+	}
+	return merged
 }
 
 func lookupFold(m map[string]string, key string) (string, bool) {

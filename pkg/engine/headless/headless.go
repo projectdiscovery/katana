@@ -222,6 +222,10 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	dedupScope := a.dedupScope(agents)
 	scopeValidator := validateScopeFunc(h, URL)
 	customHeaders := h.options.Options.ParseCustomHeaders()
+	hostHeaders, err := utils.ParseHostHeaders(h.options.Options.HostHeaders)
+	if err != nil {
+		return err
+	}
 	blockedResources, err := blocker.ResourceTypes(h.options.Options.BlockResources)
 	if err != nil {
 		return err
@@ -243,6 +247,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		ScopeValidator:          scopeValidator,
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
+		HostHeaders:             hostHeaders,
 		RootURL:                 URL,
 		Interactive:             h.options.Options.Interactive,
 		InteractionDepth:        h.options.Options.InteractionDepth,
@@ -322,6 +327,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 				}
 			}
 			dropCustomHeaders(rr.Request.Headers, customHeaders)
+			dropCustomHeaders(rr.Request.Headers, hostHeaders.For(rr.Request.URL))
 			// Name the identity so results of several agents can be told apart.
 			if agents > 1 {
 				labelAgent(rr, a.label)

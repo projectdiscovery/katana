@@ -131,6 +131,8 @@ type Options struct {
 	ScrapeJSLuiceResponses bool
 	// CustomHeaders is a list of custom headers to add to request
 	CustomHeaders goflags.StringSlice
+	// HostHeaders are host=Name: value headers sent only to that exact host
+	HostHeaders goflags.StringSlice
 	// Headless enables headless scraping
 	Headless bool
 	// Interactive explores browser UI states with depth-first clicks.

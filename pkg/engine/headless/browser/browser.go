@@ -73,6 +73,7 @@ type LauncherOptions struct {
 	ChromeUser          *user.User        // optional chrome user to use
 	UserArguments       map[string]string // user-supplied Chrome flags via -headless-options
 	CustomHeaders       map[string]string
+	HostHeaders         utils.HostHeaders
 	CookieURL           string
 
 	ScopeValidator  ScopeValidator
@@ -684,7 +685,7 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 	}}
 	// Pausing at the request stage costs a CDP round trip per request, so only
 	// do it when there are custom headers to attach.
-	if len(b.extraHeaders) > 0 {
+	if len(b.extraHeaders) > 0 || len(b.launcher.opts.HostHeaders) > 0 {
 		patterns = append(patterns, &proto.FetchRequestPattern{
 			URLPattern:   "*",
 			RequestStage: proto.FetchRequestStageRequest,
@@ -817,12 +818,17 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 // non-cookie custom headers only to in-scope requests (see
 // shouldAttachExtraHeaders).
 func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRequestPaused) error {
-	if len(b.extraHeaders) == 0 || !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
+	headers := b.extraHeaders
+	if !shouldAttachExtraHeaders(e.Request.URL, b.launcher.opts.ScopeValidator, b.launcher.opts.CookieURL) {
+		headers = nil
+	}
+	headers = withHostHeaders(headers, b.launcher.opts.HostHeaders.For(e.Request.URL), e.Request.Headers)
+	if len(headers) == 0 {
 		return fetchContinueRequest(page, e)
 	}
 	err := proto.FetchContinueRequest{
 		RequestID: e.RequestID,
-		Headers:   mergeRequestHeaders(e.Request.Headers, b.extraHeaders),
+		Headers:   mergeRequestHeaders(e.Request.Headers, headers),
 	}.Call(page)
 	if err == nil {
 		return nil
@@ -830,13 +836,13 @@ func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRe
 	// Chrome refuses some overrides, such as Host. A request left paused would
 	// stall the navigation until it times out, so retry without the Host
 	// override, then as the page built it.
-	extra := make(map[string]string, len(b.extraHeaders))
-	for name, value := range b.extraHeaders {
+	extra := make(map[string]string, len(headers))
+	for name, value := range headers {
 		if !strings.EqualFold(name, "Host") {
 			extra[name] = value
 		}
 	}
-	if len(extra) != len(b.extraHeaders) && len(extra) > 0 {
+	if len(extra) != len(headers) && len(extra) > 0 {
 		slog.Warn("could not add custom headers, retrying without the Host header", "url", e.Request.URL, "error", err)
 		if err := (proto.FetchContinueRequest{
 			RequestID: e.RequestID,
