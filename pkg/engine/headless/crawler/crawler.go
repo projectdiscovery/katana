@@ -1079,7 +1079,7 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 		// a form is queued as a fill whether or not the crawl may fill it, and
 		// processForm returns without touching the page when it may not, so the
 		// action that sends nothing is not charged a navigation
-		if !c.options.AutomaticFormFill {
+		if !c.options.AutomaticFormFill || c.refusesAction(action) {
 			return nil
 		}
 	default:
@@ -1098,8 +1098,28 @@ func (c *Crawler) refusesAction(action *types.Action) bool {
 	switch action.Type {
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
 		return isDestructiveElement(action.Element)
+	case types.ActionTypeFillForm:
+		return isDestructiveForm(action.Form, formSubmitField(action.Form))
 	}
 	return false
+}
+
+// formSubmitField is the control a form is submitted through: the first submit
+// button among its elements, which is the one processForm picks. Its verdict on
+// the form needs nothing from the page.
+func formSubmitField(form *types.HTMLForm) *types.HTMLElement {
+	if form == nil {
+		return nil
+	}
+	for _, field := range form.Elements {
+		if field == nil || field.XPath == "" {
+			continue
+		}
+		if field.TagName == "BUTTON" && field.Type == "submit" {
+			return field
+		}
+	}
+	return nil
 }
 
 // actionHost is the host an action sends the browser to: the target it carries
