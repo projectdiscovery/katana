@@ -1411,7 +1411,7 @@ func customFieldRegexParser(resp *navigation.Response) (navigationRequests []*na
 			}
 
 			for _, match := range matches {
-				if len(match) < (v.Group + 1) {
+				if v.Group < 0 || len(match) < (v.Group+1) {
 					continue
 				}
 				matchString := match[v.Group]
