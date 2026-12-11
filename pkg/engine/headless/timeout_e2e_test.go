@@ -2,10 +2,12 @@ package headless_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +22,11 @@ import (
 func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	skipIfNoBrowser(t)
 
+	var hits atomic.Int32
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		select {
 		case <-release:
 		case <-time.After(10 * time.Second):
@@ -35,17 +39,18 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	options, err := types.NewCrawlerOptions(&types.Options{
-		Context:           ctx,
-		MaxDepth:          1,
-		Timeout:           1,
-		BodyReadSize:      math.MaxInt,
-		HeadlessNoSandbox: true,
-		Headless:          true,
-		FieldScope:        "rdn",
-		Silent:            true,
-		Concurrency:       1,
-		Parallelism:       1,
-		PageLoadStrategy:  "load",
+		Context:            ctx,
+		MaxDepth:           1,
+		Timeout:            1,
+		BodyReadSize:       math.MaxInt,
+		UseInstalledChrome: true,
+		HeadlessNoSandbox:  true,
+		Headless:           true,
+		FieldScope:         "rdn",
+		Silent:             true,
+		Concurrency:        1,
+		Parallelism:        1,
+		PageLoadStrategy:   "load",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })
@@ -55,7 +60,11 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Close() })
 
 	start := time.Now()
-	_ = engine.Crawl(server.URL + "/")
+	crawlErr := engine.Crawl(server.URL + "/")
 	elapsed := time.Since(start)
+	if crawlErr != nil {
+		require.True(t, errors.Is(crawlErr, context.DeadlineExceeded), "unexpected crawl error: %v", crawlErr)
+	}
+	require.GreaterOrEqual(t, hits.Load(), int32(1), "the delayed handler must have been hit")
 	require.Less(t, elapsed, 6*time.Second, "the crawl waited %s for a page -timeout 1 should have abandoned", elapsed)
 }

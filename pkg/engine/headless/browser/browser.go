@@ -381,6 +381,15 @@ var defaultWaitOptions = WaitOptions{
 	MaxTimeout:      15 * time.Second,
 }
 
+// waitTimeout returns the launcher's configured PageMaxTimeout when positive,
+// falling back to the provided default otherwise.
+func (b *BrowserPage) waitTimeout(fallback time.Duration) time.Duration {
+	if b != nil && b.launcher != nil && b.launcher.opts.PageMaxTimeout > 0 {
+		return b.launcher.opts.PageMaxTimeout
+	}
+	return fallback
+}
+
 // WaitPageLoadHeurisitics waits for the page to load using multiple heuristics.
 // Strategy order:
 //  1. Wait for initial load event (covers classic navigation & first paint).
@@ -400,13 +409,13 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 
 	case "load":
 		// Just wait for the load event
-		chained := b.Timeout(15 * time.Second)
+		chained := b.Timeout(b.waitTimeout(15 * time.Second))
 		return chained.WaitLoad()
 
 	case "domcontentloaded":
 		// WaitLoad checks document.readyState via JS, so it's safe to call
 		// after Navigate() has already started (no race with missed events).
-		chained := b.Timeout(15 * time.Second)
+		chained := b.Timeout(b.waitTimeout(15 * time.Second))
 		_ = chained.WaitLoad()
 		if b.launcher.opts.DOMWaitTime > 0 {
 			time.Sleep(time.Duration(b.launcher.opts.DOMWaitTime) * time.Second)
@@ -415,7 +424,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 
 	case "networkidle":
 		// Wait for network activity to stop
-		chained := b.Timeout(15 * time.Second)
+		chained := b.Timeout(b.waitTimeout(15 * time.Second))
 		_ = chained.WaitLoad()
 		_ = chained.WaitIdle(2 * time.Second)
 		return nil
@@ -425,6 +434,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 	default:
 		// Use the original heuristic approach
 		opts := defaultWaitOptions
+		opts.MaxTimeout = b.waitTimeout(opts.MaxTimeout)
 
 		chained := b.Timeout(opts.MaxTimeout)
 
@@ -468,7 +478,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 
 // WaitPageLoadHeuristicsFallback provides the enhanced timeouts for complex navigation
 func (b *BrowserPage) WaitPageLoadHeuristicsFallback() error {
-	chainedTimeout := b.Timeout(20 * time.Second)
+	chainedTimeout := b.Timeout(b.waitTimeout(20 * time.Second))
 
 	_ = chainedTimeout.WaitLoad()
 	_ = chainedTimeout.WaitIdle(4 * time.Second)
