@@ -20,8 +20,8 @@ import (
 //
 // Only characters written literally in the reference are encoded. An escape
 // the page already wrote, %E4%B8%AD%E6%96%87 say, is bytes rather than text: it
-// is what the author meant to send, dev sent it unchanged, and a browser sends
-// it unchanged too, so it is copied as it is.
+// is what the author meant to send, and a browser sends it unchanged, so it is
+// copied as it is.
 //
 // rawURL comes back unchanged whenever there is nothing to put back: no
 // charset, UTF-8, an empty or all-ASCII query.

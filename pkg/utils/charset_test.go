@@ -21,12 +21,12 @@ func TestDecodeTextBody(t *testing.T) {
 		require.Contains(t, decoded, `href="/中文"`)
 	})
 
-	t.Run("a meta charset decodes the body", func(t *testing.T) {
+	t.Run("an http-equiv meta charset decodes the body", func(t *testing.T) {
 		decoded := DecodeTextBody(shiftJISLink, "text/html")
 		require.Contains(t, decoded, `href="/日本語"`)
 	})
 
-	t.Run("an http-equiv meta charset decodes the body", func(t *testing.T) {
+	t.Run("a meta charset decodes the body", func(t *testing.T) {
 		decoded := DecodeTextBody(cp1251Link, "")
 		require.Contains(t, decoded, `href="/привет"`)
 	})
@@ -59,6 +59,27 @@ func TestDecodeTextBody(t *testing.T) {
 		// misconfigured server sends; the bytes win, so the page keeps its text.
 		body := `<a href="/café">x</a>`
 		require.Equal(t, body, DecodeTextBody(body, "text/html; charset=iso-8859-1"))
+	})
+
+	t.Run("a body cut inside a character keeps its utf-8 over a wrong label", func(t *testing.T) {
+		// -mrs cuts a body at a byte count, which can land inside a character.
+		// The incomplete rune at the end must not hand a utf-8 page to the
+		// decoder its label names.
+		body := `<a href="/café">x</a><p>é`
+		cut := body[:len(body)-1]
+		decoded := DecodeTextBody(cut, "text/html; charset=iso-8859-1")
+		require.Contains(t, decoded, `href="/café"`)
+		require.NotContains(t, decoded, "cafÃ©")
+	})
+
+	t.Run("a body cut inside a character is not handed to the default decoder", func(t *testing.T) {
+		// the same cut on a page that declares nothing: its ascii head says
+		// nothing, and the bytes are still utf-8
+		body := `<a href="/café">x</a><p>é`
+		cut := body[:len(body)-1]
+		decoded := DecodeTextBody(cut, "text/html")
+		require.Contains(t, decoded, `href="/café"`)
+		require.NotContains(t, decoded, "cafÃ©")
 	})
 
 	t.Run("a body that is not utf-8 is read as windows-1252 by default", func(t *testing.T) {

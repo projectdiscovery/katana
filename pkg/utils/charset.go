@@ -295,8 +295,24 @@ func charsetDecoding(content, contentType string) (string, bool, bool) {
 	if strings.ContainsRune(content, 0x1b) {
 		return name, true, certain
 	}
-	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(content) {
+	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(trimPartialRune(content)) {
 		return name, false, certain
 	}
 	return name, true, certain
+}
+
+// trimPartialRune drops an incomplete UTF-8 sequence at the end of s, which is
+// what -mrs leaves when it cuts a body inside a character. The body is still
+// UTF-8: the label does not get to decide how to read it because the last
+// character was cut in half.
+func trimPartialRune(s string) string {
+	for i := len(s) - 1; i >= 0 && i > len(s)-utf8.UTFMax; i-- {
+		if s[i] < utf8.RuneSelf {
+			break
+		}
+		if utf8.RuneStart(s[i]) {
+			return s[:i]
+		}
+	}
+	return s
 }

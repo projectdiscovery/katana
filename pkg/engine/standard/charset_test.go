@@ -23,13 +23,20 @@ const gbkPage = `<html><body><a href="/` + "\xd6\xd0\xce\xc4" + `">path</a>` +
 
 func newCharsetCrawler(t *testing.T, onResult func(output.Result)) *Crawler {
 	t.Helper()
+	return newCharsetCrawlerWithBodyReadSize(t, math.MaxInt, onResult)
+}
+
+// newCharsetCrawlerWithBodyReadSize is newCharsetCrawler with the body cut at a
+// byte count, the way -mrs cuts it.
+func newCharsetCrawlerWithBodyReadSize(t *testing.T, bodyReadSize int, onResult func(output.Result)) *Crawler {
+	t.Helper()
 	if onResult == nil {
 		onResult = func(output.Result) {}
 	}
 	options, err := types.NewCrawlerOptions(&types.Options{
 		MaxDepth:            2,
 		FieldScope:          "rdn",
-		BodyReadSize:        math.MaxInt,
+		BodyReadSize:        bodyReadSize,
 		Timeout:             5,
 		Retries:             0,
 		Concurrency:         1,
@@ -83,6 +90,45 @@ func TestCrawlRequestsReferencesDecodedWithThePageCharset(t *testing.T) {
 	for _, u := range urls {
 		require.NotContains(t, u, "%D6%D0", "the GBK bytes of the path are not a URL")
 		require.NotContains(t, u, "%A8%A6", "the GBK bytes of the accent are not a URL")
+	}
+}
+
+// -mrs cuts the body at a byte count, which can land inside a character. The
+// page is still UTF-8, so the references it carries are the ones a browser asks
+// for; the label of a misconfigured server does not get to re-decode them
+// because the last character was cut in half.
+func TestCrawlKeepsReferencesOfABodyCutInsideACharacter(t *testing.T) {
+	head := `<html><body><a href="/café">x</a><p>`
+	page := head + strings.Repeat("é", 40) + "</p></body></html>"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=iso-8859-1")
+			_, _ = w.Write([]byte(page))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	// five bytes into the run of two-byte characters, so the cut falls inside one
+	crawler := newCharsetCrawlerWithBodyReadSize(t, len(head)+5, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, srv.URL+"/caf%C3%A9", "the path a browser reads from the utf-8 page")
+	for _, u := range urls {
+		require.NotContains(t, u, "%C3%83%C2%A9", "the accent is not re-read as two latin-1 characters")
 	}
 }
 
