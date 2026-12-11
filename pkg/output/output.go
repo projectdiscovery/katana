@@ -124,7 +124,9 @@ func New(options Options) (Writer, error) {
 		}
 	}
 	if options.StoreFields != "" {
-		_ = os.MkdirAll(writer.storeFieldDir, os.ModePerm)
+		if err := os.MkdirAll(writer.storeFieldDir, os.ModePerm); err != nil {
+			return nil, errkit.Wrap(err, "output: could not create store field directory")
+		}
 		if err := validateFieldNames(options.StoreFields); err != nil {
 			return nil, errkit.Wrap(err, "output: could not validate store fields")
 		}

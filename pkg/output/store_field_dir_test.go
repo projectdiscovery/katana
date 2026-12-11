@@ -70,3 +70,26 @@ func TestStoreFieldDirConcurrentNew(t *testing.T) {
 		require.FileExists(t, filepath.Join(dirs[i], "http_example.com_fqdn.txt"))
 	}
 }
+
+// TestStoreFieldDirUnusableIsReported ensures an unusable -store-field-dir is
+// reported when the writer is created, the way an unusable -store-response-dir
+// is, instead of letting every per-host field file fail to open unnoticed.
+func TestStoreFieldDirUnusableIsReported(t *testing.T) {
+	validator := extensions.NewValidator(nil, nil, false)
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	require.NoError(t, os.WriteFile(blocker, []byte("not a directory"), 0o644))
+
+	t.Run("path is an existing file", func(t *testing.T) {
+		writer, err := New(Options{StoreFieldDir: blocker, StoreFields: "fqdn", ExtensionValidator: validator, FieldConfig: writeFieldConfig(t)})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "store field directory")
+		require.Nil(t, writer)
+	})
+
+	t.Run("a parent is an existing file", func(t *testing.T) {
+		writer, err := New(Options{StoreFieldDir: filepath.Join(blocker, "fields"), StoreFields: "fqdn", ExtensionValidator: validator, FieldConfig: writeFieldConfig(t)})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "store field directory")
+		require.Nil(t, writer)
+	})
+}
