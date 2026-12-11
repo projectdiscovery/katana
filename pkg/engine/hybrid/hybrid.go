@@ -373,9 +373,9 @@ func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.Do
 			case browser := <-browserCh:
 				defer func() { browserCh <- browser }()
 
-				session := *crawlSession
+				session := crawlSession.Clone()
 				session.Browser = browser
-				c.visit(&session, req, inScope, doRequest)
+				c.visit(session, req, inScope, doRequest)
 			}
 		}(req, inScope)
 	}
@@ -436,7 +436,8 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}
 
 	if inScope {
-		c.Output(req, resp, err)
+		// the browser hands the body over whole, so this path applies -mrs
+		c.OutputBrowserResponse(req, resp, err)
 	}
 
 	if resp != nil && c.StopForBlock(resp.Resp, req.URL) {
@@ -446,7 +447,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		gologger.Warning().Msgf("Could not request seed URL %s: %s\n", req.URL, err)
 		outputError := &output.Error{
 			Timestamp: time.Now(),
-			Endpoint:  req.RequestURL(),
+			Endpoint:  req.URL,
 			Source:    req.Source,
 			Error:     err.Error(),
 		}
