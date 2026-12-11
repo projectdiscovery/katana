@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,4 +113,105 @@ func TestFollowHiddenLinkFollowsLiveTargetTheGateWouldAccept(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	require.Equal(t, int32(1), atomic.LoadInt32(&hits), "the live target is one the gate accepts and must be loaded")
+}
+
+// The queue charges the href it collected, and followHiddenLink loads the live
+// href, which the page can rewrite in between. The charge has to follow the
+// destination that is loaded: the collected host gets its page back and the live
+// host pays for the page it serves.
+func TestFollowHiddenLinkChargesTheLiveTarget(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var collectedHits, liveHits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/collected":
+			atomic.AddInt32(&collectedHits, 1)
+		case "/next":
+			atomic.AddInt32(&liveHits, 1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<a id="hidden" href="/collected" style="display:none">Next</a>
+		</body></html>`)
+	}))
+	defer server.Close()
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
+	require.NoError(t, err)
+	defer l.Close()
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	defer l.PutBrowserToPool(page)
+	require.NoError(t, page.Navigate(server.URL+"/page"))
+	require.NoError(t, page.WaitLoad())
+
+	live, err := page.Element("#hidden")
+	require.NoError(t, err)
+
+	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{MaxDomainPages: 1, PageMaxTimeout: 10 * time.Second}}
+	collected := &types.HTMLElement{TagName: "A", TextContent: "Next", Href: server.URL + "/collected", Attributes: map[string]string{"href": "/collected"}}
+	require.True(t, c.allowsNavigation(linkClickAction(server.URL+"/collected")), "the queue charged the collected target")
+
+	// the page moves the link to the other name of the same host before the
+	// follow, which is a different host as far as the budget is concerned
+	liveURL := strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/next"
+	_, err = live.Eval(fmt.Sprintf(`() => this.setAttribute("href", %q)`, liveURL))
+	require.NoError(t, err)
+
+	require.NoError(t, c.followHiddenLink(page, collected, live))
+	time.Sleep(500 * time.Millisecond)
+
+	require.Equal(t, int32(1), atomic.LoadInt32(&liveHits), "the live target is loaded")
+	require.Equal(t, int32(0), atomic.LoadInt32(&collectedHits), "the collected target is not")
+	require.EqualValues(t, 0, spentPages(c, "127.0.0.1"), "the page the collected host never served is returned")
+	require.EqualValues(t, 1, spentPages(c, "localhost"), "the live host pays for its page")
+}
+
+// A live target on a host that has spent its budget is not loaded.
+func TestFollowHiddenLinkStopsALiveTargetPastTheLimit(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var liveHits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			atomic.AddInt32(&liveHits, 1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<a id="hidden" href="/collected" style="display:none">Next</a>
+		</body></html>`)
+	}))
+	defer server.Close()
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
+	require.NoError(t, err)
+	defer l.Close()
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	defer l.PutBrowserToPool(page)
+	require.NoError(t, page.Navigate(server.URL+"/page"))
+	require.NoError(t, page.WaitLoad())
+
+	live, err := page.Element("#hidden")
+	require.NoError(t, err)
+
+	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{MaxDomainPages: 1, PageMaxTimeout: 10 * time.Second}}
+	collected := &types.HTMLElement{TagName: "A", TextContent: "Next", Href: server.URL + "/collected", Attributes: map[string]string{"href": "/collected"}}
+	require.True(t, c.allowsNavigation(linkClickAction(server.URL+"/collected")))
+
+	liveURL := strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/next"
+	require.True(t, c.reserveDomainPage("localhost"), "the live host has spent its budget")
+	_, err = live.Eval(fmt.Sprintf(`() => this.setAttribute("href", %q)`, liveURL))
+	require.NoError(t, err)
+
+	require.NoError(t, c.followHiddenLink(page, collected, live), "a skip is not a failure")
+	time.Sleep(500 * time.Millisecond)
+
+	require.Equal(t, int32(0), atomic.LoadInt32(&liveHits), "the live host is at its cap, so the page is not loaded")
+	require.EqualValues(t, 0, spentPages(c, "127.0.0.1"), "the collected target is returned when the live one is refused")
 }

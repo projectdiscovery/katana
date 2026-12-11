@@ -27,6 +27,19 @@ func buttonClickAction() *types.Action {
 	return &types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{}}
 }
 
+// formFillAction is the action FindNavigations queues for a form: the form and
+// its elements, with the form's action already resolved against the page.
+func formFillAction(form *types.HTMLForm) *types.Action {
+	return &types.Action{Type: types.ActionTypeFillForm, Form: form}
+}
+
+// submitInput is a submit control as getAllForms collects it: its attributes
+// include a formaction when it carries one, and it names an XPath the crawl
+// clicks.
+func submitInput(xpath string, attrs map[string]string) *types.HTMLElement {
+	return &types.HTMLElement{TagName: "INPUT", Type: "submit", XPath: xpath, Attributes: attrs}
+}
+
 func spentPages(c *Crawler, host string) int64 {
 	val, ok := c.domainPages.Load(host)
 	if !ok {
@@ -59,12 +72,12 @@ func TestAllowsNavigationWithoutLimit(t *testing.T) {
 // form's action, so both spend a slot. A button names no target and spends
 // nothing: charging it took a page from the host the click was made on.
 func TestAllowsNavigationChargesTheTargetNotTheActionType(t *testing.T) {
-	c := &Crawler{options: Options{MaxDomainPages: 1}}
+	c := &Crawler{options: Options{MaxDomainPages: 1, AutomaticFormFill: true}}
 
 	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
 	require.False(t, c.allowsNavigation(linkClickAction("https://example.com/a")),
 		"a link click on a page of the host is past the budget")
-	require.False(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeFillForm, Form: &types.HTMLForm{Action: "https://example.com/f"}}),
+	require.False(t, c.allowsNavigation(formFillAction(&types.HTMLForm{Action: "https://example.com/f"})),
 		"a form submission navigates and is charged")
 	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeScroll}), "an action that navigates nowhere is not charged")
 }
@@ -112,4 +125,73 @@ func TestReplayStepsDoNotSpendTheBudget(t *testing.T) {
 	}()
 
 	require.EqualValues(t, 1, spentPages(c, "example.com"), "a replayed step must not spend a page")
+}
+
+// A form is submitted with its first submit control, and a formaction on that
+// control overrides the form's action, so the slot is spent on the host the
+// browser is actually sent to.
+func TestAllowsNavigationChargesTheSubmittersFormAction(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 1, AutomaticFormFill: true}}
+	form := &types.HTMLForm{
+		Action: "https://a.test/search",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Type: "text", XPath: "//input[1]", Attributes: map[string]string{"name": "q"}},
+			submitInput("//input[2]", map[string]string{"formaction": "https://b.test/next"}),
+		},
+	}
+
+	require.True(t, c.allowsNavigation(formFillAction(form)))
+	require.EqualValues(t, 1, spentPages(c, "b.test"), "the submitter's formaction is the destination")
+	require.EqualValues(t, 0, spentPages(c, "a.test"), "the form action is overridden and spends nothing")
+
+	// a relative formaction stays on the host the form action already names
+	relative := &types.HTMLForm{
+		Action:   "https://a.test/search",
+		Elements: []*types.HTMLElement{submitInput("//input[1]", map[string]string{"formaction": "?confirm=1"})},
+	}
+	require.True(t, c.allowsNavigation(formFillAction(relative)))
+	require.EqualValues(t, 1, spentPages(c, "a.test"))
+}
+
+// With automatic form filling off processForm returns before it submits
+// anything, so a queued form loads no page and must not spend a slot: the seed
+// keeps its second slot for a link that does navigate.
+func TestAllowsNavigationDoesNotChargeFormsWhenFormFillIsOff(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 2}}
+
+	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")))
+	require.True(t, c.allowsNavigation(formFillAction(&types.HTMLForm{Action: "https://example.com/form"})))
+	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/a")), "the link still has the second slot")
+	require.EqualValues(t, 2, spentPages(c, "example.com"), "only the seed and the link were charged")
+}
+
+// The queue charges the href it collected, but a hidden link loads the live
+// href, which the page can rewrite in between. The charge follows the
+// destination that is loaded: the collected host gets its page back, and the
+// live host pays for the page it serves.
+func TestReconcileDomainPageFollowsTheLiveTarget(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 1}}
+
+	require.True(t, c.allowsNavigation(linkClickAction("https://a.test/hidden")), "the queue charged the collected target")
+	require.EqualValues(t, 1, spentPages(c, "a.test"))
+
+	require.True(t, c.reconcileDomainPage("https://a.test/hidden", "https://b.test/next"))
+	require.EqualValues(t, 0, spentPages(c, "a.test"), "the page a.test never served is returned")
+	require.EqualValues(t, 1, spentPages(c, "b.test"), "the live host pays for its page")
+
+	// the same host was charged once already, so the reconcile changes nothing
+	require.True(t, c.reconcileDomainPage("https://b.test/next", "https://b.test/other"))
+	require.EqualValues(t, 1, spentPages(c, "b.test"))
+}
+
+// A live target on a host that has spent its budget is not loaded: the crawl
+// already visited that many pages of it.
+func TestReconcileDomainPageStopsALiveTargetPastTheLimit(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 1}}
+
+	require.True(t, c.allowsNavigation(loadURLAction("https://b.test/")))
+	require.True(t, c.allowsNavigation(linkClickAction("https://a.test/hidden")))
+	require.False(t, c.reconcileDomainPage("https://a.test/hidden", "https://b.test/next"))
+	require.EqualValues(t, 0, spentPages(c, "a.test"), "the collected target is returned when the live one is refused")
+	require.False(t, c.allowsNavigation(linkClickAction("https://b.test/other")), "b.test stays at its cap")
 }
