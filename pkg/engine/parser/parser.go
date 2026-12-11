@@ -869,7 +869,12 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						return
 					}
 					if isMultipartForm {
-						_ = multipartWriter.WriteField(key, value)
+						// A multipart body carries the bytes themselves, so the
+						// conversion happens here; a urlencoded data set is
+						// converted once it has been escaped, below.
+						_ = multipartWriter.WriteField(
+							navigation.TextInCharset(key, resp.Charset),
+							navigation.TextInCharset(value, resp.Charset))
 					} else {
 						queryValuesWriter.Set(key, value)
 					}
@@ -887,7 +892,9 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
 					if isMultipartForm {
-						_ = multipartWriter.WriteField(name, value)
+						_ = multipartWriter.WriteField(
+							navigation.TextInCharset(name, resp.Charset),
+							navigation.TextInCharset(value, resp.Charset))
 					} else {
 						queryValuesWriter.Add(name, value)
 					}
@@ -900,7 +907,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
 						parsed.Params = queryValuesWriter
-						req.URL = parsed.String()
+						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), resp.Charset)
 					}
 				case http.MethodPost:
 					req.Headers = make(map[string]string)
@@ -909,7 +916,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						req.Body = sb.String()
 						req.Headers["Content-Type"] = multipartWriter.FormDataContentType()
 					} else {
-						req.Body = queryValuesWriter.Encode()
+						req.Body = navigation.EncodeFormBodyInCharset(queryValuesWriter.Encode(), resp.Charset)
 						req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
 					}
 				}
@@ -1056,7 +1063,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 				return true
 			}
 			if isMultipartForm {
-				_ = multipartWriter.WriteField(key, value)
+				// A multipart body carries the bytes themselves, so the
+				// conversion happens here; a urlencoded data set is converted
+				// once it has been escaped, below.
+				_ = multipartWriter.WriteField(
+					navigation.TextInCharset(key, resp.Charset),
+					navigation.TextInCharset(value, resp.Charset))
 			} else {
 				queryValuesWriter.Set(key, value)
 			}
@@ -1068,7 +1080,9 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			if name, ok := submitter.Attr("name"); ok && name != "" {
 				value, _ := submitter.Attr("value")
 				if isMultipartForm {
-					_ = multipartWriter.WriteField(name, value)
+					_ = multipartWriter.WriteField(
+						navigation.TextInCharset(name, resp.Charset),
+						navigation.TextInCharset(value, resp.Charset))
 				} else {
 					queryValuesWriter.Add(name, value)
 				}
@@ -1098,7 +1112,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = queryValuesWriter
-			req.URL = parsed.String()
+			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), resp.Charset)
 		case "POST":
 			if multipartWriter != nil {
 				req.Body = sb.String()

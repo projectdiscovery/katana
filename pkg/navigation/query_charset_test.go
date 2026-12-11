@@ -46,8 +46,21 @@ func TestEncodeQueryInCharset(t *testing.T) {
 		require.Equal(t, "/s?q=%D6%D0%CE%C4", EncodeQueryInCharset("/s?q=%D6%D0%CE%C4", "gbk"))
 	})
 
-	t.Run("a malformed escape is left alone", func(t *testing.T) {
-		require.Equal(t, "/s?q=%zz中文", EncodeQueryInCharset("/s?q=%zz中文", "gbk"))
+	t.Run("a malformed escape is not an escape, so the text after it is encoded", func(t *testing.T) {
+		require.Equal(t, "/s?q=%zz%D6%D0%CE%C4", EncodeQueryInCharset("/s?q=%zz中文", "gbk"))
+	})
+
+	t.Run("an escape the page wrote is left exactly as it is", func(t *testing.T) {
+		// The author wrote UTF-8 escapes on a GBK page on purpose. They are
+		// bytes, not text: dev sent them unchanged and so does a browser.
+		require.Equal(t, "/t?q=%E4%B8%AD%E6%96%87", EncodeQueryInCharset("/t?q=%E4%B8%AD%E6%96%87", "gbk"))
+	})
+
+	t.Run("a character the charset cannot represent cannot split the query", func(t *testing.T) {
+		// windows-1252 has no code for 中, so the encoder answers with the
+		// numeric reference &#20013;. Its & and ; are escaped with the rest of
+		// the bytes, or the server would read a second parameter.
+		require.Equal(t, "/m?q=%E9%26%2320013%3B", EncodeQueryInCharset("/m?q=é中", "windows-1252"))
 	})
 
 	t.Run("an unknown charset is left alone", func(t *testing.T) {

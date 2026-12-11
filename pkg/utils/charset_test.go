@@ -149,3 +149,12 @@ func TestTextBodyCharset(t *testing.T) {
 	require.Empty(t, TextBodyCharset("\x89PNG\r\n\x1a\n", "image/png"))
 	require.Empty(t, TextBodyCharset("", "text/html; charset=gbk"))
 }
+
+// A page of plain ASCII on a non-UTF-8 site can still hold a character entity,
+// and the character it decodes to has to go back out in the page's charset.
+func TestTextBodyCharsetOfAnASCIIBody(t *testing.T) {
+	require.Equal(t, "gbk", TextBodyCharset(`<a href="/m?q=&#20013;">x</a>`, "text/html; charset=gbk"))
+	require.Empty(t, TextBodyCharset(`<a href="/m?q=&#20013;">x</a>`, "text/html"))
+	// Non-ASCII bytes that are valid UTF-8 are UTF-8 text whatever the label.
+	require.Empty(t, TextBodyCharset(`<a href="/m?q=é">x</a>`, "text/html; charset=latin-1"))
+}

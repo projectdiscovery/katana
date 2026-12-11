@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -190,5 +191,79 @@ func TestCrawlRequestsLinkQueryInThePageCharset(t *testing.T) {
 	for _, u := range urls {
 		require.NotContains(t, u, "/s?q=%E4%B8%AD%E6%96%87",
 			"the UTF-8 bytes of the query are not what a GBK page sends")
+	}
+}
+
+// gbkFormPage declares GBK and carries a form whose value is GBK bytes. A
+// browser submits that value in the charset of the page, so a backend that
+// answers in GBK reads it.
+const gbkFormPage = `<html><body><form action="/search" method="get">` +
+	`<input name="q" value="` + "\xd6\xd0\xce\xc4" + `">` +
+	`<input type="submit" value="go"></form></body></html>`
+
+func newFormFillCrawler(t *testing.T, onResult func(output.Result)) *Crawler {
+	t.Helper()
+	if onResult == nil {
+		onResult = func(output.Result) {}
+	}
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:            2,
+		FieldScope:          "rdn",
+		BodyReadSize:        math.MaxInt,
+		Timeout:             5,
+		Retries:             0,
+		Concurrency:         1,
+		Parallelism:         1,
+		Strategy:            "breadth-first",
+		Silent:              true,
+		DisableUniqueFilter: true,
+		AutomaticFormFill:   true,
+		OnResult:            onResult,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	return crawler
+}
+
+// A form is submitted in the charset of the page it is on: the value of a
+// field written as GBK bytes goes out as GBK bytes, not as UTF-8.
+func TestCrawlSubmitsFormValuesInThePageCharset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			_, _ = w.Write([]byte(gbkFormPage))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newFormFillCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	// The hex case of an escape carries no meaning, so compare lowercased.
+	var submitted []string
+	for _, u := range urls {
+		submitted = append(submitted, strings.ToLower(u))
+	}
+	require.Contains(t, submitted, strings.ToLower(srv.URL+"/search?q=%D6%D0%CE%C4"),
+		"the form value a browser submits from the GBK page")
+	for _, u := range submitted {
+		require.NotContains(t, u, "%e4%b8%ad%e6%96%87", "a UTF-8 form value is not what a GBK page submits")
 	}
 }

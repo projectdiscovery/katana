@@ -114,29 +114,49 @@ func TextBodyCharset(content, contentType string) string {
 	if content == "" || !IsTextualBody(content, contentType) {
 		return ""
 	}
-	name, needs := charsetDecoding(content, contentType)
-	if !needs {
-		return ""
+	name, needs, declared := charsetDecoding(content, contentType)
+	if needs {
+		return name
 	}
-	return name
+	// A body that is all ASCII is valid text in every charset, so the declared
+	// charset still decides how a reference in it is written: a page of plain
+	// ASCII can hold an entity such as &#20013;, and the character it decodes
+	// to has to go back out in the charset of the page. A body that holds
+	// non-ASCII bytes and is valid UTF-8 is UTF-8 text whatever its label says,
+	// and is left alone.
+	if declared && !strings.EqualFold(name, "utf-8") && !hasNonASCIIByte(content) {
+		return name
+	}
+	return ""
+}
+
+// hasNonASCIIByte reports whether content holds a byte outside ASCII.
+func hasNonASCIIByte(content string) bool {
+	for i := 0; i < len(content); i++ {
+		if content[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
 }
 
 // needsCharsetDecoding reports whether content is not already UTF-8 text.
 func needsCharsetDecoding(content, contentType string) bool {
-	_, needs := charsetDecoding(content, contentType)
+	_, needs, _ := charsetDecoding(content, contentType)
 	return needs
 }
 
-// charsetDecoding names the charset content is read in, and whether reading it
-// as UTF-8 would be wrong.
-func charsetDecoding(content, contentType string) (string, bool) {
+// charsetDecoding names the charset content is read in, whether reading it as
+// UTF-8 would be wrong, and whether the page declared that charset rather than
+// falling back to the default of the specification.
+func charsetDecoding(content, contentType string) (string, bool, bool) {
 	head := content
 	if len(head) > encodingSniffLen {
 		head = head[:encodingSniffLen]
 	}
-	enc, name, _ := charset.DetermineEncoding([]byte(head), contentType)
+	enc, name, certain := charset.DetermineEncoding([]byte(head), contentType)
 	if enc == encoding.Nop || strings.EqualFold(name, "utf-8") {
-		return name, false
+		return name, false, certain
 	}
 	// A stateful encoding such as ISO-2022-JP writes its non-ASCII text between
 	// escape sequences, so a body of it can be all ASCII and still not be the
@@ -144,10 +164,10 @@ func charsetDecoding(content, contentType string) (string, bool) {
 	// therefore rules out the shortcut, whatever the rest of the bytes look
 	// like.
 	if strings.ContainsRune(content, 0x1b) {
-		return name, true
+		return name, true, certain
 	}
 	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(content) {
-		return name, false
+		return name, false, certain
 	}
-	return name, true
+	return name, true, certain
 }
