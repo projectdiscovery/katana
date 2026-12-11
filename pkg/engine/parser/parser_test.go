@@ -1559,3 +1559,61 @@ func TestFormParsersSkipDestructiveTargets(t *testing.T) {
 		})
 	}
 }
+
+// A form declared text/plain is sent as the plain name=value lines a browser
+// sends, not as a urlencoded body under a text/plain header.
+func TestFormTextPlainBody(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	submit := func(t *testing.T, form string) []*navigation.Request {
+		t.Helper()
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(form))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		return bodyFormTagParser(nil, false)(resp)
+	}
+
+	t.Run("entries are written as plain lines", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/text-plain.found" method="POST" enctype="text/plain"><input type="text" name="a" value="1"><input type="text" name="b" value="x y&amp;z"></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "text/plain", navigationRequests[0].Headers["Content-Type"], "the body must be carried as text/plain")
+		require.Equal(t, "a=1\r\nb=x y&z\r\n", navigationRequests[0].Body, "a text/plain body is name=value lines with no escaping")
+	})
+	t.Run("an embedded line break is written as CRLF", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/text-plain-newline.found" method="POST" enctype="text/plain"><input type="hidden" name="q" value="a&#10;b"></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "q=a\r\nb\r\n", navigationRequests[0].Body, "a lone line feed in a value is written as CRLF")
+	})
+	t.Run("the enctype is read without regard to case", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/text-plain-case.found" method="POST" enctype="TEXT/PLAIN"><input type="text" name="a" value="1"></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "a=1\r\n", navigationRequests[0].Body, "a text/plain enctype in another case is still text/plain")
+	})
+	t.Run("an unsupported enctype is sent urlencoded", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/bad-enctype.found" method="POST" enctype="application/json"><input type="text" name="q" value="hello"></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "application/x-www-form-urlencoded", navigationRequests[0].Headers["Content-Type"], "an unsupported enctype falls back to the urlencoded type")
+		require.Equal(t, "q=hello", navigationRequests[0].Body, "an unsupported enctype falls back to a urlencoded body")
+	})
+	t.Run("a GET form with a text/plain enctype still uses the query", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/get-text-plain.found" method="GET" enctype="text/plain"><input type="text" name="a" value="1"></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/get-text-plain.found?a=1", navigationRequests[0].URL, "a GET submission carries the data set in the query whatever the enctype")
+		require.Empty(t, navigationRequests[0].Body, "a GET submission has no body")
+	})
+	t.Run("a urlencoded form is submitted as before", func(t *testing.T) {
+		navigationRequests := submit(t, `<form action="/test/urlencoded.found" method="POST"><input type="text" name="q" value="hello"><input type="checkbox" name="news" value="on" checked></form>`)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "application/x-www-form-urlencoded", navigationRequests[0].Headers["Content-Type"], "a form without an enctype is urlencoded")
+		require.Equal(t, "q=hello&news=on", navigationRequests[0].Body, "a form without an enctype keeps its urlencoded body")
+	})
+}
+
+// A submit button's formaction carries its own enctype for the body it submits.
+func TestFormactionTextPlainBody(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form method="POST"><input type="text" name="a" value="1"><button formaction="/test/formaction-text-plain.found" formenctype="text/plain" type="submit">GO</button></form>`))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	navigationRequests := bodyButtonFormactionTagParser(true, nil, false)(resp)
+	require.Len(t, navigationRequests, 1)
+	require.Equal(t, "text/plain", navigationRequests[0].Headers["Content-Type"], "a formaction submission carries its formenctype")
+	require.Equal(t, "a=1\r\n", navigationRequests[0].Body, "a formaction submission writes the body in its formenctype")
+}

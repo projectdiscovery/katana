@@ -658,6 +658,115 @@ func bodyImportImplementationTagParser(resp *navigation.Response) (navigationReq
 	return
 }
 
+// formEncoding canonicalizes a form's enctype to the encoding the body is
+// written in. A browser understands three of them and sends a form urlencoded
+// for any other value.
+func formEncoding(encType string) string {
+	mediaType := encType
+	if i := strings.IndexByte(mediaType, ';'); i >= 0 {
+		mediaType = mediaType[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "text/plain":
+		return "text/plain"
+	case "multipart/form-data":
+		return "multipart/form-data"
+	default:
+		return "application/x-www-form-urlencoded"
+	}
+}
+
+// formDataSet collects the entries of a simulated form submission and encodes
+// them in the encoding the form declares. The encoding is picked once, from the
+// method and the enctype, so a text/plain form is not sent as a urlencoded body.
+type formDataSet struct {
+	post      bool
+	encoding  string
+	encType   string
+	values    *urlutil.OrderedParams
+	multipart *multipart.Writer
+	textPlain []string
+	buf       strings.Builder
+}
+
+func newFormDataSet(method, encType string) *formDataSet {
+	encoding := formEncoding(encType)
+	set := &formDataSet{post: method == http.MethodPost, encoding: encoding, encType: encType}
+	set.values = urlutil.NewOrderedParams()
+	set.values.IncludeEquals = true
+	// the header carries the form's own enctype when it is one a browser
+	// understands, and the urlencoded default otherwise
+	if encoding == "application/x-www-form-urlencoded" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(encType)), encoding) {
+		set.encType = encoding
+	}
+	if set.post && encoding == "multipart/form-data" {
+		set.multipart = multipart.NewWriter(&set.buf)
+	}
+	return set
+}
+
+// isTextPlain reports whether the body is sent as text/plain, which writes the
+// entries as plain lines instead of a urlencoded query
+func (set *formDataSet) isTextPlain() bool {
+	return set.post && set.encoding == "text/plain"
+}
+
+// set adds an entry, replacing any earlier value under the same name, as the
+// form data set keeps one value per control name
+func (set *formDataSet) set(key, value string) {
+	set.write(key, value, true)
+}
+
+// add appends an entry without replacing an existing value under that name,
+// which is how an activated submit button contributes its own pair
+func (set *formDataSet) add(key, value string) {
+	set.write(key, value, false)
+}
+
+func (set *formDataSet) write(key, value string, replace bool) {
+	if key == "" {
+		return
+	}
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.WriteField(key, value)
+	case set.isTextPlain():
+		set.textPlain = append(set.textPlain, normalizeLineBreaks(key)+"="+normalizeLineBreaks(value))
+	case replace:
+		set.values.Set(key, value)
+	default:
+		set.values.Add(key, value)
+	}
+}
+
+// normalizeLineBreaks turns a lone CR or LF into the CRLF a text/plain body
+// separates its entries with, keeping an existing pair as it is
+func normalizeLineBreaks(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+	return strings.ReplaceAll(value, "\n", "\r\n")
+}
+
+// encode returns the POST body and the Content-Type that carries it
+func (set *formDataSet) encode() (string, string) {
+	switch {
+	case set.multipart != nil:
+		_ = set.multipart.Close()
+		return set.buf.String(), set.multipart.FormDataContentType()
+	case set.isTextPlain():
+		// text/plain writes each entry as name=value followed by CRLF, with
+		// no escaping and a CRLF after the last entry
+		var sb strings.Builder
+		for _, line := range set.textPlain {
+			sb.WriteString(line)
+			sb.WriteString("\r\n")
+		}
+		return sb.String(), set.encType
+	default:
+		return set.values.Encode(), set.encType
+	}
+}
+
 // collectFormControls returns the form field suggestions for the controls
 // associated with a form: its descendants plus any controls elsewhere in the
 // document linked via the form attribute
@@ -855,30 +964,12 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				if encType == "" {
 					encType = "application/x-www-form-urlencoded"
 				}
-				isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-				queryValuesWriter := urlutil.NewOrderedParams()
-				queryValuesWriter.IncludeEquals = true
-				var sb strings.Builder
-				var multipartWriter *multipart.Writer
-				if isMultipartForm {
-					multipartWriter = multipart.NewWriter(&sb)
-				}
-				writeField := func(key, value string) {
-					if key == "" {
-						return
-					}
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(key, value)
-					} else {
-						queryValuesWriter.Set(key, value)
-					}
-				}
+				body := newFormDataSet(method, encType)
 
 				formFields := collectFormControls(resp.Reader.Selection, form)
 				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
 				dataMap.Iterate(func(key, value string) bool {
-					writeField(key, value)
+					body.set(key, value)
 					return true
 				})
 				// the activated submit button contributes its own name/value,
@@ -886,11 +977,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				// (an image button submits coordinates instead, which are not simulated)
 				if name, ok := item.Attr("name"); ok && name != "" && !isImageInput(item) {
 					value, _ := item.Attr("value")
-					if isMultipartForm {
-						_ = multipartWriter.WriteField(name, value)
-					} else {
-						queryValuesWriter.Add(name, value)
-					}
+					body.add(name, value)
 				}
 
 				switch method {
@@ -899,19 +986,13 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 					if err == nil {
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
-						parsed.Params = queryValuesWriter
+						parsed.Params = body.values
 						req.URL = parsed.String()
 					}
 				case http.MethodPost:
-					req.Headers = make(map[string]string)
-					if multipartWriter != nil {
-						_ = multipartWriter.Close()
-						req.Body = sb.String()
-						req.Headers["Content-Type"] = multipartWriter.FormDataContentType()
-					} else {
-						req.Body = queryValuesWriter.Encode()
-						req.Headers["Content-Type"] = "application/x-www-form-urlencoded"
-					}
+					bodyString, contentType := body.encode()
+					req.Body = bodyString
+					req.Headers = map[string]string{"Content-Type": contentType}
 				}
 			}
 			navigationRequests = append(navigationRequests, req)
@@ -1036,30 +1117,14 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			return
 		}
 
-		isMultipartForm := method == http.MethodPost && strings.HasPrefix(encType, "multipart/")
-
-		queryValuesWriter := urlutil.NewOrderedParams()
-		queryValuesWriter.IncludeEquals = true
-		var sb strings.Builder
-		var multipartWriter *multipart.Writer
-
-		if isMultipartForm {
-			multipartWriter = multipart.NewWriter(&sb)
-		}
+		body := newFormDataSet(method, encType)
 
 		// Get the form field suggestions for all controls associated with the form
 		formFields := collectFormControls(resp.Reader.Selection, item)
 
 		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
 		dataMap.Iterate(func(key, value string) bool {
-			if key == "" {
-				return true
-			}
-			if isMultipartForm {
-				_ = multipartWriter.WriteField(key, value)
-			} else {
-				queryValuesWriter.Set(key, value)
-			}
+			body.set(key, value)
 			return true
 		})
 		// a plain form submission is made by its default submitter, which
@@ -1067,21 +1132,8 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		if submitterEntry {
 			if name, ok := submitter.Attr("name"); ok && name != "" {
 				value, _ := submitter.Attr("value")
-				if isMultipartForm {
-					_ = multipartWriter.WriteField(name, value)
-				} else {
-					queryValuesWriter.Add(name, value)
-				}
+				body.add(name, value)
 			}
-		}
-
-		// Guess content-type
-		var contentType string
-		if multipartWriter != nil {
-			_ = multipartWriter.Close()
-			contentType = multipartWriter.FormDataContentType()
-		} else {
-			contentType = encType
 		}
 
 		req := &navigation.Request{
@@ -1097,16 +1149,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		case "GET":
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
-			parsed.Params = queryValuesWriter
+			parsed.Params = body.values
 			req.URL = parsed.String()
 		case "POST":
-			if multipartWriter != nil {
-				req.Body = sb.String()
-			} else {
-				req.Body = queryValuesWriter.Encode()
-			}
-			req.Headers = make(map[string]string)
-			req.Headers["Content-Type"] = contentType
+			bodyString, contentType := body.encode()
+			req.Body = bodyString
+			req.Headers = map[string]string{"Content-Type": contentType}
 		}
 		navigationRequests = append(navigationRequests, req)
 	})
