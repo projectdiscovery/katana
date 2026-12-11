@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,8 +214,12 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 					value = FormData.Placeholder
 				}
 			}
-			if fitted := fitLength(input.Attributes, value); patternAllows(input.Attributes, fitted) {
-				value = fitted
+			// padding or cutting an email or url breaks its format, which
+			// fails validation as surely as the length does
+			if !slices.Contains([]string{"email", "url"}, lowerASCII(input.Type)) {
+				if fitted := fitLength(input.Attributes, value); patternAllows(input.Attributes, fitted) {
+					value = fitted
+				}
 			}
 			data.Set(input.Name, value)
 		}

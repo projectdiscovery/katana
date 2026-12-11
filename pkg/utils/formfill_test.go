@@ -601,6 +601,8 @@ func TestFormInputFillHonorsLengthLimits(t *testing.T) {
 		{Name: "bad", Type: "text", Attributes: attrs("minlength", "x", "maxlength", "-1")},
 		{Name: "digits", Type: "text", Attributes: attrs("pattern", "[0-9]{3}", "minlength", "5")},
 		{Name: "kept", Type: "text", Value: "abc", Attributes: attrs("minlength", "10")},
+		{Name: "huge", Type: "text", Attributes: attrs("minlength", "2147483647")},
+		{Name: "mail", Type: "email", Attributes: attrs("maxlength", "5")},
 	}
 	data := FormInputFillSuggestions(inputs)
 
@@ -616,6 +618,8 @@ func TestFormInputFillHonorsLengthLimits(t *testing.T) {
 	require.Regexp(t, `^[0-9]{3}$`, get("digits"))
 	// a value the page set is never rewritten
 	require.Equal(t, "abc", get("kept"))
+	require.Len(t, get("huge"), MaxFillLength, "padding is capped")
+	require.Equal(t, DefaultFormFillData.Email, get("mail"), "an email is never cut")
 }
 
 func TestFormTextAreaFillHonorsLengthLimits(t *testing.T) {

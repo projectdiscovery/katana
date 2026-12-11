@@ -144,15 +144,19 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		c.logger.Debug("Error applying form suggestions", slog.String("error", err.Error()))
 	}
 
-	// filling dispatches input and change events, and a page handler can use
-	// them to move the submit target, so it is judged again before the click
+	if submitButton != nil {
+		c.repairInvalidFields(submitButton)
+	}
+
+	// filling and repairing dispatch input and change events, and a page
+	// handler can use them to move the submit target, so it is judged again
+	// before the click
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
 		c.logger.Debug("Skipping form whose submit target changed to a destructive one", slog.String("xpath", form.XPath))
 		return nil
 	}
 
 	if submitButton != nil {
-		c.repairInvalidFields(submitButton)
 		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err
 		}
@@ -164,20 +168,27 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 // repairInvalidFieldsJS fixes the constraint failures that have one obvious
 // fix. Chrome refuses to submit a form with any invalid field, so a single
 // bad value would otherwise cost the whole request.
-const repairInvalidFieldsJS = `() => {
+var repairInvalidFieldsJS = fmt.Sprintf(`() => {
 	const form = this.form;
 	if (!form) return 0;
 	for (const el of form.elements) {
 		if (!el.willValidate || el.validity.valid) continue;
 		const v = el.validity;
 		if (v.tooShort) {
-			el.value = el.value.padEnd(el.minLength, el.value || "a");
+			// a page can ask for any minlength; a value past the cap stays invalid
+			el.value = el.value.padEnd(Math.min(el.minLength, %d), el.value || "a");
 		} else if (v.tooLong) {
-			el.value = el.value.slice(0, el.maxLength);
+			let cut = el.value.slice(0, el.maxLength);
+			// do not keep half of a surrogate pair
+			if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+			el.value = cut;
 		} else if (v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) {
-			if (el.min !== "") el.value = el.min;
-			else if (el.max !== "") el.value = el.max;
-			else continue;
+			// min is the step base and always valid; without it the base is 0,
+			// or the highest step below max when max is under 0
+			const step = el.step && el.step !== "any" ? Number(el.step) : 1;
+			let value = el.min !== "" ? Number(el.min) : 0;
+			if (el.max !== "" && value > Number(el.max)) value = Math.floor(Number(el.max) / step) * step;
+			el.value = String(value);
 		} else {
 			continue;
 		}
@@ -185,7 +196,7 @@ const repairInvalidFieldsJS = `() => {
 		el.dispatchEvent(new Event("change", {bubbles: true}));
 	}
 	return Array.from(form.elements).filter((el) => el.willValidate && !el.validity.valid).length;
-}`
+}`, utilsformfill.MaxFillLength)
 
 func (c *Crawler) repairInvalidFields(submitButton *rod.Element) {
 	remaining, err := submitButton.Eval(repairInvalidFieldsJS)

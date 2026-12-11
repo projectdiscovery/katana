@@ -38,6 +38,10 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 				<input type="number" name="n" min="0" max="1" step="0.3">
 				<button type="submit">Go</button>
 			</form>
+			<form id="maxstep" action="/maxstep" method="post">
+				<input type="number" name="m" max="10" step="3">
+				<button type="submit">Go</button>
+			</form>
 		</body></html>`)
 	}))
 	t.Cleanup(srv.Close)
@@ -47,7 +51,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	t.Cleanup(l.Close)
 	c := gateCrawler(false)
 
-	for _, id := range []string{"length", "step"} {
+	for _, id := range []string{"length", "step", "maxstep"} {
 		page, err := l.GetPageFromPool()
 		require.NoError(t, err)
 		require.NoError(t, page.Navigate(srv.URL+"/"))

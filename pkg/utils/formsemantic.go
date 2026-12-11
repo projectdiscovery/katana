@@ -202,11 +202,16 @@ func matchPattern(pattern, value string) string {
 	return generated
 }
 
+// MaxFillLength caps the padding for minlength, which a page can set to any
+// size; a field asking for more stays invalid.
+const MaxFillLength = 4096
+
 // fitLength pads or cuts value to the minlength and maxlength attributes:
 // a browser will not submit a form with a field outside them.
 func fitLength(attributes mapsutil.OrderedMap[string, string], value string) string {
 	runes := []rune(value)
 	if minLength, ok := lengthAttribute(attributes, "minlength"); ok && len(runes) < minLength {
+		minLength = min(minLength, MaxFillLength)
 		pad := []rune(value)
 		if len(pad) == 0 {
 			pad = []rune(FormData.Placeholder)
