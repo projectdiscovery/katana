@@ -213,6 +213,9 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 					value = FormData.Placeholder
 				}
 			}
+			if fitted := fitLength(input.Attributes, value); patternAllows(input.Attributes, fitted) {
+				value = fitted
+			}
 			data.Set(input.Name, value)
 		}
 	}
@@ -248,7 +251,7 @@ func FormSelectFill(inputs []FormSelect) mapsutil.OrderedMap[string, string] {
 func FormTextAreaFill(inputs []FormTextArea) mapsutil.OrderedMap[string, string] {
 	data := mapsutil.NewOrderedMap[string, string]()
 	for _, input := range inputs {
-		data.Set(input.Name, FormData.Placeholder)
+		data.Set(input.Name, fitLength(input.Attributes, FormData.Placeholder))
 	}
 	return data
 }

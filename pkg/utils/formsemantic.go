@@ -6,12 +6,14 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/brianvoe/gofakeit/v7"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/decider"
+	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
 // fixedValues are constant so repeated crawls submit the same forms.
@@ -198,6 +200,51 @@ func matchPattern(pattern, value string) string {
 		return value
 	}
 	return generated
+}
+
+// fitLength pads or cuts value to the minlength and maxlength attributes:
+// a browser will not submit a form with a field outside them.
+func fitLength(attributes mapsutil.OrderedMap[string, string], value string) string {
+	runes := []rune(value)
+	if minLength, ok := lengthAttribute(attributes, "minlength"); ok && len(runes) < minLength {
+		pad := []rune(value)
+		if len(pad) == 0 {
+			pad = []rune(FormData.Placeholder)
+		}
+		if len(pad) == 0 {
+			pad = []rune("a")
+		}
+		for len(runes) < minLength {
+			runes = append(runes, pad[len(runes)%len(pad)])
+		}
+	}
+	if maxLength, ok := lengthAttribute(attributes, "maxlength"); ok && len(runes) > maxLength {
+		runes = runes[:maxLength]
+	}
+	return string(runes)
+}
+
+func lengthAttribute(attributes mapsutil.OrderedMap[string, string], name string) (int, bool) {
+	raw, ok := attributes.Get(name)
+	if !ok {
+		return 0, false
+	}
+	length, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || length < 0 {
+		return 0, false
+	}
+	return length, true
+}
+
+// patternAllows reports whether value still satisfies the pattern attribute,
+// so fitting the length never trades one validation failure for another.
+func patternAllows(attributes mapsutil.OrderedMap[string, string], value string) bool {
+	pattern, ok := attributes.Get("pattern")
+	if !ok {
+		return true
+	}
+	re, err := regexp.Compile("^(?:" + pattern + ")$")
+	return err != nil || re.MatchString(value)
 }
 
 func askDecider(ctx context.Context, d decider.Decider, input FormInput) string {

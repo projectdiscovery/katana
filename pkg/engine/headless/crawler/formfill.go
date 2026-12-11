@@ -152,12 +152,50 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	}
 
 	if submitButton != nil {
+		c.repairInvalidFields(submitButton)
 		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// repairInvalidFieldsJS fixes the constraint failures that have one obvious
+// fix. Chrome refuses to submit a form with any invalid field, so a single
+// bad value would otherwise cost the whole request.
+const repairInvalidFieldsJS = `() => {
+	const form = this.form;
+	if (!form) return 0;
+	for (const el of form.elements) {
+		if (!el.willValidate || el.validity.valid) continue;
+		const v = el.validity;
+		if (v.tooShort) {
+			el.value = el.value.padEnd(el.minLength, el.value || "a");
+		} else if (v.tooLong) {
+			el.value = el.value.slice(0, el.maxLength);
+		} else if (v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) {
+			if (el.min !== "") el.value = el.min;
+			else if (el.max !== "") el.value = el.max;
+			else continue;
+		} else {
+			continue;
+		}
+		el.dispatchEvent(new Event("input", {bubbles: true}));
+		el.dispatchEvent(new Event("change", {bubbles: true}));
+	}
+	return Array.from(form.elements).filter((el) => el.willValidate && !el.validity.valid).length;
+}`
+
+func (c *Crawler) repairInvalidFields(submitButton *rod.Element) {
+	remaining, err := submitButton.Eval(repairInvalidFieldsJS)
+	if err != nil {
+		c.logger.Debug("Could not check form validity", slog.String("error", err.Error()))
+		return
+	}
+	if n := remaining.Value.Int(); n > 0 {
+		c.logger.Debug("Form still has invalid fields, the browser may not submit it", slog.Int("fields", n))
+	}
 }
 
 func (c *Crawler) getFieldName(field *types.HTMLElement) string {

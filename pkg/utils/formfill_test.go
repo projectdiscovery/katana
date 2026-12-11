@@ -581,3 +581,66 @@ func TestFormInputFillSuggestionsInputTypeASCIIFolding(t *testing.T) {
 	require.Equal(t, "yes", value, "an uppercase RADIO type must still match the radio path")
 }
 
+
+func TestFormInputFillHonorsLengthLimits(t *testing.T) {
+	original := FormData
+	defer func() { FormData = original }()
+	FormData = DefaultFormFillData
+
+	attrs := func(kv ...string) mapsutil.OrderedMap[string, string] {
+		m := mapsutil.NewOrderedMap[string, string]()
+		for i := 0; i < len(kv); i += 2 {
+			m.Set(kv[i], kv[i+1])
+		}
+		return m
+	}
+	inputs := []FormInput{
+		{Name: "code", Type: "text", Attributes: attrs("minlength", "10")},
+		{Name: "pin", Type: "text", Attributes: attrs("maxlength", "4")},
+		{Name: "both", Type: "text", Attributes: attrs("minlength", "8", "maxlength", "8")},
+		{Name: "bad", Type: "text", Attributes: attrs("minlength", "x", "maxlength", "-1")},
+		{Name: "digits", Type: "text", Attributes: attrs("pattern", "[0-9]{3}", "minlength", "5")},
+		{Name: "kept", Type: "text", Value: "abc", Attributes: attrs("minlength", "10")},
+	}
+	data := FormInputFillSuggestions(inputs)
+
+	get := func(name string) string {
+		v, _ := data.Get(name)
+		return v
+	}
+	require.Equal(t, "katanakata", get("code"))
+	require.Equal(t, "kata", get("pin"))
+	require.Equal(t, "katanaka", get("both"))
+	require.Equal(t, "katana", get("bad"))
+	// padding would break the pattern, so the pattern value wins
+	require.Regexp(t, `^[0-9]{3}$`, get("digits"))
+	// a value the page set is never rewritten
+	require.Equal(t, "abc", get("kept"))
+}
+
+func TestFormTextAreaFillHonorsLengthLimits(t *testing.T) {
+	original := FormData
+	defer func() { FormData = original }()
+	FormData = DefaultFormFillData
+
+	short := mapsutil.NewOrderedMap[string, string]()
+	short.Set("maxlength", "3")
+	long := mapsutil.NewOrderedMap[string, string]()
+	long.Set("minlength", "20")
+	data := FormTextAreaFill([]FormTextArea{{Name: "a", Attributes: short}, {Name: "b", Attributes: long}})
+
+	a, _ := data.Get("a")
+	b, _ := data.Get("b")
+	require.Equal(t, "kat", a)
+	require.Equal(t, "katanakatanakatanaka", b)
+}
+
+func TestFitLengthWithEmptyPlaceholder(t *testing.T) {
+	original := FormData
+	defer func() { FormData = original }()
+	FormData.Placeholder = ""
+
+	attrs := mapsutil.NewOrderedMap[string, string]()
+	attrs.Set("minlength", "3")
+	require.Equal(t, "aaa", fitLength(attrs, ""))
+}
