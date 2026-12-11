@@ -30,7 +30,7 @@ func TestHostHeaderTransport(t *testing.T) {
 	defer srv.Close()
 	port = strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
 
-	hostHeaders, err := utils.ParseHostHeaders([]string{"127.0.0.1=Cookie: tenant=a", "127.0.0.1=X-Tenant: a"})
+	hostHeaders, err := utils.ParseHostHeaders([]string{"127.0.0.1=Cookie: tenant=a", "127.0.0.1=X-Tenant: a", "localhost=X-Tenant: b"})
 	require.NoError(t, err)
 	client := &http.Client{Transport: &hostHeaderTransport{base: http.DefaultTransport, hostHeaders: hostHeaders}}
 
@@ -46,7 +46,7 @@ func TestHostHeaderTransport(t *testing.T) {
 	require.Equal(t, "shared=1; tenant=a", got["127.0.0.1/start"].Get("Cookie"))
 	require.Equal(t, "a", got["127.0.0.1/start"].Get("X-Tenant"))
 	require.Contains(t, got, "localhost/landed", "the redirect was not followed")
-	require.Empty(t, got["localhost/landed"].Get("X-Tenant"), "a host header must not follow a redirect to another host")
+	require.Equal(t, "b", got["localhost/landed"].Get("X-Tenant"), "a redirect hop gets its own host's headers, not the first host's")
 	require.NotContains(t, got["localhost/landed"].Get("Cookie"), "tenant=a")
 	require.Equal(t, "kept", got["localhost/landed"].Get("X-Other"))
 	require.Empty(t, req.Header.Get("X-Tenant"), "the caller's request must not change")
