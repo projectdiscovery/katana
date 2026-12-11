@@ -743,6 +743,24 @@ func TestRegexBodyParsers(t *testing.T) {
 		var requireFields = map[string][]string{"server": {"ECS"}, "email": {"contact@example.com"}}
 		require.Equal(t, requireFields, navigationRequests[0].CustomFields, "could not get correct url")
 	})
+
+	t.Run("negativegroup", func(t *testing.T) {
+		output.CustomFieldsMap = make(map[string]output.CustomFieldConfig)
+		resp := &navigation.Response{
+			Resp: &http.Response{Request: &http.Request{URL: parsed.URL}},
+			Body: "token=abc123",
+		}
+		output.CustomFieldsMap["token"] = output.CustomFieldConfig{
+			Name:         "token",
+			Type:         "regex",
+			Part:         "body",
+			Group:        -1,
+			CompileRegex: []*regexp.Regexp{regexp.MustCompile(`token=([a-z0-9]+)`)},
+		}
+
+		navigationRequests := customFieldRegexParser(resp)
+		require.Empty(t, navigationRequests)
+	})
 }
 
 func TestHtmxBodyParser(t *testing.T) {
