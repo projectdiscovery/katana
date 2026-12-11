@@ -75,7 +75,7 @@ func doRequest(t *testing.T, retries int, url string) (*http.Response, error) {
 	t.Helper()
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil, nil)
 	require.NoError(t, err)
 	req, err := retryablehttp.NewRequest(http.MethodGet, url, nil)
 	require.NoError(t, err)

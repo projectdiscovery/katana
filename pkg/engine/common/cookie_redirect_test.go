@@ -65,7 +65,7 @@ func cookieClient(t *testing.T) (*retryablehttp.Client, *httputil.CookieJar) {
 	require.NoError(t, err)
 	jar, err := httputil.NewCookieJar()
 	require.NoError(t, err)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: 0, Timeout: 10}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: 0, Timeout: 10}, nil, nil)
 	require.NoError(t, err)
 	applyCookieJar(client, jar)
 	return client, jar
