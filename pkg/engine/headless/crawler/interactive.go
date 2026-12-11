@@ -399,16 +399,19 @@ func (e *interactiveExplorer) settle(previous string) {
 }
 
 func (e *interactiveExplorer) restore(path []*types.HTMLElement, expected, expectedURL string) error {
-	if _, currentURL, err := interactiveState(e.page); err == nil && currentURL != expectedURL {
-		if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).NavigateBack(); err == nil {
-			_ = e.page.WaitPageLoadHeurisitics()
-			if state, _, err := interactiveState(e.page); err == nil && state == expected {
-				return nil
+	if e.page != nil {
+		if _, currentURL, err := interactiveState(e.page); err == nil && currentURL != expectedURL {
+			if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).NavigateBack(); err == nil {
+				_ = e.page.WaitPageLoadHeurisitics()
+				if state, _, err := interactiveState(e.page); err == nil && state == expected {
+					return nil
+				}
 			}
 		}
 	}
-	// the return to the state origin is a request to the site too
-	if err := e.crawler.waitForNavigation(context.Background(), &types.Action{Type: types.ActionTypeLoadURL, Input: e.rootURL}, nil); err != nil {
+	// the return to the state origin is a request to the site too, and it runs
+	// on the crawl's context so a cancelled crawl does not sit out the delay
+	if err := e.crawler.waitForNavigation(e.ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: e.rootURL}, nil); err != nil {
 		return err
 	}
 	if err := e.page.Timeout(e.crawler.options.PageMaxTimeout).Navigate(e.rootURL); err != nil {

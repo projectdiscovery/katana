@@ -1068,7 +1068,14 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 		return nil
 	}
 	switch action.Type {
-	case types.ActionTypeLoadURL, types.ActionTypeLeftClick, types.ActionTypeLeftClickDown, types.ActionTypeFillForm:
+	case types.ActionTypeLoadURL, types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+	case types.ActionTypeFillForm:
+		// a form is queued as a fill whether or not the crawl may fill it, and
+		// processForm returns without touching the page when it may not, so the
+		// action that sends nothing is not charged a navigation
+		if !c.options.AutomaticFormFill {
+			return nil
+		}
 	default:
 		return nil
 	}
