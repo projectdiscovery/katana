@@ -774,23 +774,16 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	return nil
 }
 
-// navigateWithRetries loads a queued URL and tries again while the navigation
-// fails at the transport level, such as a connection reset before the page
-// answers. -retry is the crawl's budget for a request that did not get through;
-// without it a single reset ended the visit where the standard engine would have
-// tried again. Only the queued page load retries: a click or a form submission
-// has side effects the crawl must not repeat.
+// navigateWithRetries retries queued page loads only for transport failures.
+// -retry must not repeat a slow page operation after its deadline or a caller
+// cancellation, and it must not retry application-level navigation failures.
 func (c *Crawler) navigateWithRetries(page *browser.BrowserPage, url string) error {
-	attempts := 1
-	if c.options.Retries > 0 {
-		attempts += c.options.Retries
-	}
+	attempts := 1 + max(c.options.Retries, 0)
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		// a fresh timeout per attempt: a shared deadline would spend the next
-		// attempt's budget on the one that already failed
-		if err = page.Timeout(c.options.PageMaxTimeout).Navigate(url); err == nil {
-			return nil
+		err = page.Timeout(c.options.PageMaxTimeout).Navigate(url)
+		if err == nil || !isRetryableNavigationError(err) || attempt == attempts {
+			return err
 		}
 		c.logger.Debug("Retrying a failed page load",
 			slog.String("url", url),
@@ -800,6 +793,28 @@ func (c *Crawler) navigateWithRetries(page *browser.BrowserPage, url string) err
 		)
 	}
 	return err
+}
+
+// isRetryableNavigationError limits retries to Chrome's transport-level
+// navigation failures. Timeouts, cancellations, certificate failures and
+// malformed or unsupported URLs are deliberately not retried.
+func isRetryableNavigationError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var navigationErr *rod.NavigationError
+	if !errors.As(err, &navigationErr) {
+		return false
+	}
+	switch navigationErr.Reason {
+	case "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED",
+		"net::ERR_CONNECTION_REFUSED", "net::ERR_ADDRESS_UNREACHABLE",
+		"net::ERR_NETWORK_CHANGED", "net::ERR_INTERNET_DISCONNECTED",
+		"net::ERR_TUNNEL_CONNECTION_FAILED":
+		return true
+	default:
+		return false
+	}
 }
 
 // isUnclickable reports whether err means the element is on the page but a

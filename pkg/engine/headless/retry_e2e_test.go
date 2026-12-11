@@ -16,24 +16,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// -retry is the crawl's retry budget for a request that fails at the transport
-// level. The headless engine never read it, so a connection reset on the seed
-// ended the crawl where the standard engine would have tried again.
+// The redirect's destination refuses the first navigation. Unlike a dropped
+// connection, Chrome does not retry this GET itself, so this fails on dev and
+// succeeds only when the crawler retries the queued page load.
 func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 	skipIfNoBrowser(t)
 
-	var attempts int32
+	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadURL := "http://" + deadListener.Addr().String() + "/unreachable"
+	require.NoError(t, deadListener.Close())
+
+	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&attempts, 1) == 1 {
-			// drop the first connection without answering, the way a reset
-			// does, so the browser reports a failed navigation
-			if hj, ok := w.(http.Hijacker); ok {
-				if conn, _, err := hj.Hijack(); err == nil {
-					_ = conn.(*net.TCPConn).SetLinger(0)
-					_ = conn.Close()
-					return
-				}
-			}
+		if attempts.Add(1) == 1 {
+			http.Redirect(w, r, deadURL, http.StatusFound)
+			return
 		}
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body>ok</body></html>`)
@@ -64,6 +62,6 @@ func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Close() })
 
 	_ = engine.Crawl(server.URL + "/")
-	require.GreaterOrEqual(t, atomic.LoadInt32(&attempts), int32(2),
-		"the seed was attempted %d time(s); -retry 1 should have tried again", attempts)
+	require.GreaterOrEqual(t, attempts.Load(), int32(2),
+		"the seed was requested %d time(s); -retry 1 should have retried the failed redirect navigation", attempts.Load())
 }
