@@ -732,7 +732,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return err
 		}
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
-		if !c.options.AllowDestructiveActions && isDestructiveElement(action.Element) {
+		if c.refusesAction(action) {
 			c.logger.Debug("Skipping click on element that looks destructive",
 				slog.String("element", action.Element.String()),
 			)
@@ -1068,7 +1068,13 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 		return nil
 	}
 	switch action.Type {
-	case types.ActionTypeLoadURL, types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+	case types.ActionTypeLoadURL:
+	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+		// the destructive guard drops a click before the element is resolved, so
+		// a click it refuses is not charged a navigation it never makes
+		if c.refusesAction(action) {
+			return nil
+		}
 	case types.ActionTypeFillForm:
 		// a form is queued as a fill whether or not the crawl may fill it, and
 		// processForm returns without touching the page when it may not, so the
@@ -1080,6 +1086,20 @@ func (c *Crawler) waitForNavigation(ctx context.Context, action *types.Action, p
 		return nil
 	}
 	return c.options.WaitRequest(ctx, actionHost(action, page))
+}
+
+// refusesAction reports whether the destructive guard drops this action before
+// the browser is asked to do anything. The verdict is reached from the element
+// the action carries, so the navigation gate can ask it without a page.
+func (c *Crawler) refusesAction(action *types.Action) bool {
+	if c.options.AllowDestructiveActions || action == nil {
+		return false
+	}
+	switch action.Type {
+	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
+		return isDestructiveElement(action.Element)
+	}
+	return false
 }
 
 // actionHost is the host an action sends the browser to: the target it carries
