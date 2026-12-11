@@ -170,6 +170,7 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	resp.Body = io.NopCloser(strings.NewReader(rawBody))
 
 	response.Body = textBody
+	response.Charset = utils.TextBodyCharset(rawBody, resp.Header.Get("Content-Type"))
 	response.Resp = resp
 
 	// First, attempt to parse using goquery. If the parsing fails, simply return safely (to avoid accessing response.Reader before checking err).

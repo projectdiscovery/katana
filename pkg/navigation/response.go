@@ -28,20 +28,24 @@ func (h *Headers) MarshalJSON() ([]byte, error) {
 
 // Response is a response generated from crawler navigation
 type Response struct {
-	Resp               *http.Response    `json:"-"`
-	Depth              int               `json:"-"`
-	Reader             *goquery.Document `json:"-"`
-	StatusCode         int               `json:"status_code,omitempty"`
-	Headers            Headers           `json:"headers,omitempty"`
-	Body               string            `json:"body,omitempty"`
-	ContentLength      int64             `json:"content_length,omitempty"`
-	RootHostname       string            `json:"-"`
-	Technologies       []string          `json:"technologies,omitempty"`
-	Raw                string            `json:"raw,omitempty"`
-	Forms              []Form            `json:"forms,omitempty"`
-	XhrRequests        []Request         `json:"xhr_requests,omitempty"`
-	StoredResponsePath string            `json:"stored_response_path,omitempty"`
-	KnowledgeBase      map[string]any    `json:"knowledgebase,omitempty"`
+	Resp       *http.Response    `json:"-"`
+	Depth      int               `json:"-"`
+	Reader     *goquery.Document `json:"-"`
+	StatusCode int               `json:"status_code,omitempty"`
+	Headers    Headers           `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
+	// Charset names the charset the body was read in when it is not UTF-8.
+	// References in a page carry their query in the page's charset, so the
+	// URL built from one has to put it back.
+	Charset            string         `json:"-"`
+	ContentLength      int64          `json:"content_length,omitempty"`
+	RootHostname       string         `json:"-"`
+	Technologies       []string       `json:"technologies,omitempty"`
+	Raw                string         `json:"raw,omitempty"`
+	Forms              []Form         `json:"forms,omitempty"`
+	XhrRequests        []Request      `json:"xhr_requests,omitempty"`
+	StoredResponsePath string         `json:"stored_response_path,omitempty"`
+	KnowledgeBase      map[string]any `json:"knowledgebase,omitempty"`
 	// Extra carries caller-defined data attached to the result by a library
 	// user, e.g. from the hybrid engine's AfterLoad hook. katana never sets
 	// or reads it.
@@ -73,7 +77,7 @@ func (n Response) AbsoluteURL(path string) string {
 	if absURL.Scheme == "//" {
 		absURL.Scheme = n.Resp.Request.URL.Scheme
 	}
-	final := absURL.String()
+	final := EncodeQueryInCharset(absURL.String(), n.Charset)
 	return final
 }
 

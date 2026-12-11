@@ -130,3 +130,22 @@ func TestIsTextualMediaType(t *testing.T) {
 		require.False(t, IsTextualMediaType(mediaType), mediaType)
 	}
 }
+
+// The caller that resolves the references in a page needs the same charset the
+// decoder used: the query of a reference is encoded in it.
+func TestTextBodyCharset(t *testing.T) {
+	gbkBody := "<html><body><a href=\"/\xd6\xd0\xce\xc4\">x</a></body></html>"
+	utf8Body := "<html><body><a href=\"/中文\">x</a></body></html>"
+
+	require.Equal(t, "gbk", TextBodyCharset(gbkBody, "text/html; charset=gbk"))
+	require.Equal(t, "windows-1251",
+		TextBodyCharset("<html><head><meta charset=\"windows-1251\"></head><body>\xef\xf0</body></html>", ""))
+
+	// A body that is already UTF-8 text is read as it is, whatever the header
+	// claims, so there is no charset to put back into a query.
+	require.Empty(t, TextBodyCharset(utf8Body, "text/html; charset=gbk"))
+	require.Empty(t, TextBodyCharset(utf8Body, "text/html; charset=utf-8"))
+	// A binary body has no text and no charset.
+	require.Empty(t, TextBodyCharset("\x89PNG\r\n\x1a\n", "image/png"))
+	require.Empty(t, TextBodyCharset("", "text/html; charset=gbk"))
+}

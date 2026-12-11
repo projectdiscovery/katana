@@ -103,15 +103,40 @@ func DecodeTextBody(content, contentType string) string {
 	return strings.TrimPrefix(text, "\ufeff")
 }
 
+// TextBodyCharset returns the name of the charset DecodeTextBody reads a
+// textual body in, and "" when the body is read as UTF-8 as it is.
+//
+// A page's references are written in the charset of the page, and the query of
+// a reference is encoded in that charset too, so the caller that resolves
+// references needs the same answer the decoder used rather than a second
+// reading of the same bytes.
+func TextBodyCharset(content, contentType string) string {
+	if content == "" || !IsTextualBody(content, contentType) {
+		return ""
+	}
+	name, needs := charsetDecoding(content, contentType)
+	if !needs {
+		return ""
+	}
+	return name
+}
+
 // needsCharsetDecoding reports whether content is not already UTF-8 text.
 func needsCharsetDecoding(content, contentType string) bool {
+	_, needs := charsetDecoding(content, contentType)
+	return needs
+}
+
+// charsetDecoding names the charset content is read in, and whether reading it
+// as UTF-8 would be wrong.
+func charsetDecoding(content, contentType string) (string, bool) {
 	head := content
 	if len(head) > encodingSniffLen {
 		head = head[:encodingSniffLen]
 	}
 	enc, name, _ := charset.DetermineEncoding([]byte(head), contentType)
 	if enc == encoding.Nop || strings.EqualFold(name, "utf-8") {
-		return false
+		return name, false
 	}
 	// A stateful encoding such as ISO-2022-JP writes its non-ASCII text between
 	// escape sequences, so a body of it can be all ASCII and still not be the
@@ -119,10 +144,10 @@ func needsCharsetDecoding(content, contentType string) bool {
 	// therefore rules out the shortcut, whatever the rest of the bytes look
 	// like.
 	if strings.ContainsRune(content, 0x1b) {
-		return true
+		return name, true
 	}
 	if !strings.HasPrefix(strings.ToLower(name), "utf-16") && utf8.ValidString(content) {
-		return false
+		return name, false
 	}
-	return true
+	return name, true
 }

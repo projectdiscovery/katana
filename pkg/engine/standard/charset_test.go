@@ -154,3 +154,41 @@ func TestMakeRequestLeavesABinaryBodyAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, png, resp.Body)
 }
+
+// gbkQueryPage declares GBK and writes a reference whose query is GBK bytes.
+// A browser sends that query as GBK: the path of a URL is UTF-8 on the wire,
+// but its query is the charset of the page.
+const gbkQueryPage = `<html><body><a href="/s?q=` + "\xd6\xd0\xce\xc4" + `">search</a></body></html>`
+
+func TestCrawlRequestsLinkQueryInThePageCharset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			_, _ = w.Write([]byte(gbkQueryPage))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, srv.URL+"/s?q=%D6%D0%CE%C4",
+		"the query a browser sends from the GBK page")
+	for _, u := range urls {
+		require.NotContains(t, u, "/s?q=%E4%B8%AD%E6%96%87",
+			"the UTF-8 bytes of the query are not what a GBK page sends")
+	}
+}
