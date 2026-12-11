@@ -206,12 +206,8 @@ func formatField(output *Result, fields string) []fieldOutput {
 				}
 			}
 		case "udir":
-			if parsed.Path != "" && parsed.Path != "/" {
-				if strings.Contains(parsed.Path[1:], "/") {
-					directory := parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2]
-					rootURL := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
-					svalue = append(svalue, fieldOutput{field: "udir", value: fmt.Sprintf("%s%s", rootURL, directory)})
-				}
+			if value := udirValue(parsed.URL); value != "" {
+				svalue = append(svalue, fieldOutput{field: "udir", value: value})
 			}
 		case "dir":
 			if parsed.Path != "" && parsed.Path != "/" {
@@ -259,9 +255,7 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 			return parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2]
 		}
 	case "udir":
-		if parsed.Path != "" && parsed.Path != "/" && strings.Contains(parsed.Path[1:], "/") {
-			return fmt.Sprintf("%s%s", rurl, parsed.Path[:strings.LastIndex(parsed.Path[1:], "/")+2])
-		}
+		return udirValue(parsed)
 	case "qpath":
 		if len(parsed.Query()) > 0 {
 			return fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())
@@ -322,6 +316,14 @@ func orderedQuery(u *url.URL) ([]string, url.Values) {
 		keys = append(keys, key)
 	}
 	return keys, query
+}
+
+func udirValue(u *url.URL) string {
+	escapedPath := u.EscapedPath()
+	if i := strings.LastIndexByte(escapedPath, '/'); i > 0 {
+		return fmt.Sprintf("%s://%s%s", u.Scheme, u.Host, escapedPath[:i+1])
+	}
+	return ""
 }
 
 func getValueForCustomField(output *Result) []fieldOutput {

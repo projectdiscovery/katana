@@ -28,3 +28,15 @@ func TestStoreFieldsKeepsEscapedFragment(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreFieldsKeepsEscapedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	storeFields(&Result{Request: &navigation.Request{URL: "https://example.com/a%2Fb%20c/report.html?x=1#top"}}, []string{"udir"}, dir)
+	data, err := os.ReadFile(filepath.Join(dir, "https_example.com_udir.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "https://example.com/a%2Fb%20c/\n"; got != want {
+		t.Errorf("udir stored %q, want %q", got, want)
+	}
+}
