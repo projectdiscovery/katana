@@ -679,6 +679,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			continue
 		}
 		nav.OriginID = pageState.UniqueID
+		// the depth of the page the link was found on, so -d stops the crawl
+		// following a link found on a page that is already at the limit
+		nav.Depth = pageState.Depth
 
 		c.logger.Debug("Got new navigation",
 			slog.Any("navigation", nav),
