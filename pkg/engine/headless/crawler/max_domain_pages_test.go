@@ -231,3 +231,15 @@ func TestRefusedReservationLeavesTheCountAtTheCap(t *testing.T) {
 	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/d")), "the refunded slot is usable again")
 	require.EqualValues(t, 2, spentPages(c, "example.com"))
 }
+
+// -interactive skips the root load when the host has already spent its -mdp
+// budget.
+func TestInteractiveCrawlSkipsRootPastMaxDomainPages(t *testing.T) {
+	c := &Crawler{
+		options: Options{MaxDomainPages: 1},
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")))
+	require.NoError(t, c.crawlInteractive(context.Background(), "https://example.com/second"))
+	require.EqualValues(t, 1, spentPages(c, "example.com"))
+}
