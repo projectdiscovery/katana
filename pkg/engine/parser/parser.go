@@ -174,7 +174,7 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 		if !ok {
 			continue
 		}
-		base, err := url.Parse(resp.AbsoluteURL(href))
+		base, err := url.Parse(resp.DocumentURL(href))
 		if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
 			return requestURL
 		}
@@ -226,15 +226,25 @@ func documentResponse(resp *navigation.Response) *navigation.Response {
 }
 
 // documentURL resolves a reference found in the HTML of resp against the
-// document base URL.
+// document base URL. A URL a script built must use scriptRequest instead,
+// because its query goes out as UTF-8 rather than in the page's charset.
 func documentURL(path string, resp *navigation.Response) string {
-	return documentResponse(resp).AbsoluteURL(path)
+	return documentResponse(resp).DocumentURL(path)
 }
 
 // newDocumentRequest returns a navigation request for a reference found in
-// the HTML of resp, resolved against the document base URL.
+// the HTML of resp, resolved against the document base URL. A URL a script
+// built must use newScriptRequest instead, because a browser writes its query
+// as UTF-8 whatever the charset of the page it was found on.
 func newDocumentRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
 	return navigation.NewNavigationRequestURLFromResponse(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
+}
+
+// newScriptRequest returns a navigation request for a URL a script built, such
+// as a fetch() target mined from a script, whose query a browser sends as UTF-8
+// whatever the charset of the page the script came from.
+func newScriptRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
+	return navigation.NewScriptNavigationRequestURL(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
 }
 
 // -------------------------------------------------------------------------
@@ -1222,7 +1232,7 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 
 		endpoints := utils.ExtractRelativeEndpoints(text)
 		for _, item := range endpoints {
-			navigationRequests = append(navigationRequests, newDocumentRequest(item, "script", "text", resp))
+			navigationRequests = append(navigationRequests, newScriptRequest(item, "script", "text", resp))
 		}
 	})
 	return
@@ -1239,7 +1249,7 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
 }
@@ -1262,7 +1272,7 @@ func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests 
 		return sourceMapEndpoints(data, resp)
 	}
 	return []*navigation.Request{
-		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+		navigation.NewScriptNavigationRequestURL(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
 	}
 }
 
@@ -1292,13 +1302,17 @@ func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationReque
 	source := resp.Resp.Request.URL.String()
 	for _, content := range contents {
 		for _, item := range utils.ExtractRelativeEndpoints(content) {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, source, "sourcemap", "regex", resp))
 		}
 	}
 	return
 }
 
 // openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+// An OpenAPI document is a document, not a script: the URLs it lists are
+// written in the document, so they keep the document rule and the charset of
+// the page that served them, even though they look like the script-derived
+// endpoints the parsers above mine.
 func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
@@ -1324,13 +1338,16 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+// A WebSocket URL is a URL a script builds, and the URL standard writes the
+// query of one as UTF-8 whatever charset the page that carried the script was
+// served in, so it takes the script path and not the document one.
 func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
 	}
 	source := resp.Resp.Request.URL.String()
 	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(endpoint, source, "websocket", "url", resp))
 	}
 	return
 }
@@ -1380,7 +1397,7 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 
 	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
 	for _, item := range endpoints {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
 	return
 }

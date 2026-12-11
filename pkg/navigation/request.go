@@ -43,9 +43,21 @@ func (n *Request) RequestURL() string {
 	return ""
 }
 
-// newNavigationRequestURL generates a navigation request from a relative URL
+// NewNavigationRequestURLFromResponse builds a navigation request for a
+// reference the document makes; a URL a script built must go through
+// NewScriptNavigationRequestURL, which writes its query as UTF-8.
 func NewNavigationRequestURLFromResponse(path, source, tag, attribute string, resp *Response) *Request {
-	requestURL := resp.AbsoluteURL(path)
+	return newNavigationRequestURL(resp.DocumentURL(path), source, tag, attribute, resp)
+}
+
+// NewScriptNavigationRequestURL builds a navigation request for a URL a script
+// built, such as a fetch() target mined from a script, whose query a browser
+// sends as UTF-8 whatever the charset of the page it was found on.
+func NewScriptNavigationRequestURL(path, source, tag, attribute string, resp *Response) *Request {
+	return newNavigationRequestURL(resp.ScriptURL(path), source, tag, attribute, resp)
+}
+
+func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Response) *Request {
 	request := &Request{
 		Method:       http.MethodGet,
 		URL:          requestURL,

@@ -74,17 +74,17 @@ func TestEncodeQueryInCharset(t *testing.T) {
 
 // The URL a reference resolves to is the whole reason the charset travels with
 // the response: the path is UTF-8 on the wire, the query is the page's charset.
-func TestResponseAbsoluteURLEncodesTheQueryInThePageCharset(t *testing.T) {
+func TestResponseDocumentURLEncodesTheQueryInThePageCharset(t *testing.T) {
 	parsed, err := url.Parse("https://example.com/dir/page.html")
 	require.NoError(t, err)
 	resp := Response{Charset: "gbk", Resp: &http.Response{Request: &http.Request{URL: parsed}}}
 
-	require.Equal(t, "https://example.com/s?q=%D6%D0%CE%C4", resp.AbsoluteURL("/s?q=中文"))
+	require.Equal(t, "https://example.com/s?q=%D6%D0%CE%C4", resp.DocumentURL("/s?q=中文"))
 	require.Equal(t, "https://example.com/%E4%B8%AD%E6%96%87?q=%D6%D0%CE%C4",
-		resp.AbsoluteURL("/中文?q=中文"))
+		resp.DocumentURL("/中文?q=中文"))
 
 	resp.Charset = ""
-	require.Equal(t, "https://example.com/s?q=中文", resp.AbsoluteURL("/s?q=中文"))
+	require.Equal(t, "https://example.com/s?q=中文", resp.DocumentURL("/s?q=中文"))
 }
 
 // UTF-16 is an input encoding only: a URL and a form data set are written in

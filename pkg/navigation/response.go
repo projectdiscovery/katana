@@ -63,7 +63,32 @@ func cleanURLReference(path string) string {
 	return path
 }
 
+// DocumentURL resolves a reference the document itself makes, writing its
+// query in the charset of the page; a URL a script built must use ScriptURL
+// instead, because a script's strings are UTF-8 whatever charset the page was
+// served in, and encoding them as the page's charset sends the wrong bytes.
+func (n Response) DocumentURL(path string) string {
+	return n.absoluteURL(path, false)
+}
+
+// AbsoluteURL is the document rule under its old name, kept for callers
+// outside this package; a URL a script built must use ScriptURL instead,
+// because a script's strings are UTF-8 whatever charset the page was served
+// in.
 func (n Response) AbsoluteURL(path string) string {
+	return n.DocumentURL(path)
+}
+
+// ScriptURL resolves a URL a script builds, such as the target of a fetch()
+// call or a string assigned to location, which a browser always sends as
+// UTF-8.
+func (n Response) ScriptURL(path string) string {
+	return n.absoluteURL(path, true)
+}
+
+// absoluteURL is the single place a reference becomes a request URL; the two
+// resolvers above differ only in the charset the query is written in.
+func (n Response) absoluteURL(path string, script bool) string {
 	path = cleanURLReference(path)
 	if strings.HasPrefix(path, "#") {
 		return ""
@@ -77,8 +102,10 @@ func (n Response) AbsoluteURL(path string) string {
 	if absURL.Scheme == "//" {
 		absURL.Scheme = n.Resp.Request.URL.Scheme
 	}
-	final := EncodeQueryInCharset(absURL.String(), n.Charset)
-	return final
+	if script {
+		return EncodeQueryAsUTF8(absURL.String())
+	}
+	return EncodeQueryInCharset(absURL.String(), n.Charset)
 }
 
 func (n Response) IsRedirect() bool {

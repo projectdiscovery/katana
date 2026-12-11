@@ -1482,6 +1482,21 @@ func TestWebSocketURLParser(t *testing.T) {
 	require.Empty(t, webSocketURLParser(resp))
 }
 
+// A WebSocket URL is a URL a script builds, so its query goes out as UTF-8
+// rather than in the charset of the page the script was found on.
+func TestWebSocketURLParserWritesTheQueryAsUTF8(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/app.js")
+	resp := &navigation.Response{
+		Resp:    &http.Response{Request: &http.Request{URL: parsed.URL}},
+		Body:    `new WebSocket("ws://example.com/ws?q=` + "é" + `");`,
+		Charset: "windows-1252",
+	}
+	requests := webSocketURLParser(resp)
+	require.Len(t, requests, 1)
+	require.Equal(t, "ws://example.com/ws?q=%C3%A9", requests[0].URL,
+		"a URL a script builds is not written in the charset of the page")
+}
+
 // A form submission changes state, so a target the destructive gate refuses is
 // not built, while the same form is submitted when destructive actions are
 // allowed. Both the form parser and the formaction parser build submissions.

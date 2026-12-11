@@ -42,6 +42,31 @@ func EncodeQueryInCharset(rawURL, charsetName string) string {
 	return parsed.String()
 }
 
+// EncodeQueryAsUTF8 rewrites the query of rawURL so that the characters it
+// carries literally are percent-encoded as UTF-8, whatever charset the page
+// was served in.
+//
+// This is the rule for a URL a script builds: a script's strings are UTF-8 in
+// the browser whatever the charset of the document that loaded it, so
+// fetch("/api/search.php?q=é") on a windows-1252 page asks for q=%C3%A9 and
+// not q=%E9. Escapes the script already wrote are bytes rather than text, so
+// they are copied as they are, exactly as EncodeQueryInCharset copies them.
+func EncodeQueryAsUTF8(rawURL string) string {
+	if rawURL == "" {
+		return rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.RawQuery == "" {
+		return rawURL
+	}
+	encoded := encodeQueryText(parsed.RawQuery, nil)
+	if encoded == parsed.RawQuery {
+		return rawURL
+	}
+	parsed.RawQuery = encoded
+	return parsed.String()
+}
+
 // TextInCharset returns text as the bytes of charsetName.
 //
 // A form submission is written in the charset of the page that made it, both

@@ -110,7 +110,7 @@ func TestMakeRequestDecodesTheBodyAndKeepsTheSentBytes(t *testing.T) {
 
 	href, ok := resp.Reader.Find("a").First().Attr("href")
 	require.True(t, ok)
-	require.Equal(t, srv.URL+"/%E4%B8%AD%E6%96%87", resp.AbsoluteURL(href))
+	require.Equal(t, srv.URL+"/%E4%B8%AD%E6%96%87", resp.DocumentURL(href))
 }
 
 // A charset declared only by a meta tag is the one a browser uses when the
@@ -134,7 +134,7 @@ func TestMakeRequestUsesTheMetaCharset(t *testing.T) {
 
 	href, ok := resp.Reader.Find("a").First().Attr("href")
 	require.True(t, ok)
-	require.Equal(t, srv.URL+"/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82", resp.AbsoluteURL(href))
+	require.Equal(t, srv.URL+"/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82", resp.DocumentURL(href))
 }
 
 // A binary body has no text to decode, and rewriting it would hide the format
@@ -318,6 +318,81 @@ func TestCrawlSubmitsFormPostBodiesInThePageCharset(t *testing.T) {
 			require.NotContains(t, strings.ToLower(body), "%e4%b8%ad%e6%96%87",
 				"a UTF-8 form body is not what a GBK page submits")
 		}
+	}
+}
+
+// windows1252Page writes the same character twice: once in a reference the
+// document makes and once in a URL a script builds. A browser writes the first
+// in the charset of the page and the second as UTF-8.
+const windows1252Page = `<html><body><a href="/doc?q=` + "\xe9" + `">doc</a>` +
+	`<script>fetch("/api/search.php?q=` + "\xe9" + `")</script></body></html>`
+
+func newScriptCharsetCrawler(t *testing.T, onResult func(output.Result)) *Crawler {
+	t.Helper()
+	if onResult == nil {
+		onResult = func(output.Result) {}
+	}
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:            2,
+		FieldScope:          "rdn",
+		BodyReadSize:        math.MaxInt,
+		Timeout:             5,
+		Retries:             0,
+		Concurrency:         1,
+		Parallelism:         1,
+		Strategy:            "breadth-first",
+		Silent:              true,
+		DisableUniqueFilter: true,
+		ScrapeJSResponses:   true,
+		OnResult:            onResult,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	return crawler
+}
+
+// A reference the document makes goes out in the charset of the page, and a URL
+// a script builds goes out as UTF-8. Both directions are asserted on the same
+// page, so a regression on either side fails this one test.
+func TestCrawlResolvesScriptURLsAsUTF8AndDocumentReferencesInThePageCharset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=windows-1252")
+			_, _ = w.Write([]byte(windows1252Page))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newScriptCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, strings.ToLower(r.Request.URL))
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	// The hex case of an escape carries no meaning, so compare lowercased.
+	require.Contains(t, urls, strings.ToLower(srv.URL+"/doc?q=%E9"),
+		"the document reference goes out as the bytes of the page charset")
+	require.Contains(t, urls, strings.ToLower(srv.URL+"/api/search.php?q=%C3%A9"),
+		"the URL a script built goes out as UTF-8")
+	for _, u := range urls {
+		require.NotContains(t, u, "/doc?q=%c3%a9",
+			"a document reference is not written as UTF-8 on a windows-1252 page")
+		require.NotContains(t, u, "/api/search.php?q=%e9",
+			"a URL a script built is not written in the page charset")
 	}
 }
 
