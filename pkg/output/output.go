@@ -312,17 +312,16 @@ func (w *StandardWriter) storeResult(result *Result) error {
 		return errkit.Wrap(err, "output: could not store response")
 	}
 	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request.URL, resultAgent(result))
+	if err == nil {
+		err = fileWriter.Write(data)
+		if closeErr := fileWriter.Close(); err == nil {
+			err = closeErr
+		}
+	}
 	if err != nil {
 		// The result is still written to the output when its response cannot be stored.
 		gologger.Warning().Msgf("Could not store response for %s: %s\n", result.Request.URL, err)
 		return nil
-	}
-	if err := fileWriter.Write(data); err != nil {
-		_ = fileWriter.Close()
-		return errkit.Wrap(err, "output: could not store response")
-	}
-	if err := fileWriter.Close(); err != nil {
-		return errkit.Wrap(err, "output: could not store response")
 	}
 	if err := updateIndex(w.storeResponseDir, fileName, result); err != nil {
 		return errkit.Wrap(err, "output: could not store response")

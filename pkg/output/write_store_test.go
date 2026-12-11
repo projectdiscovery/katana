@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"net/http"
 	"net/url"
 	"os"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/stretchr/testify/require"
@@ -136,18 +140,64 @@ func TestStoreResponseDoesNotIndexFailedFlush(t *testing.T) {
 	if _, err := os.Stat("/dev/full"); err != nil {
 		t.Skip("needs /dev/full")
 	}
-	writer, dir := storeWriter(t)
-	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	t.Run("failed flush", func(t *testing.T) {
+		testStoreResponseFailedWrite(t, "HTTP/1.1 200 OK")
+	})
+	t.Run("failed write before close", func(t *testing.T) {
+		testStoreResponseFailedWrite(t, strings.Repeat("x", 8192))
+	})
+}
+
+func testStoreResponseFailedWrite(t *testing.T, rawResponse string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "responses")
+	outputPath := filepath.Join(root, "output.jsonl")
+	var warnings storeResponseWarnings
+	logger := &gologger.Logger{}
+	logger.SetWriter(&warnings)
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetMaxLevel(levels.LevelWarning)
+	previous := gologger.DefaultLogger
+	gologger.DefaultLogger = logger
+	t.Cleanup(func() { gologger.DefaultLogger = previous })
 	const requested = "http://example.com/page"
 	responsePath := getResponseFileName(dir, "example.com", requested, "")
 	require.NoError(t, os.Symlink("/dev/full", responsePath))
 
+	writer, err := New(Options{
+		StoreResponse:      true,
+		StoreResponseDir:   dir,
+		OutputFile:         outputPath,
+		JSON:               true,
+		FieldConfig:        writeFieldConfig(t),
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
 	result := redirectedResult(requested, "")
-	require.Error(t, writer.Write(result))
+	result.Response.Raw = rawResponse
+	writeErr := writer.Write(result)
+	require.NoError(t, writer.Close())
+	require.NoError(t, writeErr)
+	data, err := os.ReadFile(outputPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), requested)
+	require.NotContains(t, string(data), "stored_response_path")
+	require.Contains(t, warnings.String(), "Could not store response for "+requested)
 	index, err := os.ReadFile(filepath.Join(dir, indexFile))
 	require.NoError(t, err)
 	require.Empty(t, index)
 	require.Empty(t, result.Response.StoredResponsePath)
+}
+
+type storeResponseWarnings struct {
+	bytes.Buffer
+}
+
+func (w *storeResponseWarnings) Write(data []byte, level levels.Level) {
+	if level == levels.LevelWarning {
+		_, _ = w.Buffer.Write(data)
+	}
 }
 
 // A result whose template renders nothing is not written, so its fields are
