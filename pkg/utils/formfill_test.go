@@ -581,3 +581,35 @@ func TestFormInputFillSuggestionsInputTypeASCIIFolding(t *testing.T) {
 	require.Equal(t, "yes", value, "an uppercase RADIO type must still match the radio path")
 }
 
+func TestFormInputChoiceWithoutValueUsesOn(t *testing.T) {
+	// A checkbox or radio with no value attribute submits "on", so that is
+	// the suggestion. The placeholder text must not replace it: a choice
+	// input is not a text field.
+	inputs := []FormInput{
+		{Name: "agree", Type: "checkbox"},
+		{Name: "newsletter", Type: "radio"},
+		{Name: "RADIO_UPPER", Type: "RADIO"},
+	}
+	result := FormInputFillSuggestions(inputs)
+	agree, ok := result.Get("agree")
+	require.True(t, ok, "expected a suggestion for the checkbox")
+	require.Equal(t, ChoiceValue, agree, "a checkbox with no value attribute submits on")
+	newsletter, ok := result.Get("newsletter")
+	require.True(t, ok, "expected a suggestion for the radio")
+	require.Equal(t, ChoiceValue, newsletter, "a radio with no value attribute submits on")
+	upper, ok := result.Get("RADIO_UPPER")
+	require.True(t, ok, "expected a suggestion for the upper case radio")
+	require.Equal(t, ChoiceValue, upper, "an upper case RADIO type is still a choice input")
+}
+
+func TestFormInputChoiceKeepsItsOwnValue(t *testing.T) {
+	inputs := []FormInput{
+		{Name: "terms", Type: "checkbox", Value: "yes"},
+		{Name: "plan", Type: "radio", Value: "pro"},
+	}
+	result := FormInputFillSuggestions(inputs)
+	terms, _ := result.Get("terms")
+	require.Equal(t, "yes", terms)
+	plan, _ := result.Get("plan")
+	require.Equal(t, "pro", plan)
+}
