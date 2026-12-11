@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -42,7 +43,12 @@ func (r *Runner) ExecuteCrawling() error {
 
 	wg := sizedwaitgroup.New(r.options.Parallelism)
 	for _, input := range inputs {
-		if !r.networkpolicy.Validate(input) {
+		// the policy is a host filter, and a target is denied if it matches as
+		// given or as a host: a regex written for a host name then excludes a
+		// seed given with its scheme the same way it already excludes every
+		// discovered URL on that host, while a value that matched the target
+		// before keeps excluding it
+		if !r.networkpolicy.Validate(input) || !common.ValidateNetworkPolicy(r.networkpolicy, input) {
 			gologger.Info().Msgf("Skipping excluded host %s", input)
 			done.Add(1)
 			continue
