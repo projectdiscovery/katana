@@ -1069,18 +1069,6 @@ func isLogoutPage(element *types.HTMLElement) bool {
 		logoutPattern.MatchString(element.Attributes["href"])
 }
 
-// hostOfURL returns the host of a URL, or "" when it does not parse.
-func hostOfURL(rawURL string) string {
-	if rawURL == "" {
-		return ""
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return parsed.Hostname()
-}
-
 // allowsNavigation reports whether the crawl may navigate to the action's
 // target under -mdp, and spends a slot from the target host's budget when it
 // may. An action that names no target spends nothing.
@@ -1093,73 +1081,6 @@ func (c *Crawler) allowsNavigation(action *types.Action) bool {
 		return true
 	}
 	return c.reserveDomainPage(host)
-}
-
-// navigationTarget returns the URL an action sends the browser to, or "" when
-// the action names none, such as a click on a button, or will not navigate at
-// all, such as a form fill with automatic form filling turned off. A queued link
-// carries its resolved target on the element, and a form fill carries the target
-// of the control the crawl submits it with.
-func (c *Crawler) navigationTarget(action *types.Action) string {
-	if action == nil {
-		return ""
-	}
-	switch action.Type {
-	case types.ActionTypeLoadURL:
-		return action.Input
-	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
-		if action.Element != nil {
-			return action.Element.Href
-		}
-	case types.ActionTypeFillForm:
-		// processForm returns before it submits anything when the option is off,
-		// so the action loads no page and spends none
-		if action.Form == nil || !c.options.AutomaticFormFill {
-			return ""
-		}
-		return formSubmitTarget(action.Form)
-	}
-	return ""
-}
-
-// formSubmitTarget returns the URL a queued form fill sends the browser to. The
-// crawl submits the form with its first submit control, and a formaction on that
-// control overrides the form's action, so the control decides the destination.
-func formSubmitTarget(form *types.HTMLForm) string {
-	submitter := firstSubmitControl(form)
-	if submitter == nil {
-		return form.Action
-	}
-	formAction, ok := submitter.Attributes["formaction"]
-	if !ok || formAction == "" {
-		return form.Action
-	}
-	ref, err := url.Parse(formAction)
-	if err != nil {
-		return form.Action
-	}
-	base, err := url.Parse(form.Action)
-	if err != nil {
-		return formAction
-	}
-	// a relative formaction such as "?confirm=1" resolves against the page the
-	// form was collected on, which the form action already names
-	return base.ResolveReference(ref).String()
-}
-
-// firstSubmitControl returns the control processForm clicks to submit the form:
-// the first submit input or button in document order. A control without an XPath
-// is not clicked, so it is not the one that decides the destination.
-func firstSubmitControl(form *types.HTMLForm) *types.HTMLElement {
-	for _, field := range form.Elements {
-		if field == nil || field.XPath == "" || field.Type != "submit" {
-			continue
-		}
-		if field.TagName == "INPUT" || field.TagName == "BUTTON" {
-			return field
-		}
-	}
-	return nil
 }
 
 // releaseDomainPage returns a page a queued action reserved for a host it does
