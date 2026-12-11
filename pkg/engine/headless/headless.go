@@ -240,6 +240,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		Proxy:                   h.options.Options.Proxy,
 		MaxBrowsers:             1,
 		PageMaxTimeout:          30 * time.Second,
+		Retries:                 h.options.Options.Retries,
 		ScopeValidator:          scopeValidator,
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,

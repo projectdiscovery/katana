@@ -55,12 +55,15 @@ type Crawler struct {
 }
 
 type Options struct {
-	Context             context.Context
-	UseInstalledChrome  bool
-	ChromiumPath        string
-	MaxBrowsers         int
-	MaxDepth            int
-	PageMaxTimeout      time.Duration
+	Context            context.Context
+	UseInstalledChrome bool
+	ChromiumPath       string
+	MaxBrowsers        int
+	MaxDepth           int
+	PageMaxTimeout     time.Duration
+	// Retries is how many times a page load that fails at the transport level is
+	// tried again, from -retry. Zero retries the load once, as before.
+	Retries             int
 	NoSandbox           bool
 	NoIncognito         bool
 	ShowBrowser         bool
@@ -700,10 +703,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
-		// Apply a timeout to every critical Rod call.
-		pTimeout := page.Timeout(c.options.PageMaxTimeout)
-
-		if err := pTimeout.Navigate(action.Input); err != nil {
+		if err := c.navigateWithRetries(page, action.Input); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
@@ -772,6 +772,34 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	}
 
 	return nil
+}
+
+// navigateWithRetries loads a queued URL and tries again while the navigation
+// fails at the transport level, such as a connection reset before the page
+// answers. -retry is the crawl's budget for a request that did not get through;
+// without it a single reset ended the visit where the standard engine would have
+// tried again. Only the queued page load retries: a click or a form submission
+// has side effects the crawl must not repeat.
+func (c *Crawler) navigateWithRetries(page *browser.BrowserPage, url string) error {
+	attempts := 1
+	if c.options.Retries > 0 {
+		attempts += c.options.Retries
+	}
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		// a fresh timeout per attempt: a shared deadline would spend the next
+		// attempt's budget on the one that already failed
+		if err = page.Timeout(c.options.PageMaxTimeout).Navigate(url); err == nil {
+			return nil
+		}
+		c.logger.Debug("Retrying a failed page load",
+			slog.String("url", url),
+			slog.Int("attempt", attempt),
+			slog.Int("retries", c.options.Retries),
+			slog.String("error", err.Error()),
+		)
+	}
+	return err
 }
 
 // isUnclickable reports whether err means the element is on the page but a
