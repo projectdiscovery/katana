@@ -1,11 +1,51 @@
 package common
 
 import (
+	"context"
 	"net/http"
+	"sync"
 
 	"github.com/projectdiscovery/retryablehttp-go"
 	httputil "github.com/projectdiscovery/utils/http"
 )
+
+type sentCookiesKey struct{}
+
+type sentCookiesRecorder struct {
+	mu        sync.Mutex
+	targetURL string
+	cookies   []string
+}
+
+func (r *sentCookiesRecorder) record(reqURL string, values []string) {
+	if r.targetURL != "" && reqURL != r.targetURL {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(values) == 0 {
+		r.cookies = nil
+		return
+	}
+	r.cookies = append(r.cookies[:0], values...)
+}
+
+// WithSentCookies attaches a recorder to ctx so cookieTransport captures the
+// Cookie header values sent on the wire for targetURL without mutating the
+// caller's reusable request.
+func WithSentCookies(ctx context.Context, targetURL string) (context.Context, func() []string) {
+	rec := &sentCookiesRecorder{targetURL: targetURL}
+	return context.WithValue(ctx, sentCookiesKey{}, rec), func() []string {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if len(rec.cookies) == 0 {
+			return nil
+		}
+		out := make([]string, len(rec.cookies))
+		copy(out, rec.cookies)
+		return out
+	}
+}
 
 // cookieTransport applies the crawl's cookie jar to every request the client
 // sends, the hops inside a redirect chain included, and stores the cookies of
@@ -31,8 +71,14 @@ func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// make the next attempt read its own automatic cookies as explicit ones and
 	// keep a session the jar has already rotated.
 	outbound := req.Clone(req.Context())
-	outbound.Header = req.Header.Clone()
 	mergeCookies(outbound, t.jar.Cookies(req.URL))
+	if rec, ok := req.Context().Value(sentCookiesKey{}).(*sentCookiesRecorder); ok {
+		var reqURL string
+		if outbound.URL != nil {
+			reqURL = outbound.URL.String()
+		}
+		rec.record(reqURL, outbound.Header.Values("Cookie"))
+	}
 
 	resp, err := t.base.RoundTrip(outbound)
 	if resp != nil {
@@ -51,21 +97,19 @@ func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 //
 // The jar's list is added as it comes, in its order and without collapsing two
 // cookies of the same name that belong to different paths, because a server may
-// read the first one. Only a cookie the header already carries as the same name
-// and value is skipped, so nothing is sent twice.
+// read the first one. Any jar cookie whose name is already present on the
+// request is skipped so user-supplied cookies win and nothing is sent twice.
 func mergeCookies(req *http.Request, cookies []*http.Cookie) {
 	if len(cookies) == 0 {
 		return
 	}
 	existing := req.Cookies()
 	byName := make(map[string]bool, len(existing))
-	byPair := make(map[string]bool, len(existing))
 	for _, cookie := range existing {
 		byName[cookie.Name] = true
-		byPair[cookie.Name+"\x00"+cookie.Value] = true
 	}
 	for _, cookie := range cookies {
-		if byName[cookie.Name] || byPair[cookie.Name+"\x00"+cookie.Value] {
+		if byName[cookie.Name] {
 			continue
 		}
 		req.AddCookie(cookie)

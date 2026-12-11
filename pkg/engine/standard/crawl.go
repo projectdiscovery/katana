@@ -28,6 +28,8 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if err != nil {
 		return response, err
 	}
+	ctx, getSentCookies := common.WithSentCookies(ctx, httpReq.URL.String())
+	httpReq = httpReq.WithContext(ctx)
 	if request.Body != "" && request.Method != "GET" {
 		httpReq.Body = io.NopCloser(strings.NewReader(request.Body))
 	}
@@ -74,7 +76,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// every response including the ones inside a redirect chain; storing them
 	// here as well would file the same cookie under two paths.
 
-	rawRequestBytes, _ := req.Dump()
+	dumpReq := req.Clone(req.Context())
+	if cookies := getSentCookies(); len(cookies) > 0 {
+		dumpReq.Header["Cookie"] = cookies
+	}
+	rawRequestBytes, _ := dumpReq.Dump()
 	request.Raw = string(rawRequestBytes)
 
 	if err != nil {
