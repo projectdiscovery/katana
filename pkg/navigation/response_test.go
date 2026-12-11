@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
+func TestDocumentURLStripsWhitespaceLikeABrowser(t *testing.T) {
 	base, err := url.Parse("https://example.com/dir/page.html")
 	require.NoError(t, err)
 	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
@@ -25,17 +25,17 @@ func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 		"/keep%20inner space.html": "https://example.com/keep%20inner%20space.html",
 	}
 	for in, want := range tests {
-		require.Equal(t, want, resp.AbsoluteURL(in), "input %q", in)
+		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)
 	}
 }
 
-// AbsoluteURL also serves the header parsers, so it resolves against the
+// DocumentURL also serves the header parsers, so it resolves against the
 // request URL even when the body declares a <base href>.
-func TestAbsoluteURLResolvesAgainstRequestURL(t *testing.T) {
+func TestDocumentURLResolvesAgainstRequestURL(t *testing.T) {
 	parsed, err := url.Parse("https://example.com/dir/page.html")
 	require.NoError(t, err)
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><head><base href="https://cdn.example.com/assets/"></head></html>`))
 	require.NoError(t, err)
 	resp := Response{Resp: &http.Response{Request: &http.Request{URL: parsed}}, Reader: doc}
-	require.Equal(t, "https://example.com/dir/app.js", resp.AbsoluteURL("app.js"))
+	require.Equal(t, "https://example.com/dir/app.js", resp.DocumentURL("app.js"))
 }

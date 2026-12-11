@@ -174,7 +174,7 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 		if !ok {
 			continue
 		}
-		base, err := url.Parse(resp.AbsoluteURL(href))
+		base, err := url.Parse(resp.DocumentURL(href))
 		if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
 			return requestURL
 		}
@@ -226,15 +226,25 @@ func documentResponse(resp *navigation.Response) *navigation.Response {
 }
 
 // documentURL resolves a reference found in the HTML of resp against the
-// document base URL.
+// document base URL. A URL a script built must use scriptRequest instead,
+// because its query goes out as UTF-8 rather than in the page's charset.
 func documentURL(path string, resp *navigation.Response) string {
-	return documentResponse(resp).AbsoluteURL(path)
+	return documentResponse(resp).DocumentURL(path)
 }
 
 // newDocumentRequest returns a navigation request for a reference found in
-// the HTML of resp, resolved against the document base URL.
+// the HTML of resp, resolved against the document base URL. A URL a script
+// built must use newScriptRequest instead, because a browser writes its query
+// as UTF-8 whatever the charset of the page it was found on.
 func newDocumentRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
 	return navigation.NewNavigationRequestURLFromResponse(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
+}
+
+// newScriptRequest returns a navigation request for a URL a script built, such
+// as a fetch() target mined from a script, whose query a browser sends as UTF-8
+// whatever the charset of the page the script came from.
+func newScriptRequest(path, tag, attribute string, resp *navigation.Response) *navigation.Request {
+	return navigation.NewScriptNavigationRequestURL(path, resp.Resp.Request.URL.String(), tag, attribute, documentResponse(resp))
 }
 
 // -------------------------------------------------------------------------
@@ -686,6 +696,7 @@ type formDataSet struct {
 	values    *urlutil.OrderedParams
 	multipart *multipart.Writer
 	textPlain []string
+	charset   string
 	buf       strings.Builder
 }
 
@@ -727,6 +738,13 @@ func (set *formDataSet) write(key, value string, replace bool) {
 	if key == "" {
 		return
 	}
+	// a multipart or text/plain body carries the bytes themselves, so the
+	// conversion to the submission charset happens here; a urlencoded data set
+	// is converted once it has been escaped, in encode
+	if set.multipart != nil || set.isTextPlain() {
+		key = navigation.TextInCharset(key, set.charset)
+		value = navigation.TextInCharset(value, set.charset)
+	}
 	switch {
 	case set.multipart != nil:
 		_ = set.multipart.WriteField(key, value)
@@ -763,7 +781,7 @@ func (set *formDataSet) encode() (string, string) {
 		}
 		return sb.String(), set.encType
 	default:
-		return set.values.Encode(), set.encType
+		return navigation.EncodeFormBodyInCharset(set.values.Encode(), set.charset), set.encType
 	}
 }
 
@@ -965,6 +983,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 					encType = "application/x-www-form-urlencoded"
 				}
 				body := newFormDataSet(method, encType)
+				body.charset = formSubmissionCharset(form, resp)
 
 				formFields := collectFormControls(resp.Reader.Selection, form)
 				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
@@ -987,7 +1006,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
 						parsed.Params = body.values
-						req.URL = parsed.String()
+						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
 					}
 				case http.MethodPost:
 					bodyString, contentType := body.encode()
@@ -999,6 +1018,25 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 		})
 		return
 	}
+}
+
+// formSubmissionCharset returns the charset a form is submitted in: the first
+// charset its accept-charset attribute names that this build knows, and the
+// charset of the page when it names none.
+//
+// The data set is written in that charset, while the action reference is
+// resolved in the charset of the page, which is why the two are separate.
+func formSubmissionCharset(form *goquery.Selection, resp *navigation.Response) string {
+	if form != nil {
+		if accept, ok := form.Attr("accept-charset"); ok {
+			for _, label := range strings.Fields(accept) {
+				if name, known := navigation.KnownCharset(label); known {
+					return name
+				}
+			}
+		}
+	}
+	return resp.Charset
 }
 
 // bodyHtmlManifestTagParser parses body manifest tag from response
@@ -1118,7 +1156,10 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		}
 
 		body := newFormDataSet(method, encType)
-
+		// the data set is written in the charset of the form, which its
+		// accept-charset can override; the action reference is resolved in the
+		// charset of the page, which is why the two are separate
+		body.charset = formSubmissionCharset(item, resp)
 		// Get the form field suggestions for all controls associated with the form
 		formFields := collectFormControls(resp.Reader.Selection, item)
 
@@ -1150,7 +1191,7 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = body.values
-			req.URL = parsed.String()
+			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString
@@ -1229,7 +1270,7 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 
 		endpoints := utils.ExtractRelativeEndpoints(text)
 		for _, item := range endpoints {
-			navigationRequests = append(navigationRequests, newDocumentRequest(item, "script", "text", resp))
+			navigationRequests = append(navigationRequests, newScriptRequest(item, "script", "text", resp))
 		}
 	})
 	return
@@ -1246,7 +1287,7 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
 }
@@ -1269,7 +1310,7 @@ func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests 
 		return sourceMapEndpoints(data, resp)
 	}
 	return []*navigation.Request{
-		navigation.NewNavigationRequestURLFromResponse(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
+		navigation.NewScriptNavigationRequestURL(mapURL, resp.Resp.Request.URL.String(), "js", utils.SourceMapAttribute, resp),
 	}
 }
 
@@ -1299,13 +1340,17 @@ func sourceMapEndpoints(data []byte, resp *navigation.Response) (navigationReque
 	source := resp.Resp.Request.URL.String()
 	for _, content := range contents {
 		for _, item := range utils.ExtractRelativeEndpoints(content) {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, source, "sourcemap", "regex", resp))
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, source, "sourcemap", "regex", resp))
 		}
 	}
 	return
 }
 
 // openAPISpecParser queues the GET endpoints of a Swagger or OpenAPI document.
+// An OpenAPI document is a document, not a script: the URLs it lists are
+// written in the document, so they keep the document rule and the charset of
+// the page that served them, even though they look like the script-derived
+// endpoints the parsers above mine.
 func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
@@ -1331,13 +1376,16 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+// A WebSocket URL is a URL a script builds, and the URL standard writes the
+// query of one as UTF-8 whatever charset the page that carried the script was
+// served in, so it takes the script path and not the document one.
 func webSocketURLParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil {
 		return
 	}
 	source := resp.Resp.Request.URL.String()
 	for _, endpoint := range utils.ExtractWebSocketURLs(resp.Body) {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "websocket", "url", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(endpoint, source, "websocket", "url", resp))
 	}
 	return
 }
@@ -1357,59 +1405,15 @@ func isJavaScriptContentType(contentType string) bool {
 	return false
 }
 
-// isTextualMediaType reports whether a parsed MIME type is worth regex-scraping
-// for endpoints. Anything else is binary as far as this parser is concerned.
-//
-// Suffixes "+xml" / "+json" cover types such as image/svg+xml deliberately: an
-// SVG is XML text carrying href/xlink:href and possibly a <script>, so it is a
-// real endpoint source despite the image/ prefix.
-func isTextualMediaType(mediaType string) bool {
-	mediaType = strings.ToLower(mediaType)
-	if strings.HasPrefix(mediaType, "text/") {
-		return true
-	}
-	switch mediaType {
-	case "application/javascript", "application/x-javascript", "application/ecmascript",
-		"application/json", "application/xml", "application/xhtml+xml":
-		return true
-	}
-	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
-}
-
 // isTextualResponse reports whether resp's body should be regex-scraped for
-// endpoints.
-//
-// The declared Content-Type decides it when there is one. When the server sent
-// NONE -- or the generic application/octet-stream, which means the same thing
-// in practice -- the body is sniffed rather than skipped: an untyped response
-// is common on embedded servers and appliance interfaces, and refusing to scrape
-// those would trade one silent coverage gap for another. http.DetectContentType
-// identifies binary formats from their magic bytes, which is what this gate
-// actually needs to exclude.
+// endpoints. The media type decides it, and a response that declares no usable
+// type is sniffed from its bytes; utils.IsTextualBody owns both readings.
 func isTextualResponse(resp *navigation.Response) bool {
 	if resp == nil || resp.Resp == nil {
 		return false
 	}
-	mediaType, _, err := mime.ParseMediaType(resp.Resp.Header.Get("Content-Type"))
-	if err != nil || mediaType == "" || strings.EqualFold(mediaType, "application/octet-stream") {
-		if resp.Body == "" {
-			return false
-		}
-		body := resp.Body
-		if len(body) > sniffLen {
-			body = body[:sniffLen]
-		}
-		mediaType, _, err = mime.ParseMediaType(http.DetectContentType([]byte(body)))
-		if err != nil {
-			return false
-		}
-	}
-	return isTextualMediaType(mediaType)
+	return utils.IsTextualBody(resp.Body, resp.Resp.Header.Get("Content-Type"))
 }
-
-// sniffLen is the prefix http.DetectContentType examines; anything beyond it is
-// ignored by the algorithm, so there is no reason to copy more.
-const sniffLen = 512
 
 // bodyScrapeEndpointsParser parses scraped URLs from HTML body
 func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
@@ -1431,7 +1435,7 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 
 	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
 	for _, item := range endpoints {
-		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
 	return
 }
