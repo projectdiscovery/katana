@@ -62,3 +62,19 @@ func TestNewWaitRequestStopsOnCancelledCrawl(t *testing.T) {
 	require.ErrorIs(t, wait(ctx, "example.com"), context.Canceled)
 	require.Less(t, time.Since(start), 5*time.Second)
 }
+
+// A crawl that ends while it waits for a token must not take the token with it.
+// The take is context-aware, so a cancelled wait returns without spending one,
+// and the next navigation still finds it there.
+func TestNewWaitRequestDoesNotSpendATokenOnACancelledCrawl(t *testing.T) {
+	limiter := ratelimit.New(context.Background(), 1, time.Hour)
+	wait := newWaitRequest(&types.CrawlerOptions{Options: &types.Options{}, RateLimit: limiter})
+	require.NotNil(t, wait)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, wait(ctx, "example.com"), context.Canceled)
+
+	require.Never(t, func() bool { return !limiter.CanTake() }, 100*time.Millisecond, 10*time.Millisecond,
+		"a cancelled wait must not consume a token")
+}

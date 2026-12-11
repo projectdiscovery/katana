@@ -522,41 +522,25 @@ func newWaitRequest(options *types.CrawlerOptions) func(context.Context, string)
 	if options.RateLimit == nil && options.RateLimitMinute == nil && options.HostRateLimit == nil && options.Options.Delay == 0 {
 		return nil
 	}
-	var hostBuckets sync.Map
-
 	return func(ctx context.Context, host string) error {
-		if options.RateLimit != nil || options.RateLimitMinute != nil || options.HostRateLimit != nil {
-			// Take() blocks until the limiter grants a token. It is raced
-			// against the crawl context so a cancelled crawl does not wait
-			// for the next tick, the same way the shared crawl loop does it.
-			done := make(chan struct{})
-			go func() {
-				if options.RateLimit != nil {
-					options.RateLimit.Take()
-				}
-				if options.RateLimitMinute != nil {
-					options.RateLimitMinute.Take()
-				}
-				if options.HostRateLimit != nil {
-					// the first take for a host creates its bucket, and
-					// concurrent first takes share it
-					key := strings.ToLower(host)
-					val, _ := hostBuckets.LoadOrStore(key, &sync.Once{})
-					took := false
-					val.(*sync.Once).Do(func() {
-						_ = options.HostRateLimit.Take(key)
-						took = true
-					})
-					if !took {
-						_ = options.HostRateLimit.Take(key)
-					}
-				}
-				close(done)
-			}()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-done:
+		// every take is context-aware: a crawl that ends while it waits for a
+		// token returns without taking one, so the token is not lost to a crawl
+		// that has already stopped
+		if options.RateLimit != nil {
+			if err := options.RateLimit.TakeContext(ctx); err != nil {
+				return err
+			}
+		}
+		if options.RateLimitMinute != nil {
+			if err := options.RateLimitMinute.TakeContext(ctx); err != nil {
+				return err
+			}
+		}
+		if options.HostRateLimit != nil {
+			// the auto limiter creates a host's bucket on its first take and
+			// hands a concurrent first take the bucket already stored
+			if err := options.HostRateLimit.TakeContext(ctx, strings.ToLower(host)); err != nil {
+				return err
 			}
 		}
 		if options.Options.Delay > 0 {
