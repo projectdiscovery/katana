@@ -84,6 +84,9 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			return nil
 		},
 	}, retryablehttpOptions)
-	client.CheckRetry = retryablehttp.HostSprayRetryPolicy()
+	// a transient status is retried while -retry allows it, waiting what the
+	// server asked for in Retry-After
+	client.CheckRetry = transientRetryPolicy
+	retryablehttpOptions.Backoff = retryAfterBackoff
 	return client, dialer, nil
 }
