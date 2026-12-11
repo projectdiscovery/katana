@@ -55,6 +55,24 @@ func TestHeaderParsers(t *testing.T) {
 		navigationRequests := headerRefreshParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/headers/refresh.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("reporting", func(t *testing.T) {
+		header := http.Header{}
+		header.Add("Content-Security-Policy", "default-src 'self'; report-uri /test/headers/csp.found; report-to grp")
+		header.Add("Content-Security-Policy-Report-Only", "script-src 'none'; report-uri https://reports.example/csp-ro")
+		header.Add("Report-To", `{"group":"grp","max_age":10,"endpoints":[{"url":"/test/headers/report-to.found"}]}`)
+		header.Add("Reporting-Endpoints", `main="/test/headers/reporting-endpoints.found"`)
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}}
+		var got []string
+		for _, r := range headerReportingParser(resp) {
+			got = append(got, r.Attribute+" "+r.URL)
+		}
+		require.Equal(t, []string{
+			"content-security-policy https://security-crawl-maze.app/test/headers/csp.found",
+			"content-security-policy-report-only https://reports.example/csp-ro",
+			"report-to https://security-crawl-maze.app/test/headers/report-to.found",
+			"reporting-endpoints https://security-crawl-maze.app/test/headers/reporting-endpoints.found",
+		}, got)
+	})
 }
 
 func TestBodyParsers(t *testing.T) {
@@ -462,6 +480,20 @@ func TestBodyParsers(t *testing.T) {
 	})
 
 	t.Run("meta", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy" content="script-src 'self'; report-uri /test/html/head/meta/content-csp">`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-csp", navigationRequests[0].URL, "could not get correct url")
+		require.Equal(t, "content-security-policy", navigationRequests[0].Attribute)
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy-Report-Only" content="script-src 'self'; report-uri /csp-ro">`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/csp-ro", navigationRequests[0].URL)
+		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
+
 		//	var gotURL string
 		//	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<meta http-equiv=\"refresh\" content=\"10; url=/test/html/head/meta/content-redirect.found\">"))
 		//	resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -469,13 +501,6 @@ func TestBodyParsers(t *testing.T) {
 		//		gotURL = resp.URL
 		//	})
 		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-redirect.found", gotURL, "could not get correct url")
-		//
-		//	documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy" content="script-src 'self'; report-uri /test/html/head/meta/content-csp.found">`))
-		//	resp = navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		//	bodyMetaContentTagParser(resp, func(resp navigation.Request) {
-		//		gotURL = resp.URL
-		//	})
-		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-csp.found", gotURL, "could not get correct url")
 		//
 		//	documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta name="msapplication-config" content="/test/html/head/meta/content-pinned-websites.found">`))
 		//	resp = navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -1500,6 +1525,21 @@ func TestWebSocketURLParser(t *testing.T) {
 	require.Empty(t, webSocketURLParser(resp))
 }
 
+// A WebSocket URL is a URL a script builds, so its query goes out as UTF-8
+// rather than in the charset of the page the script was found on.
+func TestWebSocketURLParserWritesTheQueryAsUTF8(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/app.js")
+	resp := &navigation.Response{
+		Resp:    &http.Response{Request: &http.Request{URL: parsed.URL}},
+		Body:    `new WebSocket("ws://example.com/ws?q=` + "é" + `");`,
+		Charset: "windows-1252",
+	}
+	requests := webSocketURLParser(resp)
+	require.Len(t, requests, 1)
+	require.Equal(t, "ws://example.com/ws?q=%C3%A9", requests[0].URL,
+		"a URL a script builds is not written in the charset of the page")
+}
+
 // A form submission changes state, so a target the destructive gate refuses is
 // not built, while the same form is submitted when destructive actions are
 // allowed. Both the form parser and the formaction parser build submissions.
@@ -1616,4 +1656,39 @@ func TestFormactionTextPlainBody(t *testing.T) {
 	require.Len(t, navigationRequests, 1)
 	require.Equal(t, "text/plain", navigationRequests[0].Headers["Content-Type"], "a formaction submission carries its formenctype")
 	require.Equal(t, "a=1\r\n", navigationRequests[0].Body, "a formaction submission writes the body in its formenctype")
+}
+
+// A form on a page in another charset writes its data set in that charset, and
+// a charset its accept-charset names wins over the charset of the page.
+func TestFormSubmissionCharset(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/gbk.html")
+	submit := func(t *testing.T, charset, form string) *navigation.Request {
+		t.Helper()
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(form))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader, Charset: charset}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 1)
+		return navigationRequests[0]
+	}
+
+	t.Run("a urlencoded body is written in the page charset", func(t *testing.T) {
+		req := submit(t, "gbk", `<form action="/search" method="POST"><input type="text" name="q" value="中文"></form>`)
+		require.Equal(t, "q=%D6%D0%CE%C4", req.Body, "the body carries the value in the charset of the page")
+	})
+	t.Run("accept-charset overrides the page charset", func(t *testing.T) {
+		req := submit(t, "gbk", `<form action="/search" method="POST" accept-charset="utf-8"><input type="text" name="q" value="中文"></form>`)
+		require.Equal(t, "q=%e4%b8%ad%e6%96%87", req.Body, "accept-charset wins over the charset of the page")
+	})
+	t.Run("a GET query is written in the page charset", func(t *testing.T) {
+		req := submit(t, "gbk", `<form action="/search" method="GET"><input type="text" name="q" value="中文"></form>`)
+		require.Equal(t, "https://example.com/search?q=%D6%D0%CE%C4", req.URL, "the query carries the value in the charset of the page")
+	})
+	t.Run("a multipart field carries the value in that charset", func(t *testing.T) {
+		req := submit(t, "gbk", `<form action="/search" method="POST" enctype="multipart/form-data"><input type="text" name="q" value="中文"></form>`)
+		require.Contains(t, req.Body, "\xD6\xD0\xCE\xC4", "a multipart field carries the value in the charset of the page")
+	})
+	t.Run("a text/plain body carries the value in that charset", func(t *testing.T) {
+		req := submit(t, "gbk", `<form action="/search" method="POST" enctype="text/plain"><input type="text" name="q" value="中文"></form>`)
+		require.Equal(t, "q=\xD6\xD0\xCE\xC4\r\n", req.Body, "a text/plain body carries the value in the charset of the page")
+	})
 }

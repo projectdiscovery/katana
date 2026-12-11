@@ -144,6 +144,7 @@ CONFIGURATION:
    -proxy string                 http/socks5 proxy to use
    -td, -tech-detect             enable technology detection
    -H, -headers string[]         custom header/cookie to include in all http request in header:value format (file)
+   -host-header string[]         custom header/cookie sent only to one exact host, in host=header:value format (file)
    -config string                path to the katana configuration file
    -fc, -form-config string      path to custom form configuration file
    -flc, -field-config string    path to custom field configuration file
@@ -163,7 +164,7 @@ CONFIGURATION:
    -kb-secrets                   enable secrets extractor in the knowledge base
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
 DEBUG:
@@ -730,6 +731,8 @@ katana -u https://tesla.com -fsu -fst 5
 
 Option to limit the number of pages crawled per domain. Prevents any single domain from consuming the entire crawl budget, useful for large sites or crawler trap protection.
 
+Every page crawled counts, including each redirect followed during standard HTTP crawl requests (headless browser redirects and `-kf` known-file fetches are not counted as redirect hops). A site that redirects most of its links, for example from `/page` to `/page/`, spends a page on each of those hops, so the same `-mdp` value covers fewer distinct pages there.
+
 ```
 katana -u https://tesla.com -mdp 100
 ```
@@ -825,6 +828,15 @@ TOKEN=XX
 katana -u https://tesla.com -H cookie.txt
 ```
 
+*`-host-header`*
+----
+
+When one run crawls several targets, `-host-header` gives each host its own headers or cookies, in `host=header:value` format. A value goes only to requests whose hostname matches exactly: `example.com` does not match `api.example.com` or any other subdomain, and the port is ignored. It is also sent to a matching host outside the crawl scope, such as an API host the page calls. A cookie given this way is added to the cookies the site sets during the crawl instead of replacing them. Like `-H`, it also takes a file with one entry per line.
+
+```
+katana -list targets.txt -host-header 'a.example.com=Cookie: session=AAA' -host-header 'b.example.com=Authorization: Bearer BBB'
+```
+
 ### Automatic login (`-auto-login`)
 
 In pure headless mode, katana can detect a login form and submit credentials automatically:
@@ -843,7 +855,7 @@ To compare what different users can reach, crawl as several identities at once. 
 katana -hl -u https://app.example.com -ha anon -ha 'alice:password' -ha 'admin:password'
 ```
 
-A URL is reported once per identity. In JSON output, every result names the identity in `request.agent`, and results that carry a response also name it in `response.extra.agent`. A crawl as one identity leaves both fields out. With `-chrome-data-dir` or `-chrome-ws-url` the browser holds one session, so katana crawls as one identity. A session header given with `-H` (`Cookie`, `Authorization`, `X-API-Key`, `X-Auth-Token` or `X-Access-Token`) is sent by every identity, so katana also crawls as one identity then. The same username with another password is a separate identity, named `bob#2`, `bob#3` and so on, skipping a label that another identity already uses. The label `anon` is only for the anonymous identity, so an account named `anon` is `anon#2`.
+A URL is reported once per identity. In JSON output, every result names the identity in `request.agent`, and results that carry a response also name it in `response.extra.agent`. A crawl as one identity leaves both fields out. With `-chrome-data-dir` or `-chrome-ws-url` the browser holds one session, so katana crawls as one identity. A session header given with `-H` or `-host-header` (`Cookie`, `Authorization`, `X-API-Key`, `X-Auth-Token` or `X-Access-Token`) is sent by every identity, so katana also crawls as one identity then. The same username with another password is a separate identity, named `bob#2`, `bob#3` and so on, skipping a label that another identity already uses. The label `anon` is only for the anonymous identity, so an account named `anon` is `anon#2`.
 
 ### Recorded flow (`-recorded-flow`)
 
@@ -921,7 +933,7 @@ CONFIGURATION:
    -iqp, -ignore-query-params    Ignore crawling same path with different query-param values
    -fsu, -filter-similar         filter crawling of similar looking URLs (e.g., /users/123 and /users/456)
    -fst, -filter-similar-threshold int  number of distinct values before a path position is treated as parameter (default 10)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 ```
 

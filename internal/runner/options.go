@@ -232,22 +232,18 @@ func readCustomFormConfig(formConfig string) error {
 // parseInputs parses the inputs returning a slice of URLs
 func (r *Runner) parseInputs() []string {
 	values := make(map[string]struct{})
-	for _, url := range r.options.URLs {
-		if url == "" {
-			continue
-		}
-		value := normalizeInput(url)
-		if _, ok := values[value]; !ok {
+	add := func(raw string) {
+		if value := strings.TrimSpace(raw); value != "" {
 			values[value] = struct{}{}
 		}
+	}
+	for _, url := range r.options.URLs {
+		add(url)
 	}
 	if r.stdin {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
-			value := normalizeInput(scanner.Text())
-			if _, ok := values[value]; !ok {
-				values[value] = struct{}{}
-			}
+			add(scanner.Text())
 		}
 	}
 	final := make([]string, 0, len(values))
@@ -255,10 +251,6 @@ func (r *Runner) parseInputs() []string {
 		final = append(final, k)
 	}
 	return final
-}
-
-func normalizeInput(value string) string {
-	return strings.TrimSpace(value)
 }
 
 func initExampleFormFillConfig() error {

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -13,6 +14,33 @@ func newTestOptions() *types.Options {
 		MaxDepth: 2,
 		URLs:     []string{"https://example.com"},
 	}
+}
+
+func TestParseInputsIgnoresBlankLines(t *testing.T) {
+	const target = "https://localhost/report"
+	t.Run("flags", func(t *testing.T) {
+		r := Runner{options: &types.Options{URLs: []string{"", " \t ", " " + target + " ", target}}}
+		require.Equal(t, []string{target}, r.parseInputs())
+
+		r.options.URLs = []string{"", " \t "}
+		require.Empty(t, r.parseInputs())
+	})
+
+	t.Run("stdin", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "stdin.txt")
+		require.NoError(t, os.WriteFile(path, []byte("\n \t\n "+target+" \n"+target+"\n"), 0o600))
+		input, err := os.Open(path)
+		require.NoError(t, err)
+		previous := os.Stdin
+		os.Stdin = input
+		t.Cleanup(func() {
+			os.Stdin = previous
+			require.NoError(t, input.Close())
+		})
+
+		r := Runner{stdin: true, options: &types.Options{}}
+		require.Equal(t, []string{target}, r.parseInputs())
+	})
 }
 
 func TestValidatePageLoadStrategy(t *testing.T) {

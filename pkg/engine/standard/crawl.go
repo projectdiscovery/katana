@@ -28,6 +28,8 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if err != nil {
 		return response, err
 	}
+	ctx, getSentCookies := common.WithSentCookies(ctx, httpReq.URL.String())
+	httpReq = httpReq.WithContext(ctx)
 	if request.Body != "" && request.Method != "GET" {
 		httpReq.Body = io.NopCloser(strings.NewReader(request.Body))
 	}
@@ -56,13 +58,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 
-	// Apply cookies
-	if c.Jar != nil {
-		cookies := c.Jar.Cookies(req.Request.URL)
-		for _, cookie := range cookies {
-			req.AddCookie(cookie)
-		}
-	}
+	// Cookies are applied by the client's cookie transport, to every request it
+	// sends: the hop of a redirect carries the jar as it is at that moment, not
+	// the copy this request was built with.
 
 	resp, err := s.HttpClient.Do(req)
 	if resp != nil {
@@ -74,12 +72,15 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}()
 	}
 
-	// Collect cookies from the response
-	if c.Jar != nil && resp != nil {
-		c.Jar.SetCookies(req.Request.URL, resp.Cookies())
-	}
+	// Response cookies are stored by the client's cookie transport, which sees
+	// every response including the ones inside a redirect chain; storing them
+	// here as well would file the same cookie under two paths.
 
-	rawRequestBytes, _ := req.Dump()
+	dumpReq := req.Clone(req.Context())
+	if cookies := getSentCookies(); len(cookies) > 0 {
+		dumpReq.Header["Cookie"] = cookies
+	}
+	rawRequestBytes, _ := dumpReq.Dump()
 	request.Raw = string(rawRequestBytes)
 
 	if err != nil {
@@ -101,6 +102,21 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		return response, err
 	}
 
+	// The text a page is read as is the body decoded with the charset it
+	// declares. A reference on a GBK or Shift_JIS page is those characters as
+	// bytes of that charset, and reading the bytes as UTF-8 asked the server for
+	// a different, wrong URL. resp.Body keeps the bytes the server sent, so the
+	// raw dump and the stored response stay byte-exact.
+	rawBody := string(data)
+	textBody := utils.DecodeTextBody(rawBody, resp.Header.Get("Content-Type"))
+	// body is the decoded bytes for the steps that read the page as text, and
+	// data itself when there was nothing to decode, so the common case copies
+	// nothing.
+	body := data
+	if textBody != rawBody {
+		body = []byte(textBody)
+	}
+
 	// A repeated challenge body is not new content, but it is still a block.
 	// Keep the response so the caller can say which host was blocked.
 	if common.DetectBlock(resp) != "" {
@@ -108,7 +124,7 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		rawResponseBytes, _ := httputil.DumpResponse(resp, true)
 		response.Raw = string(rawResponseBytes)
 		response.Resp = resp
-		response.Body = string(data)
+		response.Body = textBody
 		response.StatusCode = resp.StatusCode
 		response.Headers = utils.FlattenHeaders(resp.Header)
 		return response, nil
@@ -140,25 +156,26 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 	// the similarity of redirect bodies says nothing about their targets
-	if !isRedirect && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(data) {
+	if !isRedirect && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(body) {
 		return &navigation.Response{}, nil
 	}
 
 	if c.Options.Wappalyzer != nil {
-		technologies := c.Options.Wappalyzer.Fingerprint(resp.Header, data)
+		technologies := c.Options.Wappalyzer.Fingerprint(resp.Header, body)
 		response.Technologies = mapsutil.GetKeys(technologies)
 	}
 
-	response.KnowledgeBase = c.Options.BuildKnowledgeBase(string(data), resp.Request, resp)
+	response.KnowledgeBase = c.Options.BuildKnowledgeBase(string(body), resp.Request, resp)
 
 	// Restore the read data to resp.Body for further use.
-	resp.Body = io.NopCloser(strings.NewReader(string(data)))
+	resp.Body = io.NopCloser(strings.NewReader(rawBody))
 
-	response.Body = string(data)
+	response.Body = textBody
+	response.Charset = utils.TextBodyCharset(rawBody, resp.Header.Get("Content-Type"))
 	response.Resp = resp
 
 	// First, attempt to parse using goquery. If the parsing fails, simply return safely (to avoid accessing response.Reader before checking err).
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 	if err != nil {
 		// Even if the parsing fails, try to attach the original response for debugging purposes.
 		rawResponseBytes, _ := httputil.DumpResponse(resp, true)

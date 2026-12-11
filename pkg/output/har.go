@@ -287,14 +287,6 @@ type harWriter struct {
 	entries  int
 }
 
-func newHARWriter(path string, omitBody bool) (*harWriter, error) {
-	file, err := os.Create(path)
-	if err != nil {
-		return nil, err
-	}
-	return newHARWriterFromHandle(file, omitBody)
-}
-
 // newHARWriterFromHandle writes a HAR document through a descriptor the caller
 // already opened and reserved.
 func newHARWriterFromHandle(file *os.File, omitBody bool) (*harWriter, error) {

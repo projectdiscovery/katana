@@ -46,3 +46,14 @@ func TestUfileKeepsEscapedFragment(t *testing.T) {
 		t.Errorf("ufile = %q, want %q", got, u)
 	}
 }
+
+func TestUdirKeepsEscapedPathSegments(t *testing.T) {
+	u := "https://example.com/a%2Fb%20c/report.html?x=1#top"
+	if got := fieldValues(u, "udir"); len(got) != 1 || got[0] != "https://example.com/a%2Fb%20c/" {
+		t.Errorf("udir = %q, want https://example.com/a%%2Fb%%20c/", got)
+	}
+	u = "https://example.com/a%2Fb.html"
+	if got := fieldValues(u, "udir"); len(got) != 0 {
+		t.Errorf("udir = %q, want no directory", got)
+	}
+}

@@ -158,13 +158,13 @@ func TestCrawlClickSkipsShadowedDestructiveSubmit(t *testing.T) {
 	shadowed, err := page.GetElementFromXpath(`//*[@id="shadowed-submit"]`)
 	require.NoError(t, err)
 	action := &types.Action{Type: types.ActionTypeLeftClick, Element: shadowed}
-	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, page))
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, page, true))
 	time.Sleep(1500 * time.Millisecond)
 	require.Zero(t, site.posts("/account/delete"), "the click on a destructive submit must be skipped")
 
 	relative, err := page.GetElementFromXpath(`//*[@id="relative-submit"]`)
 	require.NoError(t, err)
-	require.NoError(t, c.dispatchCrawlAction(context.Background(), &types.Action{Type: types.ActionTypeLeftClick, Element: relative}, page))
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), &types.Action{Type: types.ActionTypeLeftClick, Element: relative}, page, true))
 	time.Sleep(1500 * time.Millisecond)
 	require.Zero(t, site.posts("/account/delete"), "a relative formaction onto the destructive page must be skipped")
 }

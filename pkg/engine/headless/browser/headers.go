@@ -95,3 +95,14 @@ func mergeRequestHeaders(existing proto.NetworkHeaders, extra map[string]string)
 func isFetchRequestStage(e *proto.FetchRequestPaused) bool {
 	return e != nil && e.ResponseStatusCode == nil && e.ResponseErrorReason == ""
 }
+
+func networkHeadersToMap(existing proto.NetworkHeaders) map[string]string {
+	if len(existing) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(existing))
+	for name, value := range existing {
+		out[name] = value.Str()
+	}
+	return out
+}
