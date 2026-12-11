@@ -147,3 +147,73 @@ func TestCrawlMaxDomainPagesStopsTheRedirectingVisit(t *testing.T) {
 	require.NotContains(t, fetched, "www.example.com/b/",
 		"the trailing-slash hop is not fetched once the budget is spent")
 }
+
+// Under -retry 1 and -mdp 2, a 302 whose target responds with 429 must record
+// the 429 rather than replaying the original URL into an exhausted CheckRedirect
+// budget and recording the 302 as success.
+func TestCrawlMaxDomainPagesPreserves429AfterRedirect(t *testing.T) {
+	var mu sync.Mutex
+	var fetched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.Host+r.URL.Path)
+		mu.Unlock()
+		if r.Host == "example.com" && r.URL.Path == "/" {
+			http.Redirect(w, r, "http://www.example.com/", http.StatusFound)
+			return
+		}
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+
+	var resultsMu sync.Mutex
+	results := map[string]output.Result{}
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:       3,
+		MaxDomainPages: 2,
+		Retries:        1,
+		FieldScope:     "rdn",
+		BodyReadSize:   math.MaxInt,
+		Timeout:        5,
+		Concurrency:    1,
+		Parallelism:    1,
+		RateLimit:      150,
+		Strategy:       "breadth-first",
+		Silent:         true,
+		OnResult: func(r output.Result) {
+			resultsMu.Lock()
+			results[r.Request.URL] = r
+			resultsMu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	session, err := crawler.NewCrawlSessionWithURL("http://example.com/")
+	require.NoError(t, err)
+	t.Cleanup(session.CancelFunc)
+	session.HttpClient.HTTPClient.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		},
+	}
+	require.NoError(t, crawler.Do(session, crawler.makeRequest))
+
+	mu.Lock()
+	require.Equal(t, []string{"example.com/", "www.example.com/"}, fetched)
+	mu.Unlock()
+
+	resultsMu.Lock()
+	defer resultsMu.Unlock()
+	require.Contains(t, results, "http://example.com/")
+	require.NotNil(t, results["http://example.com/"].Response)
+	require.Equal(t, http.StatusTooManyRequests, results["http://example.com/"].Response.StatusCode)
+	require.Contains(t, results, "http://www.example.com/")
+	require.NotNil(t, results["http://www.example.com/"].Response)
+	require.Equal(t, http.StatusTooManyRequests, results["http://www.example.com/"].Response.StatusCode)
+}

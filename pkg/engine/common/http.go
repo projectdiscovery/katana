@@ -137,7 +137,7 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	}, retryablehttpOptions)
 	// a transient status is retried while -retry allows it, waiting what the
 	// server asked for in Retry-After
-	client.CheckRetry = transientRetryPolicy
+	client.CheckRetry = transientRetryPolicy(pageBudget != nil)
 	// the retries run out on a response the server did send: hand that last
 	// response back so the crawl reports the URL with its status, instead of an
 	// error that carries no status at all

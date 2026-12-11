@@ -903,6 +903,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	var pageBudget PageBudget
+	if s.Options.Options.MaxDomainPages > 0 {
+		pageBudget = func() bool { return s.ReservePage(hostname) }
+	}
 	// the redirect callback below runs only once the session is returned
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
@@ -937,7 +941,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the final response may not repeat
 		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
-	}, func() bool { return s.ReservePage(hostname) }, scopeValidator)
+	}, pageBudget, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
