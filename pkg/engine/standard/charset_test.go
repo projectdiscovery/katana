@@ -320,3 +320,47 @@ func TestCrawlSubmitsFormPostBodiesInThePageCharset(t *testing.T) {
 		}
 	}
 }
+
+// gbkAcceptCharsetPage declares GBK and carries two forms over the same value:
+// one that names UTF-8 as its submission encoding and one that names nothing.
+const gbkAcceptCharsetPage = `<html><body>` +
+	`<form action="/utf8" method="get" accept-charset="UTF-8">` +
+	`<input name="q" value="` + "\xd6\xd0\xce\xc4" + `">` +
+	`<input type="submit" value="go"></form>` +
+	`<form action="/page" method="get">` +
+	`<input name="q" value="` + "\xd6\xd0\xce\xc4" + `">` +
+	`<input type="submit" value="go"></form>` +
+	`</body></html>`
+
+// A form's accept-charset overrides the charset of the page for its data set,
+// while a form that names none keeps submitting in the page's charset.
+func TestCrawlHonoursTheFormAcceptCharset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			_, _ = fmt.Fprint(w, gbkAcceptCharsetPage)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newFormFillCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, strings.ToLower(r.Request.URL))
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, strings.ToLower(srv.URL+"/utf8?q=%E4%B8%AD%E6%96%87"),
+		"a form that names UTF-8 submits UTF-8, whatever the page declares")
+	require.Contains(t, urls, strings.ToLower(srv.URL+"/page?q=%D6%D0%CE%C4"),
+		"a form that names no charset submits the charset of the page")
+}

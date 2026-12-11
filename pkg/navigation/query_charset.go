@@ -27,7 +27,7 @@ import (
 // charset, UTF-8, an empty or all-ASCII query.
 func EncodeQueryInCharset(rawURL, charsetName string) string {
 	enc := lookupCharset(charsetName)
-	if rawURL == "" || enc == nil {
+	if rawURL == "" || (enc == nil && !isUTF16Output(charsetName)) {
 		return rawURL
 	}
 	parsed, err := url.Parse(rawURL)
@@ -54,6 +54,7 @@ func EncodeQueryInCharset(rawURL, charsetName string) string {
 func TextInCharset(text, charsetName string) string {
 	enc := lookupCharset(charsetName)
 	if text == "" || enc == nil {
+		// A UTF-16 page writes UTF-8, and the text is UTF-8 already.
 		return text
 	}
 	encoded, err := enc.NewEncoder().String(text)
@@ -63,14 +64,45 @@ func TextInCharset(text, charsetName string) string {
 	return encoded
 }
 
+// isUTF16Output reports whether a page charset means "write UTF-8": the URL
+// standard and the form submission algorithm both map UTF-16BE and UTF-16LE to
+// UTF-8 before a URL or a data set is written, because those bytes carry NULs
+// and a byte order. The body is still decoded from UTF-16.
+func isUTF16Output(charsetName string) bool {
+	name := strings.ToLower(strings.TrimSpace(charsetName))
+	return strings.HasPrefix(name, "utf-16") || name == "unicode" || name == "ucs-2"
+}
+
+// KnownCharset reports whether label names a charset this build can encode to,
+// and returns the label to use for it. A label this build does not know is not
+// a submission encoding, so the caller keeps the charset of the page.
+func KnownCharset(label string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(label))
+	if name == "" {
+		return "", false
+	}
+	if strings.EqualFold(name, "utf-8") {
+		return "utf-8", true
+	}
+	if _, canonical := charset.Lookup(name); canonical == "" {
+		return "", false
+	}
+	return name, true
+}
+
 // lookupCharset resolves a charset name to the encoding that reads it, and
 // returns nil when there is nothing to encode: an empty name, UTF-8, or a name
 // this build does not know.
 func lookupCharset(charsetName string) encoding.Encoding {
-	if charsetName == "" || strings.EqualFold(charsetName, "utf-8") {
+	name := strings.ToLower(strings.TrimSpace(charsetName))
+	// UTF-16 is an input encoding only: the URL standard and the form
+	// submission algorithm both map it to UTF-8 before a URL or a data set is
+	// written, because its bytes carry NULs and a byte order.
+	if name == "" || strings.EqualFold(name, "utf-8") ||
+		strings.HasPrefix(name, "utf-16") || name == "unicode" || name == "ucs-2" {
 		return nil
 	}
-	enc, _ := charset.Lookup(charsetName)
+	enc, _ := charset.Lookup(name)
 	if enc == nil || enc == encoding.Nop {
 		return nil
 	}
@@ -85,7 +117,10 @@ func encodeQueryText(query string, enc encoding.Encoding) string {
 	if isASCIIText(query) {
 		return query
 	}
-	encoder := enc.NewEncoder()
+	var encoder *encoding.Encoder
+	if enc != nil {
+		encoder = enc.NewEncoder()
+	}
 	var b strings.Builder
 	b.Grow(len(query))
 	for i := 0; i < len(query); {
@@ -109,11 +144,19 @@ func encodeQueryText(query string, enc encoding.Encoding) string {
 			end++
 		}
 		run := query[i:end]
-		encoded, err := encoder.Bytes([]byte(run))
-		if err != nil || !utf8.ValidString(run) {
+		if !utf8.ValidString(run) {
 			b.WriteString(run)
 			i = end
 			continue
+		}
+		encoded := []byte(run)
+		if encoder != nil {
+			var err error
+			if encoded, err = encoder.Bytes([]byte(run)); err != nil {
+				b.WriteString(run)
+				i = end
+				continue
+			}
 		}
 		for _, c := range encoded {
 			// Unreserved ASCII stays readable; everything else, the & and ;
@@ -174,7 +217,7 @@ func isASCIIText(s string) bool {
 // again; a value whose escapes are not UTF-8 text is left as it is.
 func EncodeFormBodyInCharset(body, charsetName string) string {
 	enc := lookupCharset(charsetName)
-	if body == "" || enc == nil {
+	if body == "" || (enc == nil && !isUTF16Output(charsetName)) {
 		return body
 	}
 	return encodeFormPairs(body, enc)
@@ -184,7 +227,7 @@ func EncodeFormBodyInCharset(body, charsetName string) string {
 // which is where a GET submission carries its data set.
 func EncodeFormURLInCharset(rawURL, charsetName string) string {
 	enc := lookupCharset(charsetName)
-	if rawURL == "" || enc == nil {
+	if rawURL == "" || (enc == nil && !isUTF16Output(charsetName)) {
 		return rawURL
 	}
 	parsed, err := url.Parse(rawURL)
@@ -222,9 +265,12 @@ func encodeFormValue(value string, enc encoding.Encoding) string {
 	if err != nil || !utf8.ValidString(text) {
 		return value
 	}
-	encoded, err := enc.NewEncoder().String(text)
-	if err != nil {
-		return value
+	encoded := text
+	if enc != nil {
+		var err error
+		if encoded, err = enc.NewEncoder().String(text); err != nil {
+			return value
+		}
 	}
 	var b strings.Builder
 	b.Grow(len(encoded))

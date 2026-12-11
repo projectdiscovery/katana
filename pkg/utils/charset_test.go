@@ -158,3 +158,21 @@ func TestTextBodyCharsetOfAnASCIIBody(t *testing.T) {
 	// Non-ASCII bytes that are valid UTF-8 are UTF-8 text whatever the label.
 	require.Empty(t, TextBodyCharset(`<a href="/m?q=é">x</a>`, "text/html; charset=latin-1"))
 }
+
+// A meta declaration is the only declaration a page can make for itself, and
+// DetermineEncoding does not report it as certain. It still decides the charset
+// a reference in the page is written in, so it has to survive an ASCII body.
+func TestTextBodyCharsetOfAMetaDeclaredASCIIBody(t *testing.T) {
+	metaGBK := `<html><head><meta charset="gbk"></head><body><a href="/s?q=&#20013;">x</a></body></html>`
+	metaHTTPEquiv := `<html><head><meta http-equiv="Content-Type" content="text/html; charset=shift_jis"></head>` +
+		`<body><a href="/s?q=&#19990;">x</a></body></html>`
+
+	require.Equal(t, "gbk", TextBodyCharset(metaGBK, "text/html"))
+	require.Equal(t, "shift_jis", TextBodyCharset(metaHTTPEquiv, "text/html"))
+	// A declaration this build does not know is not a charset to encode to.
+	require.Empty(t, TextBodyCharset(`<html><head><meta charset="x-unknown"></head><body>x</body></html>`, "text/html"))
+	// An undeclared ASCII page keeps the default of the specification out of it.
+	require.Empty(t, TextBodyCharset(`<html><body><a href="/s?q=&#20013;">x</a></body></html>`, "text/html"))
+	// A meta declaration naming UTF-8 leaves the query alone.
+	require.Empty(t, TextBodyCharset(`<html><head><meta charset="utf-8"></head><body>x</body></html>`, "text/html"))
+}

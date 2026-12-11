@@ -86,3 +86,12 @@ func TestResponseAbsoluteURLEncodesTheQueryInThePageCharset(t *testing.T) {
 	resp.Charset = ""
 	require.Equal(t, "https://example.com/s?q=中文", resp.AbsoluteURL("/s?q=中文"))
 }
+
+// UTF-16 is an input encoding only: a URL and a form data set are written in
+// UTF-8 when the page's encoding is UTF-16, so nothing is re-encoded here.
+func TestEncodeQueryInCharsetLeavesUTF16Alone(t *testing.T) {
+	for _, name := range []string{"utf-16", "utf-16le", "utf-16be", "UTF-16LE"} {
+		require.Equal(t, "/s?q=%E4%B8%AD%E6%96%87", EncodeQueryInCharset("/s?q=中文", name), name)
+		require.Equal(t, "中文", TextInCharset("中文", name), name)
+	}
+}

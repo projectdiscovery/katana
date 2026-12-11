@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
@@ -124,10 +125,64 @@ func TextBodyCharset(content, contentType string) string {
 	// to has to go back out in the charset of the page. A body that holds
 	// non-ASCII bytes and is valid UTF-8 is UTF-8 text whatever its label says,
 	// and is left alone.
-	if declared && !strings.EqualFold(name, "utf-8") && !hasNonASCIIByte(content) {
+	if hasNonASCIIByte(content) {
+		return ""
+	}
+	if declared && !strings.EqualFold(name, "utf-8") {
 		return name
 	}
+	// DetermineEncoding reports a meta declaration as uncertain, so a page that
+	// names its charset in a meta tag is read here instead: a declaration is
+	// what a browser goes by, whether it came in the header or in the head.
+	if label, ok := declaredCharsetLabel(content); ok {
+		return label
+	}
 	return ""
+}
+
+// declaredCharsetLabel returns the charset label a page names for itself in a
+// meta declaration, and whether it named one this build can encode.
+func declaredCharsetLabel(content string) (string, bool) {
+	head := content
+	if len(head) > encodingSniffLen {
+		head = head[:encodingSniffLen]
+	}
+	lower := strings.ToLower(head)
+	for {
+		i := strings.Index(lower, "charset")
+		if i < 0 {
+			return "", false
+		}
+		lower = lower[i+len("charset"):]
+		rest := strings.TrimLeftFunc(lower, unicode.IsSpace)
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		label := strings.TrimLeftFunc(rest[1:], unicode.IsSpace)
+		label = strings.Trim(label, `"'`)
+		if end := strings.IndexFunc(label, endsCharsetLabel); end >= 0 {
+			label = label[:end]
+		}
+		if label == "" {
+			continue
+		}
+		if enc, _ := charset.Lookup(label); enc == nil {
+			continue
+		}
+		if strings.EqualFold(label, "utf-8") {
+			return "", false
+		}
+		return label, true
+	}
+}
+
+// endsCharsetLabel reports whether r cannot be part of a charset label.
+func endsCharsetLabel(r rune) bool {
+	switch r {
+	case ';', '>', '/', '"', 0x27:
+		return true
+	}
+	return unicode.IsSpace(r)
 }
 
 // hasNonASCIIByte reports whether content holds a byte outside ASCII.
