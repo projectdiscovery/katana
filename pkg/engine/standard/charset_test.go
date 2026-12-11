@@ -396,6 +396,56 @@ func TestCrawlResolvesScriptURLsAsUTF8AndDocumentReferencesInThePageCharset(t *t
 	}
 }
 
+// Two pages, one per defect in the meta fallback: a page whose header names
+// UTF-8 and whose meta tag claims GBK, and a page whose only "declaration" is
+// the text charset=gbk inside a script body.
+func TestCrawlKeepsTheHeaderCharsetAndIgnoresAMetaLookalike(t *testing.T) {
+	pages := map[string]string{
+		"/":    `<html><body><a href="/hdr">hdr</a><a href="/scr">scr</a></body></html>`,
+		"/hdr": `<html><head><meta charset="gbk"></head><body><a href="/hdr-out?q=&#20013;">x</a></body></html>`,
+		"/scr": `<html><head><script>var a = "charset=gbk";</script></head><body><a href="/scr-out?q=&#20013;">x</a></body></html>`,
+	}
+	headers := map[string]string{"/hdr": "text/html; charset=utf-8"}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if page, ok := pages[r.URL.Path]; ok {
+			contentType := headers[r.URL.Path]
+			if contentType == "" {
+				contentType = "text/html"
+			}
+			w.Header().Set("Content-Type", contentType)
+			_, _ = fmt.Fprint(w, page)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, strings.ToLower(r.Request.URL))
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	// A page with no charset to convert to keeps the query as the UTF-8 text it
+	// is, so the character itself stands where a GBK page would write %D6%D0.
+	require.Contains(t, urls, srv.URL+"/hdr-out?q=\u4e2d",
+		"the header named UTF-8, so a meta tag cannot put the query in GBK")
+	require.Contains(t, urls, srv.URL+"/scr-out?q=\u4e2d",
+		"a charset= in a script body is not a declaration")
+	for _, u := range urls {
+		require.NotContains(t, u, "%d6%d0", "neither page declared GBK")
+	}
+}
+
 // gbkAcceptCharsetPage declares GBK and carries two forms over the same value:
 // one that names UTF-8 as its submission encoding and one that names nothing.
 const gbkAcceptCharsetPage = `<html><body>` +

@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding"
 )
@@ -128,52 +129,125 @@ func TextBodyCharset(content, contentType string) string {
 	if hasNonASCIIByte(content) {
 		return ""
 	}
-	if declared && !strings.EqualFold(name, "utf-8") {
+	if declared {
+		// A charset the header named, or a byte order mark, is the declaration
+		// a browser goes by, and a page cannot override it from its own markup:
+		// a UTF-8 header keeps UTF-8 even when the page carries a meta tag that
+		// says otherwise.
+		if strings.EqualFold(name, "utf-8") {
+			return ""
+		}
 		return name
 	}
-	// DetermineEncoding reports a meta declaration as uncertain, so a page that
-	// names its charset in a meta tag is read here instead: a declaration is
-	// what a browser goes by, whether it came in the header or in the head.
-	if label, ok := declaredCharsetLabel(content); ok {
+	// Nothing in the bytes or the header named a charset, so a meta element in
+	// the head is the declaration: a declaration is what a browser goes by
+	// whether it came in the header or in the markup.
+	if label, ok := metaCharsetLabel(content); ok {
 		return label
 	}
 	return ""
 }
 
-// declaredCharsetLabel returns the charset label a page names for itself in a
-// meta declaration, and whether it named one this build can encode.
-func declaredCharsetLabel(content string) (string, bool) {
+// metaCharsetLabel returns the charset label a page declares for itself in a
+// <meta> element in its head, and whether it named one this build can encode.
+//
+// Only a meta element counts. Text that looks like a declaration but is not one
+// -- a charset= in a script body, in a link's href, in a comment, or in a meta
+// tag in the body -- is not a declaration a browser would use, and reading one
+// as a declaration sends the page's references out in a charset the page never
+// named. The scan therefore reads tags, not text: it covers the same 1024 bytes
+// the HTML specification scans and stops at the first body element.
+func metaCharsetLabel(content string) (string, bool) {
 	head := content
 	if len(head) > encodingSniffLen {
 		head = head[:encodingSniffLen]
 	}
-	lower := strings.ToLower(head)
+	tokenizer := html.NewTokenizer(strings.NewReader(head))
 	for {
-		i := strings.Index(lower, "charset")
-		if i < 0 {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
 			return "", false
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, hasAttr := tokenizer.TagName()
+			switch strings.ToLower(string(name)) {
+			case "body":
+				return "", false
+			case "meta":
+				if label, ok := metaCharsetAttribute(tokenizer, hasAttr); ok {
+					return label, true
+				}
+			}
 		}
-		lower = lower[i+len("charset"):]
-		rest := strings.TrimLeftFunc(lower, unicode.IsSpace)
-		if !strings.HasPrefix(rest, "=") {
-			continue
+	}
+}
+
+// metaCharsetAttribute returns the charset a meta element declares, in either
+// form: a charset attribute, or a content attribute on a content-type
+// http-equiv. Attribute order and quoting are the tokenizer's business, so
+// <meta charset=gbk>, <meta charset='gbk'> and a content attribute written
+// before its http-equiv all read the same.
+func metaCharsetAttribute(tokenizer *html.Tokenizer, hasAttr bool) (string, bool) {
+	var charsetAttr, httpEquiv, contentAttr string
+	for hasAttr {
+		var key, value []byte
+		key, value, hasAttr = tokenizer.TagAttr()
+		switch strings.ToLower(string(key)) {
+		case "charset":
+			charsetAttr = string(value)
+		case "http-equiv":
+			httpEquiv = string(value)
+		case "content":
+			contentAttr = string(value)
 		}
-		label := strings.TrimLeftFunc(rest[1:], unicode.IsSpace)
-		label = strings.Trim(label, `"'`)
-		if end := strings.IndexFunc(label, endsCharsetLabel); end >= 0 {
-			label = label[:end]
-		}
-		if label == "" {
-			continue
-		}
-		if enc, _ := charset.Lookup(label); enc == nil {
-			continue
-		}
-		if strings.EqualFold(label, "utf-8") {
-			return "", false
-		}
+	}
+	if label, ok := usableCharsetLabel(charsetAttr); ok {
 		return label, true
 	}
+	if strings.EqualFold(strings.TrimSpace(httpEquiv), "content-type") {
+		if label, ok := usableCharsetLabel(contentCharsetLabel(contentAttr)); ok {
+			return label, true
+		}
+	}
+	return "", false
+}
+
+// contentCharsetLabel returns the charset a meta content attribute names, as in
+// content="text/html; charset=gbk".
+func contentCharsetLabel(content string) string {
+	if _, params, err := mime.ParseMediaType(content); err == nil {
+		return params["charset"]
+	}
+	// A content attribute a browser accepts but mime.ParseMediaType refuses,
+	// such as one written with single quotes, still names its charset after
+	// charset=.
+	lower := strings.ToLower(content)
+	i := strings.Index(lower, "charset")
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimLeftFunc(lower[i+len("charset"):], unicode.IsSpace)
+	if !strings.HasPrefix(rest, "=") {
+		return ""
+	}
+	label := strings.TrimLeftFunc(rest[1:], unicode.IsSpace)
+	label = strings.Trim(label, `"'`)
+	if end := strings.IndexFunc(label, endsCharsetLabel); end >= 0 {
+		label = label[:end]
+	}
+	return label
+}
+
+// usableCharsetLabel trims a label and reports whether it names a charset this
+// build can encode to. UTF-8 needs no encoding, so it is not reported.
+func usableCharsetLabel(label string) (string, bool) {
+	label = strings.TrimSpace(strings.Trim(label, `"'`))
+	if label == "" || strings.EqualFold(label, "utf-8") {
+		return "", false
+	}
+	if enc, _ := charset.Lookup(label); enc == nil {
+		return "", false
+	}
+	return label, true
 }
 
 // endsCharsetLabel reports whether r cannot be part of a charset label.

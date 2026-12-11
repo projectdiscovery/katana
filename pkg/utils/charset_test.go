@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -157,6 +158,61 @@ func TestTextBodyCharsetOfAnASCIIBody(t *testing.T) {
 	require.Empty(t, TextBodyCharset(`<a href="/m?q=&#20013;">x</a>`, "text/html"))
 	// Non-ASCII bytes that are valid UTF-8 are UTF-8 text whatever the label.
 	require.Empty(t, TextBodyCharset(`<a href="/m?q=é">x</a>`, "text/html; charset=latin-1"))
+}
+
+// A meta declaration is a meta element in the head, not text that looks like
+// one: a charset= in a script body, in a link's href, in a comment or in a meta
+// tag the body carries is not a declaration a browser would use.
+func TestMetaCharsetLabelIgnoresTextThatOnlyLooksLikeADeclaration(t *testing.T) {
+	cases := map[string]string{
+		"script body": `<html><head><script>var a = "charset=gbk";</script></head><body>x</body></html>`,
+		"link href":   `<html><head><link href="/s?charset=gbk"></head><body>x</body></html>`,
+		"comment":     `<html><head><!-- <meta charset="gbk"> --></head><body>x</body></html>`,
+		"title text":  `<html><head><title>charset=gbk</title></head><body>x</body></html>`,
+		"in the body": `<html><head></head><body><meta charset="gbk"><a href="/s?q=&#20013;">x</a></body></html>`,
+		"style text":  `<html><head><style>/* charset=gbk */</style></head><body>x</body></html>`,
+	}
+	for name, page := range cases {
+		require.Empty(t, TextBodyCharset(page, "text/html"), name)
+	}
+}
+
+// Both forms of the declaration count, and neither attribute order nor quoting
+// changes the answer.
+func TestMetaCharsetLabelReadsBothForms(t *testing.T) {
+	cases := map[string]string{
+		"charset double quotes": `<html><head><meta charset="gbk"></head><body>x</body></html>`,
+		"charset single quotes": `<html><head><meta charset='gbk'></head><body>x</body></html>`,
+		"charset bare":          `<html><head><meta charset=gbk></head><body>x</body></html>`,
+		"content-type":          `<html><head><meta http-equiv="Content-Type" content="text/html; charset=gbk"></head><body>x</body></html>`,
+		"content before equiv":  `<html><head><meta content="text/html; charset=gbk" http-equiv="content-type"></head><body>x</body></html>`,
+		"uppercase attribute":   `<html><head><META CHARSET="gbk"></head><body>x</body></html>`,
+	}
+	for name, page := range cases {
+		require.Equal(t, "gbk", TextBodyCharset(page, "text/html"), name)
+	}
+}
+
+// The scan covers the first 1024 bytes of the head and stops at the body,
+// whichever comes first.
+func TestMetaCharsetLabelStopsAtTheBodyAndAt1024Bytes(t *testing.T) {
+	padding := strings.Repeat("<!-- pad -->", 200)
+	require.Greater(t, len(padding), encodingSniffLen)
+	late := `<html><head>` + padding + `<meta charset="gbk"></head><body>x</body></html>`
+	require.Empty(t, TextBodyCharset(late, "text/html"), "a declaration past the 1024 bytes a browser scans")
+
+	early := `<html><head>` + strings.Repeat("<!-- pad -->", 5) + `<meta charset="gbk"></head><body>x</body></html>`
+	require.Equal(t, "gbk", TextBodyCharset(early, "text/html"), "a declaration inside the bytes a browser scans")
+}
+
+// A charset the header names is the declaration, and a meta tag cannot
+// override it, UTF-8 included.
+func TestTextBodyCharsetHeaderBeatsAMetaTag(t *testing.T) {
+	page := `<html><head><meta charset="gbk"></head><body><a href="/s?q=&#20013;">x</a></body></html>`
+	require.Empty(t, TextBodyCharset(page, "text/html; charset=utf-8"),
+		"an explicit UTF-8 header is not overridden by a meta tag")
+	require.Equal(t, "shift_jis", TextBodyCharset(page, "text/html; charset=shift_jis"),
+		"the header decides even when the page names another charset")
 }
 
 // A meta declaration is the only declaration a page can make for itself, and
