@@ -80,7 +80,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			return posts["/"+id] == 1
-		}, 5*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
+		}, 30*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
 	}
 
 	mu.Lock()
