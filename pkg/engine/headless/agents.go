@@ -6,6 +6,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils"
 )
 
 // anonAgent is the -headless-agent value for a crawl without credentials.
@@ -109,7 +110,19 @@ var sessionHeaders = []string{"Cookie", "Authorization", "X-API-Key", "X-Auth-To
 // of sessionHeaders), or "" if there is none. Every identity sends the -H
 // headers, so such a header would make all identities one session.
 func sessionHeader(opts *types.Options) string {
+	var names []string
 	for name := range opts.ParseCustomHeaders() {
+		names = append(names, name)
+	}
+	// a -host-header session is shared by every identity just the same
+	if hostHeaders, err := utils.ParseHostHeaders(opts.HostHeaders); err == nil {
+		for _, headers := range hostHeaders {
+			for name := range headers {
+				names = append(names, name)
+			}
+		}
+	}
+	for _, name := range names {
 		for _, session := range sessionHeaders {
 			if strings.EqualFold(strings.TrimSpace(name), session) {
 				return name

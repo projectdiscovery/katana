@@ -6,18 +6,53 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	proxyutil "github.com/projectdiscovery/utils/proxy"
 )
 
 type RedirectCallback func(resp *http.Response, depth int)
+
+// hostHeaderTransport adds the -host-header values to each request as it is
+// sent. Set on the request instead, they would be copied to the target of a
+// redirect, which may be another host.
+type hostHeaderTransport struct {
+	base        http.RoundTripper
+	hostHeaders utils.HostHeaders
+}
+
+// CloseIdleConnections reaches the wrapped transport, which http.Client only
+// does for a transport that has the method.
+func (t *hostHeaderTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	headers := t.hostHeaders.For(req.URL.String())
+	if len(headers) == 0 {
+		return t.base.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	for name, value := range headers {
+		req.Header.Set(name, utils.MergeHeaderValue(name, req.Header.Get(name), value))
+		// net/http only honors a Host override on req.Host
+		if strings.EqualFold(name, "Host") {
+			req.Host = value
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
 type ScopeValidator func(u *url.URL) bool
 
 // BuildHttpClient builds a http client based on a profile
@@ -94,5 +129,15 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	// response back so the crawl reports the URL with its status, instead of an
 	// error that carries no status at all
 	client.ErrorHandler = retryExhaustedHandler
+	// wrapped once the client is built: retryablehttp derives its HTTP/2
+	// client from a concrete *http.Transport only.
+	// A parse error is reported where the crawl options are validated.
+	if hostHeaders, _ := utils.ParseHostHeaders(options.HostHeaders); len(hostHeaders) > 0 {
+		for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
+			if c != nil {
+				c.Transport = &hostHeaderTransport{base: c.Transport, hostHeaders: hostHeaders}
+			}
+		}
+	}
 	return client, dialer, nil
 }

@@ -59,6 +59,7 @@ const maxCycleScanURLLength = 4096
 
 type Shared struct {
 	Headers           map[string]string
+	HostHeaders       utils.HostHeaders
 	KnownFiles        *files.KnownFiles
 	Options           *types.CrawlerOptions
 	Jar               *httputil.CookieJar
@@ -82,8 +83,13 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create backoff cache")
 	}
+	hostHeaders, err := utils.ParseHostHeaders(options.Options.HostHeaders)
+	if err != nil {
+		return nil, err
+	}
 	shared := &Shared{
 		Headers:      options.Options.ParseCustomHeaders(),
+		HostHeaders:  hostHeaders,
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}

@@ -31,6 +31,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/engine/headless/graph"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/katana/pkg/output"
+	katanautils "github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod"
 	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/projectdiscovery/rod/lib/utils"
@@ -97,6 +98,7 @@ type Options struct {
 	RequestCallback       func(*output.Result)
 	TrafficCallback       func(*output.Result)
 	CustomHeaders         map[string]string
+	HostHeaders           katanautils.HostHeaders
 	RootURL               string
 	Interactive           bool
 	InteractionDepth      int
@@ -196,6 +198,7 @@ func New(opts Options) (*Crawler, error) {
 		Proxy:               opts.Proxy,
 		UserArguments:       opts.UserArguments,
 		CustomHeaders:       opts.CustomHeaders,
+		HostHeaders:         opts.HostHeaders,
 		CookieURL:           opts.RootURL,
 	})
 	if err != nil {
