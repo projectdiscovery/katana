@@ -44,23 +44,49 @@ func ParseReportToURLs(header string) []string {
 }
 
 // ParseReportingEndpoints returns the URLs of a Reporting-Endpoints header,
-// a structured field dictionary of name="url" members.
+// a structured field dictionary of name="url" members. The URL is a quoted
+// string, so a comma or semicolon inside it does not end the member.
 func ParseReportingEndpoints(header string) []string {
 	var urls []string
-	for _, member := range strings.Split(header, ",") {
-		_, value, ok := strings.Cut(member, "=")
+	for rest := header; rest != ""; {
+		_, after, ok := strings.Cut(rest, "=")
 		if !ok {
+			break
+		}
+		after = strings.TrimLeft(after, " \t")
+		if !strings.HasPrefix(after, `"`) {
+			// not a quoted URL: skip to the next member
+			_, rest, _ = strings.Cut(after, ",")
 			continue
 		}
-		// parameters after ';' qualify the member and are not part of the URL
-		value, _, _ = strings.Cut(value, ";")
-		value = strings.TrimSpace(value)
-		if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
-			continue
+		value, tail, closed := quotedString(after[1:])
+		if !closed {
+			break
 		}
-		if value = value[1 : len(value)-1]; value != "" {
+		if value != "" {
 			urls = append(urls, value)
 		}
+		_, rest, _ = strings.Cut(tail, ",")
 	}
 	return urls
+}
+
+// quotedString reads a structured field string body up to its closing quote,
+// undoing backslash escapes, and returns the text after the quote.
+func quotedString(s string) (value, rest string, closed bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+			}
+		case '"':
+			return b.String(), s[i+1:], true
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return "", "", false
 }

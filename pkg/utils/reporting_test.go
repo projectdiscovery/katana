@@ -26,4 +26,6 @@ func TestParseReportingEndpoints(t *testing.T) {
 	require.Equal(t, []string{"/r/main", "https://r.example/other"},
 		ParseReportingEndpoints(`main="/r/main", other="https://r.example/other";x=1, bad=token, empty=""`))
 	require.Empty(t, ParseReportingEndpoints(``))
+	require.Equal(t, []string{"/r?ids=1,2", "/r;v=1", "/ok"},
+		ParseReportingEndpoints(`main="/r?ids=1,2", semi="/r;v=1";p=1, other="/ok"`), "delimiters inside the quoted URL are kept")
 }
