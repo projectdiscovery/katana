@@ -60,7 +60,7 @@ func TestFollowHiddenLinkSkipsLiveDestructiveTarget(t *testing.T) {
 
 	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{PageMaxTimeout: 10 * time.Second}}
 	// a deliberate skip, not a failure: the crawl continues with the next action
-	require.NoError(t, c.followHiddenLink(page, collected, live))
+	require.NoError(t, c.followHiddenLink(page, collected, live, true))
 	time.Sleep(500 * time.Millisecond)
 
 	require.Zero(t, atomic.LoadInt32(&destructiveHits), "the live target is destructive and must not be loaded")
@@ -109,7 +109,7 @@ func TestFollowHiddenLinkFollowsLiveTargetTheGateWouldAccept(t *testing.T) {
 	require.False(t, isDestructiveURL("/payments/history"))
 
 	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{PageMaxTimeout: 10 * time.Second}}
-	require.NoError(t, c.followHiddenLink(page, collected, live))
+	require.NoError(t, c.followHiddenLink(page, collected, live, true))
 	time.Sleep(500 * time.Millisecond)
 
 	require.Equal(t, int32(1), atomic.LoadInt32(&hits), "the live target is one the gate accepts and must be loaded")
@@ -161,7 +161,7 @@ func TestFollowHiddenLinkChargesTheLiveTarget(t *testing.T) {
 	_, err = live.Eval(fmt.Sprintf(`() => this.setAttribute("href", %q)`, liveURL))
 	require.NoError(t, err)
 
-	require.NoError(t, c.followHiddenLink(page, collected, live))
+	require.NoError(t, c.followHiddenLink(page, collected, live, true))
 	time.Sleep(500 * time.Millisecond)
 
 	require.Equal(t, int32(1), atomic.LoadInt32(&liveHits), "the live target is loaded")
@@ -209,9 +209,60 @@ func TestFollowHiddenLinkStopsALiveTargetPastTheLimit(t *testing.T) {
 	_, err = live.Eval(fmt.Sprintf(`() => this.setAttribute("href", %q)`, liveURL))
 	require.NoError(t, err)
 
-	require.NoError(t, c.followHiddenLink(page, collected, live), "a skip is not a failure")
+	require.NoError(t, c.followHiddenLink(page, collected, live, true), "a skip is not a failure")
 	time.Sleep(500 * time.Millisecond)
 
 	require.Equal(t, int32(0), atomic.LoadInt32(&liveHits), "the live host is at its cap, so the page is not loaded")
 	require.EqualValues(t, 0, spentPages(c, "127.0.0.1"), "the collected target is returned when the live one is refused")
+}
+
+// A replayed hidden-link step was never charged a -mdp page, so following it
+// moves nothing: the live host's budget does not gate it and the collected host
+// keeps the page the queue spent. -rewalk-sample and shortest-path navigation
+// reach followHiddenLink through this path.
+func TestReplayedHiddenLinkDoesNotMoveTheBudget(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var liveHits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			atomic.AddInt32(&liveHits, 1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<a id="hidden" href="/collected" style="display:none">Next</a>
+		</body></html>`)
+	}))
+	defer server.Close()
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
+	require.NoError(t, err)
+	defer l.Close()
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	defer l.PutBrowserToPool(page)
+	require.NoError(t, page.Navigate(server.URL+"/page"))
+	require.NoError(t, page.WaitLoad())
+
+	live, err := page.Element("#hidden")
+	require.NoError(t, err)
+
+	c := &Crawler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), options: Options{MaxDomainPages: 1, PageMaxTimeout: 10 * time.Second}}
+	collected := &types.HTMLElement{TagName: "A", TextContent: "Next", Href: server.URL + "/collected", Attributes: map[string]string{"href": "/collected"}}
+	require.True(t, c.allowsNavigation(linkClickAction(server.URL+"/collected")), "the queue charged the collected target")
+	require.True(t, c.reserveDomainPage("localhost"), "the live host is at its cap")
+
+	liveURL := strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/next"
+	_, err = live.Eval(fmt.Sprintf(`() => this.setAttribute("href", %q)`, liveURL))
+	require.NoError(t, err)
+
+	// the replay is not queued, so nothing about the budget applies to it
+	require.NoError(t, c.followHiddenLink(page, collected, live, false))
+	time.Sleep(500 * time.Millisecond)
+
+	require.Equal(t, int32(1), atomic.LoadInt32(&liveHits), "a replay is not gated by the live host's budget")
+	require.EqualValues(t, 1, spentPages(c, "127.0.0.1"), "the collected host keeps the page the queue spent")
+	require.EqualValues(t, 1, spentPages(c, "localhost"))
 }

@@ -77,8 +77,10 @@ func TestAllowsNavigationChargesTheTargetNotTheActionType(t *testing.T) {
 	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")), "the seed is allowed")
 	require.False(t, c.allowsNavigation(linkClickAction("https://example.com/a")),
 		"a link click on a page of the host is past the budget")
-	require.False(t, c.allowsNavigation(formFillAction(&types.HTMLForm{Action: "https://example.com/f"})),
-		"a form submission navigates and is charged")
+	require.False(t, c.allowsNavigation(formFillAction(&types.HTMLForm{
+		Action:   "https://example.com/f",
+		Elements: []*types.HTMLElement{submitInput("//input[1]", nil)},
+	})), "a form submission navigates and is charged")
 	require.True(t, c.allowsNavigation(&types.Action{Type: types.ActionTypeScroll}), "an action that navigates nowhere is not charged")
 }
 
@@ -194,4 +196,38 @@ func TestReconcileDomainPageStopsALiveTargetPastTheLimit(t *testing.T) {
 	require.False(t, c.reconcileDomainPage("https://a.test/hidden", "https://b.test/next"))
 	require.EqualValues(t, 0, spentPages(c, "a.test"), "the collected target is returned when the live one is refused")
 	require.False(t, c.allowsNavigation(linkClickAction("https://b.test/other")), "b.test stays at its cap")
+}
+
+// A form without a submit control is filled and never submitted: processForm
+// clicks nothing, so the action sends no request and spends no page. Charging it
+// took the seed's last slot and dropped the link that follows.
+func TestAllowsNavigationDoesNotChargeFormsWithoutASubmitControl(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 2, AutomaticFormFill: true}}
+	form := &types.HTMLForm{
+		Action: "https://example.com/search",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Type: "text", XPath: "//form/input", Attributes: map[string]string{"name": "q"}},
+		},
+	}
+
+	require.True(t, c.allowsNavigation(loadURLAction("https://example.com/")))
+	require.True(t, c.allowsNavigation(formFillAction(form)), "a form that submits nothing spends nothing")
+	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/a")), "the link still has the second slot")
+	require.EqualValues(t, 2, spentPages(c, "example.com"), "only the seed and the link were charged")
+}
+
+// A reservation the cap refuses leaves the count where it was. Counting it would
+// put the host at cap+1, and a later refund for that host would then leave it at
+// the cap, closing a host that only ever served one page.
+func TestRefusedReservationLeavesTheCountAtTheCap(t *testing.T) {
+	c := &Crawler{options: Options{MaxDomainPages: 2}}
+
+	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/a")))
+	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/b")))
+	require.False(t, c.allowsNavigation(linkClickAction("https://example.com/c")), "the cap is spent")
+	require.EqualValues(t, 2, spentPages(c, "example.com"), "a refused reservation is not a page the crawl visited")
+
+	c.releaseDomainPage("example.com")
+	require.True(t, c.allowsNavigation(linkClickAction("https://example.com/d")), "the refunded slot is usable again")
+	require.EqualValues(t, 2, spentPages(c, "example.com"))
 }
