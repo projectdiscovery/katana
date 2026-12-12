@@ -136,7 +136,7 @@ CONFIGURATION:
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
    -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
-   -timeout int                  time to wait for request in seconds (default 10)
+   -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
    -ada, -allow-destructive-actions  let headless crawling click and submit delete, pay, send and log out controls (skipped by default, the target urls are always loaded)
    -fx, -form-extraction         extract form, input, textarea & select elements in jsonl output
@@ -920,7 +920,7 @@ CONFIGURATION:
    -ct, -crawl-duration int      maximum duration to crawl the target for
    -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)
-   -timeout int                  time to wait for request in seconds (default 10)
+   -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
    -fx, -form-extraction         enable extraction of form, input, textarea & select elements
    -retry int                    number of times to retry the request (default 1)
