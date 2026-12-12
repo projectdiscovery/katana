@@ -163,3 +163,34 @@ func TestParseFormFieldsWhitespaceBaseHrefIsIgnored(t *testing.T) {
 	}
 	require.Equal(t, parse(""), parse(`<base href="   ">`))
 }
+
+// the method keyword of a form matches without regard to case, so the enctype
+// the -fx output reports does not depend on how the attribute is spelled, and
+// a GET form has none: its data set goes in the query, never in a body
+func TestParseFormFieldsEnctypeIgnoresMethodCase(t *testing.T) {
+	methodAndEnctype := func(attrs string) (string, string) {
+		document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html>
+<body><form ` + attrs + `><input name="q"></form></body>
+</html>`))
+		require.NoError(t, err, "could not read document")
+		document.Url, _ = url.Parse("https://example.com/page")
+		forms := ParseFormFields(document)
+		require.Len(t, forms, 1)
+		return forms[0].Method, forms[0].Enctype
+	}
+
+	for _, spelling := range []string{"GET", "get", "Get", "gEt"} {
+		method, enctype := methodAndEnctype(`method="` + spelling + `" action="/search"`)
+		require.Equal(t, "GET", method, "method attribute %q", spelling)
+		require.Empty(t, enctype, "a GET form carries no enctype, method attribute %q", spelling)
+	}
+	for _, spelling := range []string{"POST", "post", "Post", "pOsT"} {
+		method, enctype := methodAndEnctype(`method="` + spelling + `" action="/save"`)
+		require.Equal(t, "POST", method, "method attribute %q", spelling)
+		require.Equal(t, "application/x-www-form-urlencoded", enctype, "method attribute %q", spelling)
+	}
+	// an enctype the page writes itself is reported as written, whatever the
+	// method is spelled as
+	_, enctype := methodAndEnctype(`method="get" enctype="text/plain" action="/search"`)
+	require.Equal(t, "text/plain", enctype)
+}
