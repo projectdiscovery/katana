@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/rod/lib/launcher/flags"
 	"github.com/stretchr/testify/require"
@@ -263,4 +264,22 @@ func TestUserDataDirCleanup(t *testing.T) {
 		require.NoDirExists(t, tempDir)
 		require.Empty(t, bp.userDataDir)
 	})
+}
+
+func TestBrowserPageWaitTimeout(t *testing.T) {
+	var nilPage *BrowserPage
+	require.Equal(t, 15*time.Second, nilPage.waitTimeout(15*time.Second))
+
+	noLauncher := &BrowserPage{}
+	require.Equal(t, 20*time.Second, noLauncher.waitTimeout(20*time.Second))
+
+	zeroTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: 0}}}
+	require.Equal(t, 15*time.Second, zeroTimeout.waitTimeout(15*time.Second))
+
+	negTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: -3 * time.Second}}}
+	require.Equal(t, 20*time.Second, negTimeout.waitTimeout(20*time.Second))
+
+	customTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: 4 * time.Second}}}
+	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(15*time.Second))
+	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(20*time.Second))
 }

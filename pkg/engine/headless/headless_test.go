@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/engine/parser"
@@ -267,4 +268,12 @@ func TestDropCustomHeaders(t *testing.T) {
 	onlyCustom := map[string]string{"Cookie": "a=1; b=2"}
 	dropCustomHeaders(onlyCustom, map[string]string{"Cookie": "a=1;b=2"})
 	require.Empty(t, onlyCustom)
+}
+
+func TestPageMaxTimeout(t *testing.T) {
+	require.Equal(t, 30*time.Second, pageMaxTimeout(nil))
+	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: 0}))
+	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: -5}))
+	require.Equal(t, 1*time.Second, pageMaxTimeout(&types.Options{Timeout: 1}))
+	require.Equal(t, 10*time.Second, pageMaxTimeout(&types.Options{Timeout: 10}))
 }

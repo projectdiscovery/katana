@@ -144,7 +144,7 @@ func readFlags() (*goflags.FlagSet, error) {
 			"wellknown":  goflags.EnumVariable(5),
 		}),
 		flagSet.IntVarP(&options.BodyReadSize, "max-response-size", "mrs", defaultBodyReadSize, "maximum response size to read"),
-		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait for request in seconds"),
+		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased"),
 		flagSet.IntVar(&options.TimeStable, "time-stable", 1, "time to wait until the page is stable in seconds"),
 		flagSet.BoolVarP(&options.AutomaticFormFill, "automatic-form-fill", "aff", false, "enable automatic form filling (experimental)"),
 		flagSet.BoolVarP(&options.AllowDestructiveActions, "allow-destructive-actions", "ada", false, "let headless crawling click and submit delete, pay, send and log out controls (skipped by default, the target urls are always loaded)"),
