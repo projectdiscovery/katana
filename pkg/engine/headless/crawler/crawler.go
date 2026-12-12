@@ -59,12 +59,15 @@ type Crawler struct {
 }
 
 type Options struct {
-	Context             context.Context
-	UseInstalledChrome  bool
-	ChromiumPath        string
-	MaxBrowsers         int
-	MaxDepth            int
-	PageMaxTimeout      time.Duration
+	Context            context.Context
+	UseInstalledChrome bool
+	ChromiumPath       string
+	MaxBrowsers        int
+	MaxDepth           int
+	PageMaxTimeout     time.Duration
+	// Retries is how many times a page load that fails at the transport level is
+	// tried again, from -retry. Zero retries the load once, as before.
+	Retries             int
 	NoSandbox           bool
 	NoIncognito         bool
 	ShowBrowser         bool
@@ -760,10 +763,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
-		// Apply a timeout to every critical Rod call.
-		pTimeout := page.Timeout(c.options.PageMaxTimeout)
-
-		if err := pTimeout.Navigate(action.Input); err != nil {
+		if err := c.navigateWithRetries(ctx, page, action.Input); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
@@ -832,6 +832,63 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	}
 
 	return nil
+}
+
+// navigateWithRetries retries queued page loads only for transport failures.
+// -retry must not repeat a slow page operation after its deadline or a caller
+// cancellation, and it must not retry application-level navigation failures.
+func (c *Crawler) navigateWithRetries(ctx context.Context, page *browser.BrowserPage, url string) error {
+	return c.navigateWithRetriesFunc(ctx, page.GetContext(), url, func() error {
+		return page.Timeout(c.options.PageMaxTimeout).Navigate(url)
+	})
+}
+
+func (c *Crawler) navigateWithRetriesFunc(ctx, pageCtx context.Context, url string, navigate func() error) error {
+	attempts := 1 + max(c.options.Retries, 0)
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err = navigate()
+		if err == nil || !isRetryableNavigationError(err) || attempt == attempts {
+			return err
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if pageCtx != nil && pageCtx.Err() != nil {
+			return pageCtx.Err()
+		}
+		if c.logger != nil {
+			c.logger.Debug("Retrying a failed page load",
+				slog.String("url", url),
+				slog.Int("attempt", attempt),
+				slog.Int("retries", c.options.Retries),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+	return err
+}
+
+// isRetryableNavigationError limits retries to Chrome's transport-level
+// navigation failures. Timeouts, cancellations, certificate failures and
+// malformed or unsupported URLs are deliberately not retried.
+func isRetryableNavigationError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var navigationErr *rod.NavigationError
+	if !errors.As(err, &navigationErr) {
+		return false
+	}
+	switch navigationErr.Reason {
+	case "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED",
+		"net::ERR_CONNECTION_REFUSED", "net::ERR_ADDRESS_UNREACHABLE",
+		"net::ERR_NETWORK_CHANGED", "net::ERR_INTERNET_DISCONNECTED",
+		"net::ERR_TUNNEL_CONNECTION_FAILED":
+		return true
+	default:
+		return false
+	}
 }
 
 // isUnclickable reports whether err means the element is on the page but a
