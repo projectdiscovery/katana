@@ -12,7 +12,9 @@ var (
 	// files, so sortedPages is the only place it is named
 	nextManifestSortedPagesRegex = regexp.MustCompile(`["']?sortedPages["']?\s*:\s*\[`)
 	// the list ends at the first ] outside a string, as /post/[id] has one inside
-	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)')\s*(,|\])`)
+	// a bare identifier is a value devalue hoisted into a parameter; it is
+	// skipped, so the entries after it are still read
+	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)'|[A-Za-z_$][\w$]*)\s*(,|\])`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -29,6 +31,8 @@ func IsNextBuildManifest(path string) bool {
 // minified function form keep these as string literals. Dynamic routes such
 // as /post/[id] are left out, as they need a value to be requested.
 func ParseNextBuildManifest(body string) (routes, assets []string) {
+	// Next.js 15 serializes the manifest with devalue, which writes "/" as \u002F
+	body = unescapeURLChars(body)
 	seen := map[string]bool{}
 	addRoute := func(route string) {
 		if seen[route] || nextInternalPages[route] || strings.Contains(route, "[") {
@@ -47,7 +51,9 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 			if match == nil {
 				break
 			}
-			addRoute(match[1] + match[2])
+			if route := match[1] + match[2]; route != "" {
+				addRoute(route)
+			}
 			rest = rest[len(match[0]):]
 			if match[3] == "]" {
 				break

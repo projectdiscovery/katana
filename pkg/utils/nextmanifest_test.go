@@ -45,6 +45,12 @@ func TestParseNextBuildManifestSortedPagesAfterDynamicRoute(t *testing.T) {
 	require.Equal(t, []string{"/", "/z", "/zz"}, routes)
 }
 
+func TestParseNextBuildManifestDevalue(t *testing.T) {
+	routes, assets := ParseNextBuildManifest(`self.__BUILD_MANIFEST=function(a){return {"\u002F":["static\u002Fchunks\u002Fa.js"],sortedPages:[a,"\u002F_app","\u002Fabout"]}}("\u002Fx")`)
+	require.Equal(t, []string{"/", "/about"}, routes, "escaped slashes are read, and a hoisted parameter does not end the list")
+	require.Equal(t, []string{"static/chunks/a.js"}, assets)
+}
+
 func TestIsNextBuildManifest(t *testing.T) {
 	require.True(t, IsNextBuildManifest("/_next/static/a11e4f97/_buildManifest.js"))
 	require.True(t, IsNextBuildManifest("/docs/_next/static/x/_buildManifest.js"))
