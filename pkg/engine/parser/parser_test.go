@@ -583,6 +583,47 @@ func TestScriptParsers(t *testing.T) {
 	})
 }
 
+func TestNextBuildManifestParser(t *testing.T) {
+	const body = `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"],"/post/[id]":["static/chunks/pages/post-3.js"]};`
+	manifest := func(rawURL string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+
+	t.Run("chunks resolve against _next, routes against the root", func(t *testing.T) {
+		require.Equal(t, []string{
+			"https://example.com/",
+			"https://example.com/admin",
+			"https://example.com/_next/static/chunks/pages/index-1.js",
+			"https://example.com/_next/static/chunks/pages/admin-2.js",
+			"https://example.com/_next/static/chunks/pages/post-3.js",
+		}, urls(nextBuildManifestParser(manifest("https://example.com/_next/static/b1d/_buildManifest.js"))))
+	})
+
+	t.Run("basePath", func(t *testing.T) {
+		got := urls(nextBuildManifestParser(manifest("https://example.com/docs/_next/static/b1d/_buildManifest.js")))
+		require.Contains(t, got, "https://example.com/docs/admin")
+		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
+	})
+
+	t.Run("regex parsers leave the manifest alone", func(t *testing.T) {
+		resp := manifest("https://example.com/_next/static/b1d/_buildManifest.js")
+		resp.Resp.Header = http.Header{"Content-Type": []string{"application/javascript"}}
+		require.Empty(t, scriptJSFileRegexParser(resp))
+		require.Empty(t, bodyScrapeEndpointsParser(resp))
+	})
+
+	t.Run("other scripts are not read as manifests", func(t *testing.T) {
+		require.Empty(t, nextBuildManifestParser(manifest("https://example.com/_next/static/chunks/main.js")))
+	})
+}
+
 func TestSourceMapParsers(t *testing.T) {
 	jsResp := func(rawURL, body string, header http.Header) *navigation.Response {
 		parsed, _ := urlutil.Parse(rawURL)
