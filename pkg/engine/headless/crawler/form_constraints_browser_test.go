@@ -3,6 +3,7 @@ package crawler
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,6 +51,10 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 				<input type="text" name="pin" minlength="4" pattern="[0-9]{2}">
 				<button type="submit">Go</button>
 			</form>
+			<form id="lowered" action="/lowered" method="post">
+				<input type="text" name="lo" maxlength="10" oninput="this.maxLength = 2">
+				<button type="submit">Go</button>
+			</form>
 			<form id="step" action="/step" method="post">
 				<input type="number" name="n" min="0" max="1" step="0.3">
 				<button type="submit">Go</button>
@@ -74,7 +79,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	page, err := l.GetPageFromPool()
 	require.NoError(t, err)
 	t.Cleanup(func() { l.PutBrowserToPool(page) })
-	for _, id := range []string{"length", "tooshort", "shortpattern", "step", "maxstep"} {
+	for _, id := range []string{"length", "tooshort", "shortpattern", "lowered", "step", "maxstep"} {
 		// bounded: a navigation that never settles must fail the test, not hang it
 		loading := page.Timeout(20 * time.Second)
 		require.NoError(t, loading.Navigate(srv.URL+"/"))
@@ -89,16 +94,21 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 
 	// a late second submit of any form must fail the test too
 	time.Sleep(time.Second)
+	// copied under the lock, so a failed assertion cannot leave it held and
+	// block a late handler, which srv.Close would then wait on
 	mu.Lock()
-	for _, id := range []string{"length", "tooshort", "shortpattern", "step", "maxstep"} {
-		require.Equal(t, 1, posts["/"+id], "form %q was submitted more than once", id)
-	}
-	require.GreaterOrEqual(t, len(postedValues["/length"].Get("code")), 10)
-	require.GreaterOrEqual(t, len(postedValues["/tooshort"].Get("short")), 10)
-	require.Regexp(t, `^[0-9]{2}$`, postedValues["/shortpattern"].Get("pin"), "padding that breaks the pattern is undone")
-	require.Equal(t, "0", postedValues["/step"].Get("n"))
-	require.Equal(t, "0", postedValues["/maxstep"].Get("m"))
+	gotPosts := maps.Clone(posts)
+	gotValues := maps.Clone(postedValues)
 	mu.Unlock()
+	for _, id := range []string{"length", "tooshort", "shortpattern", "lowered", "step", "maxstep"} {
+		require.Equal(t, 1, gotPosts["/"+id], "form %q was submitted more than once", id)
+	}
+	require.GreaterOrEqual(t, len(gotValues["/length"].Get("code")), 10)
+	require.GreaterOrEqual(t, len(gotValues["/tooshort"].Get("short")), 10)
+	require.Regexp(t, `^[0-9]{2}$`, gotValues["/shortpattern"].Get("pin"), "padding that breaks the pattern is undone")
+	require.LessOrEqual(t, len(gotValues["/lowered"].Get("lo")), 2, "a value past a maxlength the page lowered is cut")
+	require.Equal(t, "0", gotValues["/step"].Get("n"))
+	require.Equal(t, "0", gotValues["/maxstep"].Get("m"))
 
 	// Out-of-range date inputs must not be cleared by numeric range repair.
 	loading := page.Timeout(20 * time.Second)
