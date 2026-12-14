@@ -8,6 +8,10 @@ import (
 var (
 	nextManifestAssetRegex = regexp.MustCompile(`["'](static/(?:chunks|css)/[^"'\s]+\.(?:js|css))["']`)
 	nextManifestRouteRegex = regexp.MustCompile(`["'](/[^"'\s]*)["']\s*:`)
+	// Next.js 15 leaves a page out of the keys when /_app loads all its
+	// files, so sortedPages is the only place it is named
+	nextManifestSortedPagesRegex = regexp.MustCompile(`["']?sortedPages["']?\s*:\s*\[([^\]]*)\]`)
+	nextManifestQuotedRouteRegex = regexp.MustCompile(`["'](/[^"'\s]*)["']`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -25,13 +29,20 @@ func IsNextBuildManifest(path string) bool {
 // as /post/[id] are left out, as they need a value to be requested.
 func ParseNextBuildManifest(body string) (routes, assets []string) {
 	seen := map[string]bool{}
-	for _, match := range nextManifestRouteRegex.FindAllStringSubmatch(body, -1) {
-		route := match[1]
+	addRoute := func(route string) {
 		if seen[route] || nextInternalPages[route] || strings.Contains(route, "[") {
-			continue
+			return
 		}
 		seen[route] = true
 		routes = append(routes, route)
+	}
+	for _, match := range nextManifestRouteRegex.FindAllStringSubmatch(body, -1) {
+		addRoute(match[1])
+	}
+	for _, list := range nextManifestSortedPagesRegex.FindAllStringSubmatch(body, -1) {
+		for _, match := range nextManifestQuotedRouteRegex.FindAllStringSubmatch(list[1], -1) {
+			addRoute(match[1])
+		}
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
 		if asset := match[1]; !seen[asset] {

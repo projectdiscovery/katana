@@ -668,7 +668,7 @@ Option to enable JavaScript file parsing + crawling the endpoints discovered in 
 
 When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
-A Next.js `_buildManifest.js` is read for the page routes and chunk files it lists, which pages often load only on navigation. Its chunk paths resolve against `/_next/`, and dynamic routes such as `/post/[id]` are left out.
+A Next.js `_buildManifest.js` is read for the page routes and chunk files it lists, which pages often load only on navigation. Its chunk paths resolve against `/_next/`. Dynamic routes such as `/post/[id]` are left out, and so are the routes of a manifest served from another host, such as an asset CDN.
 
 ```
 katana -u https://tesla.com -jc

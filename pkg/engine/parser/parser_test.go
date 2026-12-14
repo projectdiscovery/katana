@@ -619,6 +619,14 @@ func TestNextBuildManifestParser(t *testing.T) {
 		require.Empty(t, bodyScrapeEndpointsParser(resp))
 	})
 
+	t.Run("a manifest on another host queues chunks only", func(t *testing.T) {
+		resp := manifest("https://cdn.example.net/_next/static/b1d/_buildManifest.js")
+		resp.RootHostname = "example.com"
+		got := urls(nextBuildManifestParser(resp))
+		require.NotContains(t, got, "https://cdn.example.net/admin")
+		require.Contains(t, got, "https://cdn.example.net/_next/static/chunks/pages/admin-2.js")
+	})
+
 	t.Run("other scripts are not read as manifests", func(t *testing.T) {
 		require.Empty(t, nextBuildManifestParser(manifest("https://example.com/_next/static/chunks/main.js")))
 	})

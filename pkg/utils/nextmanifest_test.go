@@ -27,9 +27,9 @@ func TestParseNextBuildManifest(t *testing.T) {
 	})
 
 	t.Run("minified function", func(t *testing.T) {
-		body := `self.__BUILD_MANIFEST=function(s,c){return{__rewrites:{afterFiles:[],beforeFiles:[],fallback:[]},"/":[s,"static/chunks/pages/index-abc.js"],"/admin/users":[s,c,"static/chunks/pages/admin/users-def.js"],"/post/[id]":["static/chunks/pages/post/%5Bid%5D-1.js"],sortedPages:["/","/_app","/admin/users","/post/[id]"]}}("static/chunks/1-a.js","static/css/b.css"),self.__BUILD_MANIFESTCB&&self.__BUILD_MANIFESTCB();`
+		body := `self.__BUILD_MANIFEST=function(s,c){return{__rewrites:{afterFiles:[],beforeFiles:[],fallback:[]},"/":[s,"static/chunks/pages/index-abc.js"],"/admin/users":[s,c,"static/chunks/pages/admin/users-def.js"],"/post/[id]":["static/chunks/pages/post/%5Bid%5D-1.js"],sortedPages:["/","/_app","/about","/admin/users","/post/[id]"]}}("static/chunks/1-a.js","static/css/b.css"),self.__BUILD_MANIFESTCB&&self.__BUILD_MANIFESTCB();`
 		routes, assets := ParseNextBuildManifest(body)
-		require.Equal(t, []string{"/", "/admin/users"}, routes)
+		require.Equal(t, []string{"/", "/admin/users", "/about"}, routes, "/about is named only in sortedPages")
 		require.ElementsMatch(t, []string{
 			"static/chunks/pages/index-abc.js",
 			"static/chunks/pages/admin/users-def.js",

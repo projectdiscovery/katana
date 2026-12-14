@@ -1345,8 +1345,12 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	root := manifestURL.Scheme + "://" + manifestURL.Host + basePath
 	source := manifestURL.String()
 	routes, assets := utils.ParseNextBuildManifest(resp.Body)
-	for _, route := range routes {
-		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+route, source, "js", "next-build-manifest", resp))
+	// a manifest on another host, such as an assetPrefix CDN, does not tell
+	// which origin serves the pages, so only its chunks are queued
+	if resp.RootHostname == "" || strings.EqualFold(manifestURL.Hostname(), resp.RootHostname) {
+		for _, route := range routes {
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+route, source, "js", "next-build-manifest", resp))
+		}
 	}
 	for _, asset := range assets {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+"/_next/"+asset, source, "js", "next-build-manifest", resp))
