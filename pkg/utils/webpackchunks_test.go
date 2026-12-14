@@ -56,6 +56,16 @@ func TestWebpackChunks(t *testing.T) {
 		require.Empty(t, files)
 	})
 
+	t.Run("publicPath continued on the next line is not trusted", func(t *testing.T) {
+		_, _, ok := WebpackChunks("r.u=e=>e+\".js\",r.p = \"https://cdn.example/assets/\"\n  + window.prefix;")
+		require.False(t, ok)
+	})
+
+	t.Run("a comma in a function body is the comma operator", func(t *testing.T) {
+		files, _, _ := WebpackChunks(`s.u=function(e){return ({7:"ab"})[e],e+".js"},s.p="/assets/"`)
+		require.Empty(t, files)
+	})
+
 	t.Run("a shape it does not know yields nothing", func(t *testing.T) {
 		files, _, _ := WebpackChunks(`r.u=e=>lookup(e)+".js"`)
 		require.Empty(t, files)

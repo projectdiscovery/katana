@@ -29,7 +29,13 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	} else {
 		param = body[loc[6]:loc[7]]
 	}
-	p := &chunkExprParser{src: body[loc[1]:], param: param}
+	// a function body ends at ; or }, where a comma is the comma operator;
+	// an arrow body also ends at the comma of the property list around it
+	terminators := ";}"
+	if loc[4] < 0 {
+		terminators = ",;})"
+	}
+	p := &chunkExprParser{src: body[loc[1]:], param: param, terminators: terminators}
 	expr := p.or()
 	// a prefix of a longer expression, such as a ternary, is not the filename
 	if p.failed || expr == nil || !p.atEnd() {
@@ -51,7 +57,8 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	// global at run time, makes the literal unreliable
 	assignments := regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(runtime)+`\.p\s*=([^=])`).FindAllStringSubmatchIndex(body, -1)
 	// the whole right-hand side must be one literal, not "x"+window.prefix
-	literal := regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})\n]|$)`)
+	// a line break alone does not end it, as the next line may go on with +
+	literal := regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})]|$)`)
 	for _, a := range assignments {
 		match := literal.FindStringSubmatch(body[a[2]:])
 		if match == nil {
@@ -110,10 +117,11 @@ func (e *chunkExpr) collectIDs(ids map[string]bool) {
 // chunkExprParser reads only the shapes webpack emits for chunk filenames
 // and fails on anything else, so a runtime it does not know yields nothing.
 type chunkExprParser struct {
-	src    string
-	pos    int
-	param  string
-	failed bool
+	terminators string
+	src         string
+	pos         int
+	param       string
+	failed      bool
 }
 
 func (p *chunkExprParser) skipSpace() {
@@ -135,7 +143,7 @@ func (p *chunkExprParser) consume(token string) bool {
 // separator or brace that follows a function body or an arrow.
 func (p *chunkExprParser) atEnd() bool {
 	p.skipSpace()
-	return p.pos >= len(p.src) || strings.ContainsRune(",;})", rune(p.src[p.pos]))
+	return p.pos >= len(p.src) || strings.ContainsRune(p.terminators, rune(p.src[p.pos]))
 }
 
 func (p *chunkExprParser) or() *chunkExpr {
