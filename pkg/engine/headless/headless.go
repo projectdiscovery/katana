@@ -247,6 +247,8 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	if err != nil {
 		return err
 	}
+
+	found := newFoundRows(func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) })
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -299,10 +301,9 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 			}
 
 			// Register the real (intercepted) request URL before parsing the
-			// response body for additional discoveries. This ensures that real
-			// results with full response data always take priority over
-			// synthetic Request-only entries produced by performAdditionalAnalysis.
-			isUnique := h.isUniqueURL(dedupScope, rr.Request.URL)
+			// response body, so that a page linking to itself is not also
+			// found as a Request-only entry by performAdditionalAnalysis.
+			isUnique := h.registerFetched(dedupScope, rr.Request.URL)
 
 			// Always run additional analysis regardless of uniqueness so we
 			// don't miss URL discoveries embedded in a response body that the
@@ -317,18 +318,9 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 				if agents > 1 {
 					labelAgent(req, a.label)
 				}
-				if err := h.writeResult(req); err != nil {
-					h.logger.Debug("failed to write navigation result",
-						slog.String("url", func() string {
-							if req != nil && req.Request != nil {
-								return req.Request.URL
-							}
-							return ""
-						}()),
-						slog.String("error", err.Error()),
-					)
-				}
 			}
+
+			found.add(navigationRequests)
 
 			if !isUnique {
 				return
@@ -417,6 +409,9 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		headlessCrawler.Close()
 	}()
 
+	// Write the held found rows before Close, also when Crawl fails.
+	defer found.flush()
+
 	if err = headlessCrawler.Crawl(URL); err != nil {
 		return err
 	}
@@ -439,6 +434,24 @@ func (h *Headless) Close() error {
 		h.debugger.Close()
 	}
 	return nil
+}
+
+// writeUnfetched writes the results in found whose URL the browser did not
+// fetch. A fetched URL already has a row that carries its response.
+func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
+	for _, result := range found {
+		if h.options.UniqueFilter.HasURL(h.fetchedKey(dedupScope, result.Request.URL)) {
+			continue
+		}
+
+		err := h.writeResult(result)
+		if err != nil {
+			h.logger.Debug("failed to write navigation result",
+				slog.String("url", result.Request.URL),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
 }
 
 func (h *Headless) reportBlock(resp *http.Response, requested string) {
@@ -482,6 +495,29 @@ func agentDiagnosticsDir(baseDir string, index int, label string) string {
 // isUniqueURL reports whether rawURL is new within dedupScope, the prefix that
 // keeps the results of each crawl identity apart.
 func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
+	return h.options.UniqueFilter.UniqueURL(h.dedupKey(dedupScope, rawURL))
+}
+
+// registerFetched records that the browser fetched rawURL and reports whether
+// it is new within dedupScope, like isUniqueURL. The record is exact: unlike
+// the dedup key, it does not change as the similarity trie learns.
+func (h *Headless) registerFetched(dedupScope, rawURL string) bool {
+	h.options.UniqueFilter.UniqueURL(h.fetchedKey(dedupScope, rawURL))
+
+	return h.isUniqueURL(dedupScope, rawURL)
+}
+
+// fetchedKey is the key under which registerFetched records rawURL.
+func (h *Headless) fetchedKey(dedupScope, rawURL string) string {
+	if h.options.Options.IgnoreQueryParams {
+		rawURL = utils.ReplaceAllQueryParam(rawURL, "")
+	}
+
+	return "fetched\x00" + dedupScope + rawURL
+}
+
+// dedupKey is the key rawURL is deduplicated by within dedupScope.
+func (h *Headless) dedupKey(dedupScope, rawURL string) string {
 	dedupKey := rawURL
 	if h.options.Options.IgnoreQueryParams {
 		dedupKey = utils.ReplaceAllQueryParam(dedupKey, "")
@@ -489,7 +525,8 @@ func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
 	if h.options.Options.FilterSimilar {
 		dedupKey = utils.FingerprintURL(dedupKey, h.trieFor(dedupScope))
 	}
-	return h.options.UniqueFilter.UniqueURL(dedupScope + dedupKey)
+
+	return dedupScope + dedupKey
 }
 
 // trieFor returns the similarity trie of dedupScope. The empty scope, a crawl
@@ -533,7 +570,16 @@ func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope strin
 
 	navigationRequests := make([]*output.Result, 0)
 	for _, resp := range newNavigations {
-		if !h.isUniqueURL(dedupScope, resp.URL) {
+		// Skip a URL the browser fetched, or one similar to a fetched URL: the
+		// fetch has its own row. This only keeps fetched URLs out of the held
+		// rows; writeUnfetched checks again, as a URL can be fetched after it is
+		// found. Report each other found URL once, under a key kept apart from
+		// the fetched one so that finding a URL does not drop the row of its
+		// later fetch.
+		key := h.dedupKey(dedupScope, resp.URL)
+		if h.options.UniqueFilter.HasURL(h.fetchedKey(dedupScope, resp.URL)) ||
+			h.options.UniqueFilter.HasURL(key) ||
+			!h.options.UniqueFilter.UniqueURL("found\x00"+key) {
 			continue
 		}
 		navigationRequests = append(navigationRequests, &output.Result{
