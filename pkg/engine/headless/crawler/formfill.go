@@ -183,13 +183,15 @@ var repairInvalidFieldsJS = fmt.Sprintf(`() => {
 		if (!el.willValidate || el.validity.valid) continue;
 		const v = el.validity;
 		if (v.tooShort) {
-			// a page can ask for any minlength; a value past the cap stays invalid
-			el.value = el.value.padEnd(Math.min(el.minLength, %d), el.value || "a");
-		} else if (v.tooLong) {
-			let cut = el.value.slice(0, el.maxLength);
-			// do not keep half of a surrogate pair
-			if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-			el.value = cut;
+			// Only a value typed into the field is length checked, so this is a
+			// field the crawler filled; tooLong never shows up, as Chrome stops
+			// typing at maxlength. Any value set from script passes the length
+			// check, so the padding is for the server, up to a cap, as a page
+			// can ask for any minlength. A padded value that breaks the pattern
+			// is undone: the typed value, set again from script, passes too.
+			const typed = el.value;
+			el.value = typed.padEnd(Math.min(el.minLength, %d), typed || "a");
+			if (el.validity.patternMismatch) el.value = typed;
 		} else if ((v.rangeUnderflow || v.rangeOverflow || v.stepMismatch) && (el.type === "number" || el.type === "range")) {
 			// min is the step base and always valid; without it use defaultValue
 			// if finite, else 0, clamped to the highest aligned step below max

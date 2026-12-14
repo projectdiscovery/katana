@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/brianvoe/gofakeit/v7"
 	"github.com/projectdiscovery/gologger"
@@ -189,13 +190,12 @@ func typedValue(semantic string) string {
 // matchPattern keeps value when it satisfies the html pattern attribute and
 // otherwise generates one that does. Patterns RE2 cannot parse are ignored.
 func matchPattern(pattern, value string) string {
-	anchored := "^(?:" + pattern + ")$"
-	re, err := regexp.Compile(anchored)
+	re, err := compilePattern(pattern)
 	if err != nil || (value != "" && re.MatchString(value)) {
 		return value
 	}
 	// a fixed seed keeps the generated value stable across runs
-	generated := gofakeit.New(1).Regex(anchored)
+	generated := gofakeit.New(1).Regex(re.String())
 	if !re.MatchString(generated) {
 		return value
 	}
@@ -208,9 +208,12 @@ const MaxFillLength = 4096
 
 // fitLength pads or cuts value to the minlength and maxlength attributes:
 // a browser will not submit a form with a field outside them.
+// The lengths are counted in UTF-16 code units, as browsers count them, so a
+// character outside the BMP counts twice.
 func fitLength(attributes mapsutil.OrderedMap[string, string], value string) string {
 	runes := []rune(value)
-	if minLength, ok := lengthAttribute(attributes, "minlength"); ok && len(runes) < minLength {
+	units := utf16Length(runes)
+	if minLength, ok := lengthAttribute(attributes, "minlength"); ok && units < minLength {
 		minLength = min(minLength, MaxFillLength)
 		pad := []rune(value)
 		if len(pad) == 0 {
@@ -219,14 +222,28 @@ func fitLength(attributes mapsutil.OrderedMap[string, string], value string) str
 		if len(pad) == 0 {
 			pad = []rune("a")
 		}
-		for len(runes) < minLength {
-			runes = append(runes, pad[len(runes)%len(pad)])
+		for i := 0; units < minLength; i++ {
+			r := pad[i%len(pad)]
+			runes = append(runes, r)
+			units += utf16.RuneLen(r)
 		}
 	}
-	if maxLength, ok := lengthAttribute(attributes, "maxlength"); ok && len(runes) > maxLength {
-		runes = runes[:maxLength]
+	if maxLength, ok := lengthAttribute(attributes, "maxlength"); ok {
+		// a pair is dropped whole, never split
+		for units > maxLength {
+			units -= utf16.RuneLen(runes[len(runes)-1])
+			runes = runes[:len(runes)-1]
+		}
 	}
 	return string(runes)
+}
+
+func utf16Length(runes []rune) int {
+	units := 0
+	for _, r := range runes {
+		units += utf16.RuneLen(r)
+	}
+	return units
 }
 
 func lengthAttribute(attributes mapsutil.OrderedMap[string, string], name string) (int, bool) {
@@ -248,8 +265,14 @@ func patternAllows(attributes mapsutil.OrderedMap[string, string], value string)
 	if !ok {
 		return true
 	}
-	re, err := regexp.Compile("^(?:" + pattern + ")$")
+	re, err := compilePattern(pattern)
 	return err == nil && re.MatchString(value)
+}
+
+// compilePattern compiles an html pattern attribute, which must match the
+// whole value. Patterns RE2 cannot parse return an error.
+func compilePattern(pattern string) (*regexp.Regexp, error) {
+	return regexp.Compile("^(?:" + pattern + ")$")
 }
 
 func askDecider(ctx context.Context, d decider.Decider, input FormInput) string {

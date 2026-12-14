@@ -46,6 +46,10 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 				<input type="text" name="short" value="abc" minlength="10" required>
 				<button type="submit">Go</button>
 			</form>
+			<form id="shortpattern" action="/shortpattern" method="post">
+				<input type="text" name="pin" minlength="4" pattern="[0-9]{2}">
+				<button type="submit">Go</button>
+			</form>
 			<form id="step" action="/step" method="post">
 				<input type="number" name="n" min="0" max="1" step="0.3">
 				<button type="submit">Go</button>
@@ -70,7 +74,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	page, err := l.GetPageFromPool()
 	require.NoError(t, err)
 	t.Cleanup(func() { l.PutBrowserToPool(page) })
-	for _, id := range []string{"length", "tooshort", "step", "maxstep"} {
+	for _, id := range []string{"length", "tooshort", "shortpattern", "step", "maxstep"} {
 		// bounded: a navigation that never settles must fail the test, not hang it
 		loading := page.Timeout(20 * time.Second)
 		require.NoError(t, loading.Navigate(srv.URL+"/"))
@@ -83,9 +87,15 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 		}, 30*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
 	}
 
+	// a late second submit of any form must fail the test too
+	time.Sleep(time.Second)
 	mu.Lock()
+	for _, id := range []string{"length", "tooshort", "shortpattern", "step", "maxstep"} {
+		require.Equal(t, 1, posts["/"+id], "form %q was submitted more than once", id)
+	}
 	require.GreaterOrEqual(t, len(postedValues["/length"].Get("code")), 10)
 	require.GreaterOrEqual(t, len(postedValues["/tooshort"].Get("short")), 10)
+	require.Regexp(t, `^[0-9]{2}$`, postedValues["/shortpattern"].Get("pin"), "padding that breaks the pattern is undone")
 	require.Equal(t, "0", postedValues["/step"].Get("n"))
 	require.Equal(t, "0", postedValues["/maxstep"].Get("m"))
 	mu.Unlock()

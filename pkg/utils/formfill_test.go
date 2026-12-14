@@ -692,3 +692,19 @@ func TestFormInputChoiceKeepsItsOwnValue(t *testing.T) {
 	plan, _ := result.Get("plan")
 	require.Equal(t, "pro", plan)
 }
+
+// Browsers count minlength and maxlength in UTF-16 code units, so a
+// character outside the BMP counts twice and is never cut in half.
+func TestFitLengthCountsUTF16Units(t *testing.T) {
+	attrs := func(kv ...string) mapsutil.OrderedMap[string, string] {
+		m := mapsutil.NewOrderedMap[string, string]()
+		for i := 0; i < len(kv); i += 2 {
+			m.Set(kv[i], kv[i+1])
+		}
+		return m
+	}
+	require.Equal(t, "a😀", fitLength(attrs("maxlength", "3"), "a😀b"))
+	require.Equal(t, "a", fitLength(attrs("maxlength", "2"), "a😀b"), "a surrogate pair is dropped whole")
+	require.Equal(t, "😀😀", fitLength(attrs("minlength", "4"), "😀"))
+	require.Equal(t, "😀😀", fitLength(attrs("minlength", "3"), "😀"), "padding stops once the length is reached")
+}
