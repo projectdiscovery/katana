@@ -631,6 +631,22 @@ func TestViteMapDepsParser(t *testing.T) {
 		}
 	})
 
+	t.Run("entries pointing to different bases leave it unknown", func(t *testing.T) {
+		resp := response("https://example.com/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["chunks/x-1.js","assets/chunks/y-2.js"])))=>i.map(i=>d[i]);`
+		require.Empty(t, viteMapDepsParser(resp))
+	})
+
+	t.Run("an escaped folder name stays escaped", func(t *testing.T) {
+		require.Contains(t, urls(viteMapDepsParser(response("https://example.com/docs%23v1/assets/chunks/main.js", "application/javascript"))), "https://example.com/docs%23v1/assets/chunks/a-1.js")
+	})
+
+	t.Run("an escaped entry is decoded, not lost", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","./b\u002d2.js"])))=>i.map(i=>d[i]);`
+		require.Contains(t, urls(viteMapDepsParser(resp)), "https://example.com/docs/assets/chunks/b-2.js")
+	})
+
 	t.Run("unknown base leaves the map to the regex parsers", func(t *testing.T) {
 		resp := response("https://example.com/docs/main.js", "application/javascript")
 		require.Empty(t, viteMapDepsParser(resp))

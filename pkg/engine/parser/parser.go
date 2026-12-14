@@ -1336,7 +1336,8 @@ func viteDeps(resp *navigation.Response) (base string, deps []string, spans [][2
 		return "", nil, nil, false
 	}
 	deps, spans = utils.ViteMapDeps(resp.Body)
-	base, ok = viteBase(resp.Resp.Request.URL.Path, deps)
+	// the escaped path, so a %23 in a folder name stays a path character
+	base, ok = viteBase(resp.Resp.Request.URL.EscapedPath(), deps)
 	return base, deps, spans, ok
 }
 
@@ -1376,18 +1377,26 @@ func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigat
 
 // viteBase finds the app base from the bundle's own path: a bundle in
 // /docs/assets/chunks/ listing assets/chunks/x.js means a base of /docs/.
+// Entries that point to different bases leave it unknown.
 func viteBase(scriptPath string, deps []string) (string, bool) {
 	scriptDir := scriptPath[:strings.LastIndex(scriptPath, "/")+1]
+	base := ""
 	for _, dep := range deps {
 		i := strings.LastIndex(dep, "/")
 		if i < 0 || !utils.IsBaseRelativeViteDep(dep) {
 			continue
 		}
-		if depDir := dep[:i+1]; strings.HasSuffix(scriptDir, "/"+depDir) {
-			return strings.TrimSuffix(scriptDir, depDir), true
+		depDir := dep[:i+1]
+		if !strings.HasSuffix(scriptDir, "/"+depDir) {
+			continue
 		}
+		candidate := strings.TrimSuffix(scriptDir, depDir)
+		if base != "" && base != candidate {
+			return "", false
+		}
+		base = candidate
 	}
-	return "", false
+	return base, base != ""
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its

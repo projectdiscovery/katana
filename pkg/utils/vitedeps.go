@@ -20,7 +20,8 @@ func ViteMapDeps(body string) (deps []string, spans [][2]int) {
 	}
 	for _, loc := range viteMapDepsRegex.FindAllStringSubmatchIndex(body, -1) {
 		spans = append(spans, [2]int{loc[2], loc[3]})
-		for _, match := range viteDepRegex.FindAllStringSubmatch(body[loc[2]:loc[3]], -1) {
+		// decoded first, as an entry the extractor skipped would still be blanked
+		for _, match := range viteDepRegex.FindAllStringSubmatch(unescapeURLChars(body[loc[2]:loc[3]]), -1) {
 			deps = append(deps, match[1]+match[2])
 		}
 	}
