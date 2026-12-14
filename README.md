@@ -668,6 +668,8 @@ Option to enable JavaScript file parsing + crawling the endpoints discovered in 
 
 When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
+In a Vite bundle, the files listed in `__vite__mapDeps` resolve against the app base, not the bundle's folder.
+
 ```
 katana -u https://tesla.com -jc
 ```

@@ -1317,11 +1317,68 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		return
 	}
 
+	baseRelative := baseRelativeViteDeps(resp.Body)
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
+		if baseRelative[item] {
+			continue
+		}
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
+}
+
+// baseRelativeViteDeps returns the __vite__mapDeps entries that resolve
+// against the app base. viteMapDepsParser places them; read as ordinary
+// paths they would resolve against the bundle's folder, which is wrong.
+func baseRelativeViteDeps(body string) map[string]bool {
+	set := map[string]bool{}
+	for _, dep := range utils.ViteMapDeps(body) {
+		if utils.IsBaseRelativeViteDep(dep) {
+			set[dep] = true
+		}
+	}
+	return set
+}
+
+// viteMapDepsParser queues the files a Vite bundle lists in __vite__mapDeps.
+func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	script := resp.Resp.Request.URL
+	source := script.String()
+	deps := utils.ViteMapDeps(resp.Body)
+	base := viteBase(script.Path, deps)
+	for _, dep := range deps {
+		target := dep
+		if utils.IsBaseRelativeViteDep(dep) {
+			target = base + dep
+		}
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "vite-mapdeps", resp))
+	}
+	return
+}
+
+// viteBase finds the app base from the bundle's own path: a bundle in
+// /docs/assets/chunks/ listing assets/chunks/x.js means a base of /docs/.
+// Without such an entry the base is Vite's default, /.
+func viteBase(scriptPath string, deps []string) string {
+	scriptDir := scriptPath[:strings.LastIndex(scriptPath, "/")+1]
+	for _, dep := range deps {
+		i := strings.LastIndex(dep, "/")
+		if i < 0 || !utils.IsBaseRelativeViteDep(dep) {
+			continue
+		}
+		if depDir := dep[:i+1]; strings.HasSuffix(scriptDir, "/"+depDir) {
+			return strings.TrimSuffix(scriptDir, depDir)
+		}
+	}
+	return "/"
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its
@@ -1465,8 +1522,12 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 
+	baseRelative := baseRelativeViteDeps(resp.Body)
 	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
 	for _, item := range endpoints {
+		if baseRelative[item] {
+			continue
+		}
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
 	return

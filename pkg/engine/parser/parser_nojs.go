@@ -27,6 +27,7 @@ func (p *Parser) InitWithOptions(options *Options) {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileSourceMapParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileRegexParser})
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
 	}

@@ -583,6 +583,34 @@ func TestScriptParsers(t *testing.T) {
 	})
 }
 
+func TestViteMapDepsParser(t *testing.T) {
+	const body = `import("./b.2.js");const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a.1.js","./b.2.js","assets/style.3.css"])))=>i.map(i=>d[i]);`
+	bundle := func(rawURL string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{"application/javascript"}}}, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+
+	require.Equal(t, []string{
+		"https://example.com/docs/assets/chunks/a.1.js",
+		"https://example.com/docs/assets/chunks/b.2.js",
+		"https://example.com/docs/assets/style.3.css",
+	}, urls(viteMapDepsParser(bundle("https://example.com/docs/assets/chunks/main.js"))), "one base for the bundle, found from its path")
+	require.Contains(t, urls(viteMapDepsParser(bundle("https://example.com/js/main.js"))), "https://example.com/assets/chunks/a.1.js", "without a match the base is /")
+
+	for _, got := range [][]string{
+		urls(scriptJSFileRegexParser(bundle("https://example.com/docs/assets/chunks/main.js"))),
+		urls(bodyScrapeEndpointsParser(bundle("https://example.com/docs/assets/chunks/main.js"))),
+	} {
+		require.NotContains(t, got, "https://example.com/docs/assets/chunks/assets/chunks/a.1.js", "a base-relative entry is not read against the bundle folder")
+	}
+}
+
 func TestSourceMapParsers(t *testing.T) {
 	jsResp := func(rawURL, body string, header http.Header) *navigation.Response {
 		parsed, _ := urlutil.Parse(rawURL)
