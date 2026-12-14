@@ -40,6 +40,11 @@ func TestParseNextBuildManifest(t *testing.T) {
 	})
 }
 
+func TestParseNextBuildManifestSortedPagesAfterDynamicRoute(t *testing.T) {
+	routes, _ := ParseNextBuildManifest(`self.__BUILD_MANIFEST={"/":["static/chunks/a.js"],sortedPages:["/","/post/[id]",'/z',"/zz"]}`)
+	require.Equal(t, []string{"/", "/z", "/zz"}, routes)
+}
+
 func TestIsNextBuildManifest(t *testing.T) {
 	require.True(t, IsNextBuildManifest("/_next/static/a11e4f97/_buildManifest.js"))
 	require.True(t, IsNextBuildManifest("/docs/_next/static/x/_buildManifest.js"))
