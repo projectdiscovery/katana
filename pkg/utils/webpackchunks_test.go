@@ -1,0 +1,49 @@
+package utils
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestWebpackChunks(t *testing.T) {
+	t.Run("arrow form with a name map", func(t *testing.T) {
+		body := `r.p="/_next/",r.u=e=>"static/chunks/"+(({810:"491293b7"})[e]||e)+"."+({121:"aa87",810:"586b"})[e]+".js",r.miniCssF=e=>"static/css/x.css"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"static/chunks/121.aa87.js", "static/chunks/491293b7.586b.js"}, files)
+		require.Equal(t, "/_next/", publicPath)
+		require.True(t, ok)
+	})
+
+	t.Run("function form", func(t *testing.T) {
+		body := `s.u=function(e){return(({72:"card"})[e]||e)+"."+({72:"fb8d",9:"0a1b"})[e]+".js"},s.p="https://cdn.example.com/app/"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"card.fb8d.js", "9.0a1b.js"}, files)
+		require.Equal(t, "https://cdn.example.com/app/", publicPath)
+		require.True(t, ok)
+	})
+
+	t.Run("unparenthesized maps and numeric values", func(t *testing.T) {
+		files, _, _ := WebpackChunks(`n.u=e=>({3794:"ios"}[e]||e)+".chunk."+{13:"1045ef",3794:123}[e]+".js"`)
+		require.Equal(t, []string{"13.chunk.1045ef.js", "ios.chunk.123.js"}, files)
+	})
+
+	t.Run("publicPath set from a global is not trusted", func(t *testing.T) {
+		body := `s.u=function(e){return e+"."+{1:"ab"}[e]+".js"},s.p="";setup(function(){s.p=window.__public_path__})`
+		files, _, ok := WebpackChunks(body)
+		require.Equal(t, []string{"1.ab.js"}, files)
+		require.False(t, ok)
+	})
+
+	t.Run("another object's p is not the publicPath", func(t *testing.T) {
+		_, _, ok := WebpackChunks(`o.p=2;s.u=e=>e+".js"`)
+		require.False(t, ok)
+	})
+
+	t.Run("a shape it does not know yields nothing", func(t *testing.T) {
+		files, _, _ := WebpackChunks(`r.u=e=>lookup(e)+".js"`)
+		require.Empty(t, files)
+		files, _, _ = WebpackChunks(`var x = 1;`)
+		require.Empty(t, files)
+	})
+}
