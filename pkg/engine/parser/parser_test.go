@@ -602,6 +602,8 @@ func TestWebpackChunkParser(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
 		chunks("https://example.com/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on the crawled host")
 	require.Empty(t, chunks("https://cdn.example.net/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on another host")
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/static/chunks/runtime.js", "example.com", "/assets/"), "a usable publicPath wins over the runtime folder")
 
 	parsed, _ := urlutil.Parse("https://example.com/site.css")
 	require.Empty(t, webpackChunkParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, "/")}))

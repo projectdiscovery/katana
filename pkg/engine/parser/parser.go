@@ -1346,8 +1346,8 @@ func webpackChunkParser(resp *navigation.Response) (navigationRequests []*naviga
 }
 
 // webpackChunkURL places a chunk file, trusting in order: an absolute
-// publicPath; the runtime sitting in the chunk's own folder, as on an asset
-// CDN; a root-relative publicPath on the crawled host. Anything else, such as
+// publicPath; a root-relative publicPath on the crawled host; the runtime
+// sitting in the chunk's own folder, as on an asset CDN. Anything else, such as
 // a publicPath set from a global at run time, cannot be placed.
 func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, literal bool) string {
 	origin := script.Scheme + "://" + script.Host
@@ -1357,15 +1357,15 @@ func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, lit
 	if literal && strings.HasPrefix(publicPath, "//") {
 		return script.Scheme + ":" + publicPath + file
 	}
+	if literal && strings.HasPrefix(publicPath, "/") && (rootHostname == "" || strings.EqualFold(script.Hostname(), rootHostname)) {
+		return origin + publicPath + file
+	}
 	if i := strings.LastIndex(file, "/"); i >= 0 {
 		fileDir := file[:i+1]
 		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
 		if strings.HasSuffix(scriptDir, "/"+fileDir) {
 			return origin + strings.TrimSuffix(scriptDir, fileDir) + file
 		}
-	}
-	if literal && strings.HasPrefix(publicPath, "/") && (rootHostname == "" || strings.EqualFold(script.Hostname(), rootHostname)) {
-		return origin + publicPath + file
 	}
 	return ""
 }

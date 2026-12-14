@@ -31,7 +31,8 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	}
 	p := &chunkExprParser{src: body[loc[1]:], param: param}
 	expr := p.or()
-	if p.failed || expr == nil {
+	// a prefix of a longer expression, such as a ternary, is not the filename
+	if p.failed || expr == nil || !p.atEnd() {
 		return nil, "", false
 	}
 	ids := map[string]bool{}
@@ -49,13 +50,14 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	// any assignment that is not a plain string, such as one read from a
 	// global at run time, makes the literal unreliable
 	assignments := regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(runtime)+`\.p\s*=([^=])`).FindAllStringSubmatchIndex(body, -1)
-	literal := regexp.MustCompile(`^\s*"([^"]*)"`)
+	// the whole right-hand side must be one literal, not "x"+window.prefix
+	literal := regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})\n]|$)`)
 	for _, a := range assignments {
 		match := literal.FindStringSubmatch(body[a[2]:])
 		if match == nil {
 			return files, "", false
 		}
-		publicPath = match[1]
+		publicPath = match[1] + match[2]
 	}
 	return files, publicPath, len(assignments) > 0
 }
@@ -127,6 +129,13 @@ func (p *chunkExprParser) consume(token string) bool {
 		return true
 	}
 	return false
+}
+
+// atEnd reports whether the expression ends here, as it does before the
+// separator or brace that follows a function body or an arrow.
+func (p *chunkExprParser) atEnd() bool {
+	p.skipSpace()
+	return p.pos >= len(p.src) || strings.ContainsRune(",;})", rune(p.src[p.pos]))
 }
 
 func (p *chunkExprParser) or() *chunkExpr {

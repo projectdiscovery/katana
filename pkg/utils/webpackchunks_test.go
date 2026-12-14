@@ -40,6 +40,22 @@ func TestWebpackChunks(t *testing.T) {
 		require.False(t, ok)
 	})
 
+	t.Run("single-quoted publicPath", func(t *testing.T) {
+		_, publicPath, ok := WebpackChunks(`r.u=e=>e+".js",r.p='https://cdn.example/assets/'`)
+		require.True(t, ok)
+		require.Equal(t, "https://cdn.example/assets/", publicPath)
+	})
+
+	t.Run("publicPath built from a literal and a global is not trusted", func(t *testing.T) {
+		_, _, ok := WebpackChunks(`r.u=e=>e+".js",r.p="https://cdn.example/assets/"+window.prefix`)
+		require.False(t, ok)
+	})
+
+	t.Run("a prefix of a longer expression yields nothing", func(t *testing.T) {
+		files, _, _ := WebpackChunks(`r.u=e=>({7:"ab"})[e]?e+".js":e+".mjs",r.p="/assets/"`)
+		require.Empty(t, files)
+	})
+
 	t.Run("a shape it does not know yields nothing", func(t *testing.T) {
 		files, _, _ := WebpackChunks(`r.u=e=>lookup(e)+".js"`)
 		require.Empty(t, files)
