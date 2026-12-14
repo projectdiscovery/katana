@@ -11,18 +11,20 @@ var (
 )
 
 // ViteMapDeps returns the files a Vite bundle lists in __vite__mapDeps, the
-// chunks and styles its dynamic imports preload. An entry that starts with
-// ./ or ../ is relative to the bundle, any other to the app base.
-func ViteMapDeps(body string) (deps []string) {
+// chunks and styles its dynamic imports preload, and the byte spans of those
+// lists in body. An entry that starts with ./ or ../ is relative to the
+// bundle, any other to the app base.
+func ViteMapDeps(body string) (deps []string, spans [][2]int) {
 	if !strings.Contains(body, "__vite__mapDeps") {
-		return nil
+		return nil, nil
 	}
-	for _, list := range viteMapDepsRegex.FindAllStringSubmatch(body, -1) {
-		for _, match := range viteDepRegex.FindAllStringSubmatch(list[1], -1) {
+	for _, loc := range viteMapDepsRegex.FindAllStringSubmatchIndex(body, -1) {
+		spans = append(spans, [2]int{loc[2], loc[3]})
+		for _, match := range viteDepRegex.FindAllStringSubmatch(body[loc[2]:loc[3]], -1) {
 			deps = append(deps, match[1]+match[2])
 		}
 	}
-	return deps
+	return deps, spans
 }
 
 // IsBaseRelativeViteDep reports whether a __vite__mapDeps entry is relative

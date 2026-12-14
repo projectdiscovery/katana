@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/katana/pkg/utils"
+
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/decider"
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -584,10 +586,10 @@ func TestScriptParsers(t *testing.T) {
 }
 
 func TestViteMapDepsParser(t *testing.T) {
-	const body = `import("./b.2.js");const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a.1.js","./b.2.js","assets/style.3.css"])))=>i.map(i=>d[i]);`
-	bundle := func(rawURL string) *navigation.Response {
+	const body = `import("./b-2.js");const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","./b-2.js","assets/style-3.css"])))=>i.map(i=>d[i]);new URL("assets/chunks/a-1.js",import.meta.url)`
+	response := func(rawURL, contentType string) *navigation.Response {
 		parsed, _ := urlutil.Parse(rawURL)
-		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{"application/javascript"}}}, Body: body}
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{contentType}}}, Body: body}
 	}
 	urls := func(requests []*navigation.Request) (got []string) {
 		for _, req := range requests {
@@ -595,20 +597,51 @@ func TestViteMapDepsParser(t *testing.T) {
 		}
 		return got
 	}
-
-	require.Equal(t, []string{
-		"https://example.com/docs/assets/chunks/a.1.js",
-		"https://example.com/docs/assets/chunks/b.2.js",
-		"https://example.com/docs/assets/style.3.css",
-	}, urls(viteMapDepsParser(bundle("https://example.com/docs/assets/chunks/main.js"))), "one base for the bundle, found from its path")
-	require.Contains(t, urls(viteMapDepsParser(bundle("https://example.com/js/main.js"))), "https://example.com/assets/chunks/a.1.js", "without a match the base is /")
-
-	for _, got := range [][]string{
-		urls(scriptJSFileRegexParser(bundle("https://example.com/docs/assets/chunks/main.js"))),
-		urls(bodyScrapeEndpointsParser(bundle("https://example.com/docs/assets/chunks/main.js"))),
-	} {
-		require.NotContains(t, got, "https://example.com/docs/assets/chunks/assets/chunks/a.1.js", "a base-relative entry is not read against the bundle folder")
+	count := func(got []string, want string) (n int) {
+		for _, u := range got {
+			if u == want {
+				n++
+			}
+		}
+		return n
 	}
+	require.Contains(t, utils.ExtractRelativeEndpoints(body), "assets/chunks/a-1.js", "the extractor sees the entry, so the exclusion below is exercised")
+
+	t.Run("base from the bundle path", func(t *testing.T) {
+		require.Equal(t, []string{
+			"https://example.com/docs/assets/chunks/a-1.js",
+			"https://example.com/docs/assets/chunks/b-2.js",
+			"https://example.com/docs/assets/style-3.css",
+		}, urls(viteMapDepsParser(response("https://example.com/docs/assets/chunks/main.js", "application/javascript"))))
+	})
+
+	t.Run("regex parsers skip only the map", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+			// the new URL() outside the map is still read against the bundle
+			require.Equal(t, 1, count(got, "https://example.com/docs/assets/chunks/assets/chunks/a-1.js"))
+		}
+	})
+
+	t.Run("the map alone yields no bundle-relative reading", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = strings.Split(body, "new URL(")[0]
+		for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+			require.NotContains(t, got, "https://example.com/docs/assets/chunks/assets/chunks/a-1.js")
+		}
+	})
+
+	t.Run("unknown base leaves the map to the regex parsers", func(t *testing.T) {
+		resp := response("https://example.com/docs/main.js", "application/javascript")
+		require.Empty(t, viteMapDepsParser(resp))
+		require.Contains(t, urls(scriptJSFileRegexParser(resp)), "https://example.com/docs/assets/chunks/a-1.js")
+	})
+
+	t.Run("an inline map in html is left to the body scraper", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/index.html", "text/html")
+		require.Empty(t, viteMapDepsParser(resp))
+		require.Contains(t, urls(bodyScrapeEndpointsParser(resp)), "https://example.com/docs/assets/chunks/assets/chunks/a-1.js")
+	})
 }
 
 func TestSourceMapParsers(t *testing.T) {

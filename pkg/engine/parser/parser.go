@@ -1317,43 +1317,53 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		return
 	}
 
-	baseRelative := baseRelativeViteDeps(resp.Body)
-	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
+	endpointsItems := utils.ExtractRelativeEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
-		if baseRelative[item] {
-			continue
-		}
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
 }
 
-// baseRelativeViteDeps returns the __vite__mapDeps entries that resolve
-// against the app base. viteMapDepsParser places them; read as ordinary
-// paths they would resolve against the bundle's folder, which is wrong.
-func baseRelativeViteDeps(body string) map[string]bool {
-	set := map[string]bool{}
-	for _, dep := range utils.ViteMapDeps(body) {
-		if utils.IsBaseRelativeViteDep(dep) {
-			set[dep] = true
+// viteDeps reads the __vite__mapDeps lists of a JavaScript response and the
+// app base they resolve against. ok is false when the base cannot be told
+// from the bundle path; the lists are then left to the ordinary parsers.
+func viteDeps(resp *navigation.Response) (base string, deps []string, spans [][2]int, ok bool) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return "", nil, nil, false
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return "", nil, nil, false
+	}
+	deps, spans = utils.ViteMapDeps(resp.Body)
+	base, ok = viteBase(resp.Resp.Request.URL.Path, deps)
+	return base, deps, spans, ok
+}
+
+// withoutViteDeps blanks the __vite__mapDeps lists viteMapDepsParser places,
+// as their base-relative entries read against the bundle's folder are wrong.
+// Equal strings elsewhere in the body are kept.
+func withoutViteDeps(resp *navigation.Response) string {
+	_, _, spans, ok := viteDeps(resp)
+	if !ok {
+		return resp.Body
+	}
+	body := []byte(resp.Body)
+	for _, span := range spans {
+		for i := span[0]; i < span[1]; i++ {
+			body[i] = ' '
 		}
 	}
-	return set
+	return string(body)
 }
 
 // viteMapDepsParser queues the files a Vite bundle lists in __vite__mapDeps.
 func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	if resp.Resp == nil || resp.Resp.Request == nil {
+	base, deps, _, ok := viteDeps(resp)
+	if !ok {
 		return
 	}
-	path := strings.ToLower(resp.Resp.Request.URL.Path)
-	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
-		return
-	}
-	script := resp.Resp.Request.URL
-	source := script.String()
-	deps := utils.ViteMapDeps(resp.Body)
-	base := viteBase(script.Path, deps)
+	source := resp.Resp.Request.URL.String()
 	for _, dep := range deps {
 		target := dep
 		if utils.IsBaseRelativeViteDep(dep) {
@@ -1366,8 +1376,7 @@ func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigat
 
 // viteBase finds the app base from the bundle's own path: a bundle in
 // /docs/assets/chunks/ listing assets/chunks/x.js means a base of /docs/.
-// Without such an entry the base is Vite's default, /.
-func viteBase(scriptPath string, deps []string) string {
+func viteBase(scriptPath string, deps []string) (string, bool) {
 	scriptDir := scriptPath[:strings.LastIndex(scriptPath, "/")+1]
 	for _, dep := range deps {
 		i := strings.LastIndex(dep, "/")
@@ -1375,10 +1384,10 @@ func viteBase(scriptPath string, deps []string) string {
 			continue
 		}
 		if depDir := dep[:i+1]; strings.HasSuffix(scriptDir, "/"+depDir) {
-			return strings.TrimSuffix(scriptDir, depDir)
+			return strings.TrimSuffix(scriptDir, depDir), true
 		}
 	}
-	return "/"
+	return "", false
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its
@@ -1522,12 +1531,8 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 
-	baseRelative := baseRelativeViteDeps(resp.Body)
-	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
+	endpoints := utils.ExtractBodyEndpoints(withoutViteDeps(resp))
 	for _, item := range endpoints {
-		if baseRelative[item] {
-			continue
-		}
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
 	return
