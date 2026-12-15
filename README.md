@@ -396,6 +396,8 @@ Headless mode hooks internal headless calls to handle HTTP requests/responses di
 
 Headless crawling is optional and can be enabled using `-headless` option.
 
+In headless mode, katana also visits the client-side routes that Angular, Vue Router and React Router apps declare in their scripts, so a page that no link on screen leads to is still crawled. Routes with parameters, such as `/user/:id`, are skipped.
+
 Here are other headless CLI options -
 
 ```console

@@ -56,6 +56,7 @@ type Crawler struct {
 	loggedIn          bool
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
+	spaRoutes   spaRoutes
 }
 
 type Options struct {
@@ -180,13 +181,22 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger = slog.Default()
 	}
 
+	var crawler *Crawler
+	requestCallback := func(result *output.Result) {
+		if crawler != nil {
+			crawler.spaRoutes.collect(result, opts.ScopeValidator)
+		}
+		if opts.RequestCallback != nil {
+			opts.RequestCallback(result)
+		}
+	}
 	launcher, err := browser.NewLauncher(browser.LauncherOptions{
 		UseInstalledChrome:  opts.UseInstalledChrome,
 		ChromiumPath:        opts.ChromiumPath,
 		MaxBrowsers:         opts.MaxBrowsers,
 		PageMaxTimeout:      opts.PageMaxTimeout,
 		ShowBrowser:         opts.ShowBrowser,
-		RequestCallback:     opts.RequestCallback,
+		RequestCallback:     requestCallback,
 		Interactive:         opts.Interactive,
 		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
@@ -229,7 +239,7 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger.Info("Diagnostics enabled", slog.String("directory", directory))
 	}
 
-	crawler := &Crawler{
+	crawler = &Crawler{
 		launcher:      launcher,
 		options:       opts,
 		logger:        opts.Logger,
@@ -655,6 +665,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	}
 
 	linkBase := c.linkBase(page, pageState.URL)
+	// route loads go first: they need nothing on screen, while a dialog over the
+	// page can fail every click and stop the crawl before it reaches them
+	navigations = append(c.spaRouteActions(page, pageState.URL), navigations...)
 	for _, nav := range navigations {
 		key := navigationKey(nav)
 		if _, ok := c.uniqueActions[key]; ok {
