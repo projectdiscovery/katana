@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -1322,6 +1323,47 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
+}
+
+// graphQLOperationParser posts the queries a script holds to the GraphQL
+// endpoint the same script names, as GraphQL over HTTP JSON bodies, so each
+// operation reaches the output with a body a fuzzer can work on. A script that
+// names no endpoint is skipped rather than guessed at.
+func graphQLOperationParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil {
+		return
+	}
+	contentType := resp.Resp.Header.Get("Content-Type")
+	if !strings.HasSuffix(resp.Resp.Request.URL.Path, ".js") && !strings.Contains(contentType, "javascript") {
+		return
+	}
+	operations := utils.GraphQLOperations(resp.Body)
+	if len(operations) == 0 {
+		return
+	}
+	endpoint, ok := utils.GraphQLEndpoint(resp.Body)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, operation := range operations {
+		body, err := json.Marshal(graphQLRequestBody{Query: operation.Query, OperationName: operation.Name, Variables: operation.Variables})
+		if err != nil {
+			continue
+		}
+		req := navigation.NewScriptNavigationRequestURL(endpoint, source, "graphql", "query", resp)
+		req.Method = http.MethodPost
+		req.Body = string(body)
+		req.Headers = map[string]string{"Content-Type": "application/json"}
+		navigationRequests = append(navigationRequests, req)
+	}
+	return
+}
+
+type graphQLRequestBody struct {
+	Query         string         `json:"query"`
+	OperationName string         `json:"operationName"`
+	Variables     map[string]any `json:"variables"`
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its

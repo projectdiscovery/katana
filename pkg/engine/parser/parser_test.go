@@ -694,6 +694,32 @@ func TestOpenAPISpecParser(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationParser(t *testing.T) {
+	jsResp := func(rawURL, contentType, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{contentType}}}, Body: body}
+	}
+	const bundle = `a.uri="/api/graphql";q("query viewer($id: ID!) { node(id: $id) { id } }");m("mutation drop { drop }")`
+
+	t.Run("a query is posted to the endpoint the script names", func(t *testing.T) {
+		requests := graphQLOperationParser(jsResp("https://app.example/assets/main.js", "", bundle))
+		require.Len(t, requests, 1)
+		require.Equal(t, http.MethodPost, requests[0].Method)
+		require.Equal(t, "https://app.example/api/graphql", requests[0].URL)
+		require.Equal(t, `{"query":"query viewer($id: ID!) { node(id: $id) { id } }","operationName":"viewer","variables":{"id":"1"}}`, requests[0].Body)
+		require.Equal(t, map[string]string{"Content-Type": "application/json"}, requests[0].Headers)
+		require.Equal(t, "graphql", requests[0].Tag)
+		require.Equal(t, "query", requests[0].Attribute)
+		require.Equal(t, "https://app.example/assets/main.js", requests[0].Source)
+	})
+
+	t.Run("no endpoint in the script, or not a script, queues nothing", func(t *testing.T) {
+		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/assets/chunk.js", "", `q("query viewer { me { id } }")`)))
+		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/page", "text/html", bundle)))
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "text/javascript", bundle)), 1)
+	})
+}
+
 func TestRegexBodyParsers(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
 	t.Run("regexbody", func(t *testing.T) {

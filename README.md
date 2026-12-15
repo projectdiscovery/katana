@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **GraphQL** queries found in JavaScript are posted to the endpoint the script names (`-jc`; mutations and subscriptions are skipped)
  - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
