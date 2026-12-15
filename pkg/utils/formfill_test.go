@@ -586,28 +586,21 @@ func TestFormInputFillHonorsLengthLimits(t *testing.T) {
 	defer func() { FormData = original }()
 	FormData = DefaultFormFillData
 
-	attrs := func(kv ...string) mapsutil.OrderedMap[string, string] {
-		m := mapsutil.NewOrderedMap[string, string]()
-		for i := 0; i < len(kv); i += 2 {
-			m.Set(kv[i], kv[i+1])
-		}
-		return m
-	}
 	inputs := []FormInput{
-		{Name: "code", Type: "text", Attributes: attrs("minlength", "10")},
-		{Name: "pin", Type: "text", Attributes: attrs("maxlength", "4")},
-		{Name: "both", Type: "text", Attributes: attrs("minlength", "8", "maxlength", "8")},
-		{Name: "bad", Type: "text", Attributes: attrs("minlength", "x", "maxlength", "-1")},
-		{Name: "digits", Type: "text", Attributes: attrs("pattern", "[0-9]{3}", "minlength", "5")},
-		{Name: "kept", Type: "text", Value: "abc", Attributes: attrs("minlength", "10")},
-		{Name: "huge", Type: "text", Attributes: attrs("minlength", "2147483647")},
-		{Name: "mail", Type: "email", Attributes: attrs("maxlength", "5")},
-		{Name: "phone", Type: "tel", Attributes: attrs("maxlength", "4")},
-		{Name: "when", Type: "date", Attributes: attrs("maxlength", "4")},
-		{Name: "searchq", Type: "search", Attributes: attrs("minlength", "10")},
-		{Name: "secret", Type: "password", Attributes: attrs("maxlength", "8")},
-		{Name: "bare", Type: "", Attributes: attrs("minlength", "10")},
-		{Name: "jspat", Type: "text", Attributes: attrs("pattern", "(?=x)", "minlength", "10")},
+		{Name: "code", Type: "text", Attributes: formAttrs("minlength", "10")},
+		{Name: "pin", Type: "text", Attributes: formAttrs("maxlength", "4")},
+		{Name: "both", Type: "text", Attributes: formAttrs("minlength", "8", "maxlength", "8")},
+		{Name: "bad", Type: "text", Attributes: formAttrs("minlength", "x", "maxlength", "-1")},
+		{Name: "digits", Type: "text", Attributes: formAttrs("pattern", "[0-9]{3}", "minlength", "5")},
+		{Name: "kept", Type: "text", Value: "abc", Attributes: formAttrs("minlength", "10")},
+		{Name: "huge", Type: "text", Attributes: formAttrs("minlength", "2147483647")},
+		{Name: "mail", Type: "email", Attributes: formAttrs("maxlength", "5")},
+		{Name: "phone", Type: "tel", Attributes: formAttrs("maxlength", "4")},
+		{Name: "when", Type: "date", Attributes: formAttrs("maxlength", "4")},
+		{Name: "searchq", Type: "search", Attributes: formAttrs("minlength", "10")},
+		{Name: "secret", Type: "password", Attributes: formAttrs("maxlength", "8")},
+		{Name: "bare", Type: "", Attributes: formAttrs("minlength", "10")},
+		{Name: "jspat", Type: "text", Attributes: formAttrs("pattern", "(?=x)", "minlength", "10")},
 	}
 	data := FormInputFillSuggestions(inputs)
 
@@ -696,15 +689,16 @@ func TestFormInputChoiceKeepsItsOwnValue(t *testing.T) {
 // Browsers count minlength and maxlength in UTF-16 code units, so a
 // character outside the BMP counts twice and is never cut in half.
 func TestFitLengthCountsUTF16Units(t *testing.T) {
-	attrs := func(kv ...string) mapsutil.OrderedMap[string, string] {
-		m := mapsutil.NewOrderedMap[string, string]()
-		for i := 0; i < len(kv); i += 2 {
-			m.Set(kv[i], kv[i+1])
-		}
-		return m
+	require.Equal(t, "a😀", fitLength(formAttrs("maxlength", "3"), "a😀b"))
+	require.Equal(t, "a", fitLength(formAttrs("maxlength", "2"), "a😀b"), "a surrogate pair is dropped whole")
+	require.Equal(t, "😀😀", fitLength(formAttrs("minlength", "4"), "😀"))
+	require.Equal(t, "😀😀", fitLength(formAttrs("minlength", "3"), "😀"), "padding stops once the length is reached")
+}
+
+func formAttrs(kv ...string) mapsutil.OrderedMap[string, string] {
+	m := mapsutil.NewOrderedMap[string, string]()
+	for i := 0; i < len(kv); i += 2 {
+		m.Set(kv[i], kv[i+1])
 	}
-	require.Equal(t, "a😀", fitLength(attrs("maxlength", "3"), "a😀b"))
-	require.Equal(t, "a", fitLength(attrs("maxlength", "2"), "a😀b"), "a surrogate pair is dropped whole")
-	require.Equal(t, "😀😀", fitLength(attrs("minlength", "4"), "😀"))
-	require.Equal(t, "😀😀", fitLength(attrs("minlength", "3"), "😀"), "padding stops once the length is reached")
+	return m
 }
