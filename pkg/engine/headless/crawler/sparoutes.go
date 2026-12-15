@@ -100,14 +100,14 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	if value, err := browserPage.Eval(`() => document.baseURI`); err == nil {
 		baseURI = baseOrPage(value.Value.Str(), pageURL)
 	}
-	return c.spaRoutes.actions(routes, pageURL, baseURI)
+	return c.spaRoutes.actions(c.options.AllowDestructiveActions, routes, pageURL, baseURI)
 }
 
 // actions resolves routes into page loads not queued before. An app that
 // routes on the hash shows it in the URL of the page it rendered (/#/ or
 // /#/home), so its routes go after #/; any other app's routes resolve against
 // the document base, as its router does.
-func (r *spaRoutes) actions(routes []string, pageURL, baseURI string) []*types.Action {
+func (r *spaRoutes) actions(allowDestructive bool, routes []string, pageURL, baseURI string) []*types.Action {
 	page, err := url.Parse(pageURL)
 	if err != nil {
 		return nil
@@ -122,6 +122,10 @@ func (r *spaRoutes) actions(routes []string, pageURL, baseURI string) []*types.A
 		// a link to a logout page is never followed, and neither is its route;
 		// the route is matched, as the path of a hash route URL is only "/"
 		if logoutPattern.MatchString(route) {
+			continue
+		}
+		// the gate for links reads the URL path, and a hash route is not in it
+		if !allowDestructive && isDestructiveURL("/"+route) {
 			continue
 		}
 		var target *url.URL

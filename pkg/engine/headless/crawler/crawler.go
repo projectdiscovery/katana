@@ -626,6 +626,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			c.logger.Debug("Skipping navigation collection - current page is out of scope",
 				slog.String("url", pageState.URL),
 			)
+			// routes from this page's scripts belong to an app the crawl does
+			// not explore; left pending, the next page would resolve them
+			c.spaRoutes.drain()
 			if c.crawlQueue.Size() == 0 {
 				return ErrNoCrawlingAction
 			}
@@ -639,6 +642,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		if err := c.crawlGraph.AddPageState(*pageState); err != nil {
 			return err
 		}
+		// dropped rather than resolved against a later page; a page like this
+		// one was crawled before and loaded the same scripts first
+		c.spaRoutes.drain()
 		c.logger.Debug("Skipping navigation collection - explosion budget exhausted",
 			slog.String("url", pageState.URL),
 			slog.Uint64("simhash", pageState.SimHash),

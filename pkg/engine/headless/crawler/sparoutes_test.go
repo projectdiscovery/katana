@@ -42,12 +42,21 @@ func TestSPARoutesActions(t *testing.T) {
 
 	var routes spaRoutes
 	require.Equal(t, []string{"https://app.example/#/settings", "https://app.example/#/admin/users"},
-		inputs(routes.actions([]string{"settings", "logout", "admin/users", "account/sign-out"}, "https://app.example/#/home", "https://app.example/")),
+		inputs(routes.actions(false, []string{"settings", "logout", "admin/users", "account/sign-out"}, "https://app.example/#/home", "https://app.example/")),
 		"hash routes go after #/, and logout routes are skipped")
-	require.Empty(t, routes.actions([]string{"settings"}, "https://app.example/#/", "https://app.example/"), "a target already queued is not queued again")
+	require.Empty(t, routes.actions(false, []string{"settings"}, "https://app.example/#/", "https://app.example/"), "a target already queued is not queued again")
 
 	require.Equal(t, []string{"https://app.example/one/settings", "https://app.example/two/settings"},
-		append(inputs(routes.actions([]string{"settings"}, "https://app.example/one/", "https://app.example/one/")),
-			inputs(routes.actions([]string{"settings"}, "https://app.example/two/x", "https://app.example/two/"))...),
+		append(inputs(routes.actions(false, []string{"settings"}, "https://app.example/one/", "https://app.example/one/")),
+			inputs(routes.actions(false, []string{"settings"}, "https://app.example/two/x", "https://app.example/two/"))...),
 		"one route name in two apps is two pages, resolved against each document base")
+
+	var guarded spaRoutes
+	require.Equal(t, []string{"https://app.example/#/account"},
+		inputs(guarded.actions(false, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
+		"a destructive route is refused like a destructive link")
+	var allowed spaRoutes
+	require.Equal(t, []string{"https://app.example/#/account", "https://app.example/#/account/delete"},
+		inputs(allowed.actions(true, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
+		"-allow-destructive-actions loads it, and logout stays skipped")
 }
