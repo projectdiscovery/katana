@@ -22,6 +22,7 @@ type KnownFiles struct {
 	limit      *requestLimit
 	robots     *robotsTxtCrawler
 	git        *gitIndexCrawler
+	dsStore    *dsStoreCrawler
 	wellKnown  *wellKnownCrawler
 }
 
@@ -57,6 +58,9 @@ func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
 	if k.git != nil {
 		k.git.maxBodySize = maxBodySize
 	}
+	if k.dsStore != nil {
+		k.dsStore.maxBodySize = maxBodySize
+	}
 	if k.wellKnown != nil {
 		k.wellKnown.maxBodySize = maxBodySize
 	}
@@ -91,6 +95,9 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	case "git":
 		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
+	case "dsstore":
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 	case "wellknown":
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
@@ -98,10 +105,13 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
-		// git and the well-known files go before sitemap.xml: a missing
-		// sitemap is an error, and the first error ends RequestWithContext
+		// git, .DS_Store and the well-known files go before sitemap.xml: a
+		// missing sitemap is an error, and the first error ends
+		// RequestWithContext
 		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
