@@ -122,7 +122,13 @@ type chunkExprParser struct {
 	pos         int
 	param       string
 	failed      bool
+	nodes       int
 }
+
+// maxChunkExprNodes is far above the handful of nodes a webpack filename
+// expression has; the cap stops a hostile script from nesting ( past the stack
+// limit or growing a + chain that eval copies for every chunk id
+const maxChunkExprNodes = 64
 
 func (p *chunkExprParser) skipSpace() {
 	for p.pos < len(p.src) && strings.ContainsRune(" \t\r\n", rune(p.src[p.pos])) {
@@ -163,6 +169,10 @@ func (p *chunkExprParser) concat() *chunkExpr {
 }
 
 func (p *chunkExprParser) primary() *chunkExpr {
+	if p.nodes++; p.nodes > maxChunkExprNodes {
+		p.failed = true
+		return nil
+	}
 	p.skipSpace()
 	if p.pos >= len(p.src) {
 		p.failed = true

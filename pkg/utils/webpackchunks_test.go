@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -72,4 +74,22 @@ func TestWebpackChunks(t *testing.T) {
 		files, _, _ = WebpackChunks(`var x = 1;`)
 		require.Empty(t, files)
 	})
+}
+
+func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {
+	var ids strings.Builder
+	for i := 0; i < 2000; i++ {
+		ids.WriteString(`,` + strings.Repeat("1", 1) + `0` + string(rune('0'+i%10)) + `:"a"`)
+	}
+	chain := `a.u=e=>{1:"a"` + ids.String() + `}[e]` + strings.Repeat(`+"x"`, 20000) + `;`
+	start := time.Now()
+	files, _, ok := WebpackChunks(chain)
+	require.Less(t, time.Since(start), time.Second)
+	require.False(t, ok)
+	require.Zero(t, len(files))
+
+	nested := `a.u=e=>` + strings.Repeat("(", 100000) + `"x"` + strings.Repeat(")", 100000) + `;`
+	files, _, ok = WebpackChunks(nested)
+	require.False(t, ok)
+	require.Zero(t, len(files))
 }
