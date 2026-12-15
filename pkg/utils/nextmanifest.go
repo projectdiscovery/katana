@@ -15,6 +15,7 @@ var (
 	// a bare identifier is a value devalue hoisted into a parameter; it is
 	// skipped, so the entries after it are still read
 	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)'|[A-Za-z_$][\w$]*)\s*(,|\])`)
+	nextManifestRewriteRegex     = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*["'](/[^"'\s]*)["']`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -28,7 +29,8 @@ func IsNextBuildManifest(path string) bool {
 
 // ParseNextBuildManifest returns the page routes and the chunk and CSS files
 // a Next.js _buildManifest.js names. Both the plain object form and the
-// minified function form keep these as string literals. Dynamic routes such
+// minified function form keep these as string literals. Literal rewrite
+// source and destination paths count as routes too. Dynamic routes such
 // as /post/[id] are left out, as they need a value to be requested.
 func ParseNextBuildManifest(body string) (routes, assets []string) {
 	// Next.js 15 serializes the manifest with devalue, which writes "/" as \u002F
@@ -58,6 +60,12 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 			if match[3] == "]" {
 				break
 			}
+		}
+	}
+	// a rewrite path with :param, (group) or * is a pattern, not a URL
+	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
+		if !strings.ContainsAny(match[1], ":(*") {
+			addRoute(match[1])
 		}
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
