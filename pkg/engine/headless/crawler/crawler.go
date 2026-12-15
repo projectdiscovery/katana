@@ -614,6 +614,12 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 	pageState.OriginID = currentPageHash
+	// a URL loads from any page, so its state hangs off the blank one; chaining
+	// it to the page open before would make every replay to it load that page
+	// and all the URLs loaded before it first
+	if action.Type == types.ActionTypeLoadURL {
+		pageState.OriginID = emptyPageHash
+	}
 
 	if c.options.ScopeValidator != nil {
 		if !c.options.ScopeValidator(pageState.URL) {
