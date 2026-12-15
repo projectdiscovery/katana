@@ -655,6 +655,7 @@ func TestViteMapDepsParser(t *testing.T) {
 
 	t.Run("an inline map in html is left to the body scraper", func(t *testing.T) {
 		resp := response("https://example.com/docs/assets/chunks/index.html", "text/html")
+		resp.Body = strings.Split(body, "new URL(")[0]
 		require.Empty(t, viteMapDepsParser(resp))
 		require.Contains(t, urls(bodyScrapeEndpointsParser(resp)), "https://example.com/docs/assets/chunks/assets/chunks/a-1.js")
 	})

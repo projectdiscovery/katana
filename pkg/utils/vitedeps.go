@@ -6,7 +6,8 @@ import (
 )
 
 var (
-	viteMapDepsRegex = regexp.MustCompile(`__vite__mapDeps\s*=\s*\([^)]*?\.f\s*=\s*\[([^\]]*)\]`)
+	// Vite 5.0 and early 5.1 store the list on __vite__mapDeps.viteFileDeps
+	viteMapDepsRegex = regexp.MustCompile(`__vite__mapDeps(?:\s*=\s*\([^)]*?\.f|\.viteFileDeps)\s*=\s*\[([^\]]*)\]`)
 	viteDepRegex     = regexp.MustCompile(`"([^"\\]+)"|'([^'\\]+)'`)
 )
 
