@@ -140,6 +140,10 @@ func (r *spaRoutes) actions(allowDestructive bool, routes []string, pageURL, bas
 				continue
 			}
 			target = base.ResolveReference(ref)
+			// the base can name a destructive path that the route does not
+			if !allowDestructive && isDestructiveURL(target.String()) {
+				continue
+			}
 		}
 		if !r.newTarget(target.String()) {
 			continue

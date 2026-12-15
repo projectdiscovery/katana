@@ -59,4 +59,7 @@ func TestSPARoutesActions(t *testing.T) {
 	require.Equal(t, []string{"https://app.example/#/account", "https://app.example/#/account/delete"},
 		inputs(allowed.actions(true, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
 		"-allow-destructive-actions loads it, and logout stays skipped")
+	var underBase spaRoutes
+	require.Empty(t, underBase.actions(false, []string{"confirm"}, "https://app.example/account/delete/", "https://app.example/account/delete/"),
+		"a route under a destructive base is refused")
 }
