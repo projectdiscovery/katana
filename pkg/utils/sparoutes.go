@@ -8,6 +8,8 @@ import (
 // spaRouteRegex matches a path literal followed by a key only route configs
 // use. "path" alone also names cookie, fetch and SVG options, so the key after
 // it is what marks an Angular, Vue Router or React Router route.
+var spaChildrenKeyRegex = regexp.MustCompile(`\bchildren\s*:\s*$`)
+
 var spaRouteRegex = regexp.MustCompile("\\bpath\\s*:\\s*(?:\"([^\"\\\\\\n]*)\"|'([^'\\\\\\n]*)'|`([^`\\\\\\n]*)`)\\s*,\\s*(" +
 	// Angular
 	"component|loadComponent|loadChildren|redirectTo|children|canActivate|canActivateChild|canDeactivate|canMatch|canLoad|pathMatch|title|resolve|outlet|providers|runGuardsAndResolvers|" +
@@ -38,13 +40,14 @@ func SPARoutes(body string) []string {
 	var routes []string
 	seen := map[string]bool{}
 	nester := newRouteNester()
-	pos := matches[0][0]
+	// from the start, so a children array whose owner the regex missed is seen
+	pos := 0
 	for _, loc := range matches {
 		nester.scan(body, pos, loc[0])
 		pos = loc[1]
 		path := spanText(body, loc[2], loc[3]) + spanText(body, loc[4], loc[5]) + spanText(body, loc[6], loc[7])
-		route := nester.route(path)
-		if route == "" || seen[route] || strings.ContainsAny(route, ":*?#()[] ") || strings.Contains(route, "//") {
+		route, ok := nester.route(path)
+		if !ok || route == "" || strings.Contains(route, "${") || seen[route] || strings.ContainsAny(route, ":*?#()[] ") || strings.Contains(route, "//") {
 			continue
 		}
 		seen[route] = true
@@ -65,9 +68,13 @@ func spanText(s string, start, end int) string {
 
 // routeFrame is an open { or [ between route matches. A children array carries
 // the joined path of the route that owns it, and every frame inside inherits it.
+// A children array whose owner was not recognized as a route is orphaned: its
+// routes have an unknown prefix, and would be wrong URLs without it.
 type routeFrame struct {
-	prefix string
-	route  string
+	prefix   string
+	route    string
+	named    bool
+	orphaned bool
 }
 
 // routeNester follows bracket depth across the text between route matches, so
@@ -88,6 +95,21 @@ func (n *routeNester) top() *routeFrame {
 func (n *routeNester) scan(body string, from, to int) {
 	for i := from; i < to; i++ {
 		switch c := body[i]; c {
+		case '/':
+			// a brace in a comment is not a closer
+			if i+1 < to && body[i+1] == '*' {
+				end := strings.Index(body[i+2:to], "*/")
+				if end < 0 {
+					return
+				}
+				i += end + 3
+			} else if i+1 < to && body[i+1] == '/' {
+				end := strings.IndexByte(body[i:to], '\n')
+				if end < 0 {
+					return
+				}
+				i += end
+			}
 		case '"', '\'', '`':
 			for i++; i < to && body[i] != c; i++ {
 				if body[i] == '\\' {
@@ -95,13 +117,14 @@ func (n *routeNester) scan(body string, from, to int) {
 				}
 			}
 		case '{':
-			n.frames = append(n.frames, routeFrame{prefix: n.top().prefix})
+			n.frames = append(n.frames, routeFrame{prefix: n.top().prefix, orphaned: n.top().orphaned})
 		case '[':
-			prefix := n.top().prefix
-			if strings.HasSuffix(strings.TrimRight(body[max(0, i-32):i], " \t\n"), "children:") {
-				prefix = n.top().route
+			frame := routeFrame{prefix: n.top().prefix, orphaned: n.top().orphaned}
+			if spaChildrenKeyRegex.MatchString(body[max(0, i-32):i]) {
+				frame.prefix = n.top().route
+				frame.orphaned = frame.orphaned || !n.top().named
 			}
-			n.frames = append(n.frames, routeFrame{prefix: prefix})
+			n.frames = append(n.frames, frame)
 		case '}', ']':
 			// the scan starts inside the first route's object, so the outermost
 			// closers belong to frames it never saw open
@@ -115,8 +138,8 @@ func (n *routeNester) scan(body string, from, to int) {
 }
 
 // route records path as the route of the object being read and returns it
-// joined to its parent.
-func (n *routeNester) route(path string) string {
+// joined to its parent, or false when the parent is unknown.
+func (n *routeNester) route(path string) (string, bool) {
 	route := strings.TrimPrefix(path, "/")
 	if !strings.HasPrefix(path, "/") && n.top().prefix != "" {
 		if route == "" {
@@ -126,5 +149,6 @@ func (n *routeNester) route(path string) string {
 		}
 	}
 	n.top().route = route
-	return route
+	n.top().named = true
+	return route, !n.top().orphaned || strings.HasPrefix(path, "/")
 }

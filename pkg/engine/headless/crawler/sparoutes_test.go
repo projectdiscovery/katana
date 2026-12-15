@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/stretchr/testify/require"
@@ -24,9 +25,29 @@ func TestSPARoutesCollect(t *testing.T) {
 	routes.collect(result("https://app.example/bundle", "text/javascript; charset=utf-8", `[{path:"b",component:B},{path:"c",component:C}]`), inScope)
 	routes.collect(result("https://cdn.other.example/main.js", "application/javascript", `[{path:"foreign",component:F}]`), inScope)
 	routes.collect(result("https://app.example/", "text/html", `<script>[{path:"inline",component:I}]</script>`), inScope)
-	require.Equal(t, []string{"a", "b", "c"}, routes.drain(), "routes come from in-scope scripts, each once")
+	require.Equal(t, []string{"a", "b", "b", "c"}, routes.drain(), "routes come from in-scope scripts")
 	require.Empty(t, routes.drain())
 
-	routes.collect(result("https://app.example/late.mjs", "", `[{path:"d",component:D},{path:"a",component:A}]`), inScope)
-	require.Equal(t, []string{"d"}, routes.drain(), "a route already queued is not queued again")
+	routes.collect(result("https://app.example/main.js", "", config), inScope)
+	require.Empty(t, routes.drain(), "a script already read is not read again")
+}
+
+func TestSPARoutesActions(t *testing.T) {
+	inputs := func(actions []*types.Action) (got []string) {
+		for _, action := range actions {
+			got = append(got, action.Input)
+		}
+		return got
+	}
+
+	var routes spaRoutes
+	require.Equal(t, []string{"https://app.example/#/settings", "https://app.example/#/admin/users"},
+		inputs(routes.actions([]string{"settings", "logout", "admin/users", "account/sign-out"}, "https://app.example/#/home", "https://app.example/")),
+		"hash routes go after #/, and logout routes are skipped")
+	require.Empty(t, routes.actions([]string{"settings"}, "https://app.example/#/", "https://app.example/"), "a target already queued is not queued again")
+
+	require.Equal(t, []string{"https://app.example/one/settings", "https://app.example/two/settings"},
+		append(inputs(routes.actions([]string{"settings"}, "https://app.example/one/", "https://app.example/one/")),
+			inputs(routes.actions([]string{"settings"}, "https://app.example/two/x", "https://app.example/two/"))...),
+		"one route name in two apps is two pages, resolved against each document base")
 }

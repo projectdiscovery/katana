@@ -17,6 +17,20 @@ func TestSPARoutes(t *testing.T) {
 		require.Equal(t, []string{"privacy-security", "privacy-security/privacy-policy", "privacy-security/change-password", "basket", "home", "a", "a/b"}, SPARoutes(body))
 	})
 
+	t.Run("children of a route that was not recognized are skipped, not lifted to the top", func(t *testing.T) {
+		body := "[{path:`admin`,data:{},children:[{path:`settings`,component:S}]},{path:`home`,component:H}]"
+		require.Equal(t, []string{"home"}, SPARoutes(body))
+	})
+
+	t.Run("comments and spacing do not break nesting", func(t *testing.T) {
+		body := "[{path:`admin`,component:A,/* } */children : [{path:`settings`,component:S}]},{path:`a`,component:A, // ]\nchildren:[{path:`b`,component:B}]}]"
+		require.Equal(t, []string{"admin", "admin/settings", "a", "a/b"}, SPARoutes(body))
+	})
+
+	t.Run("an interpolated template path is not static", func(t *testing.T) {
+		require.Equal(t, []string{"settings"}, SPARoutes("[{path:`user/${id}`,component:A},{path:`settings`,component:S}]"))
+	})
+
 	t.Run("vue", func(t *testing.T) {
 		body := `const r=createRouter({history:h(),routes:[{path:"/",name:"home",component:H},{path:"/about",name:"about",component:()=>import("./About-1.js")},{path:'/user/:id',component:U},{path:"/:pathMatch(.*)*",component:N}]})`
 		require.Equal(t, []string{"about"}, SPARoutes(body))

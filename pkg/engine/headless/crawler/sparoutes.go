@@ -15,9 +15,13 @@ import (
 // spaRoutes holds the client-side routes found in the scripts the browser
 // loaded. A route that no link on the page names is otherwise never visited,
 // as clicking only reaches what the current view renders.
+// Scripts are read once per URL, as each page load fetches the bundle again.
+// Routes are not deduplicated by name: the same name in two apps resolves to
+// two pages, so the crawl loop deduplicates the resolved targets instead.
 type spaRoutes struct {
 	mu      sync.Mutex
-	seen    map[string]struct{}
+	scripts map[string]struct{}
+	targets map[string]struct{}
 	pending []string
 }
 
@@ -30,22 +34,38 @@ func (r *spaRoutes) collect(result *output.Result, inScope func(string) bool) {
 	if inScope != nil && !inScope(result.Request.URL) {
 		return
 	}
+	r.mu.Lock()
+	if _, read := r.scripts[result.Request.URL]; read {
+		r.mu.Unlock()
+		return
+	}
+	if r.scripts == nil {
+		r.scripts = make(map[string]struct{})
+	}
+	r.scripts[result.Request.URL] = struct{}{}
+	r.mu.Unlock()
+
 	routes := katanautils.SPARoutes(result.Response.Body)
 	if len(routes) == 0 {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.seen == nil {
-		r.seen = make(map[string]struct{})
+	r.pending = append(r.pending, routes...)
+}
+
+// newTarget records target and reports whether it was not queued before.
+func (r *spaRoutes) newTarget(target string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.targets[target]; ok {
+		return false
 	}
-	for _, route := range routes {
-		if _, ok := r.seen[route]; ok {
-			continue
-		}
-		r.seen[route] = struct{}{}
-		r.pending = append(r.pending, route)
+	if r.targets == nil {
+		r.targets = make(map[string]struct{})
 	}
+	r.targets[target] = struct{}{}
+	return true
 }
 
 func (r *spaRoutes) drain() []string {
@@ -70,22 +90,27 @@ func isScriptResponse(result *output.Result) bool {
 	return ext == ".js" || ext == ".mjs"
 }
 
-// spaRouteActions turns the routes found so far into page loads. An app that
-// routes on the hash shows it in the URL of the page it rendered (/#/ or
-// /#/home), so its routes go after #/; any other app's routes resolve against
-// the document base, as its router does.
+// spaRouteActions turns the routes found so far into page loads.
 func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL string) []*types.Action {
 	routes := c.spaRoutes.drain()
 	if len(routes) == 0 {
 		return nil
 	}
-	page, err := url.Parse(pageURL)
-	if err != nil {
-		return nil
-	}
 	baseURI := pageURL
 	if value, err := browserPage.Eval(`() => document.baseURI`); err == nil {
 		baseURI = baseOrPage(value.Value.Str(), pageURL)
+	}
+	return c.spaRoutes.actions(routes, pageURL, baseURI)
+}
+
+// actions resolves routes into page loads not queued before. An app that
+// routes on the hash shows it in the URL of the page it rendered (/#/ or
+// /#/home), so its routes go after #/; any other app's routes resolve against
+// the document base, as its router does.
+func (r *spaRoutes) actions(routes []string, pageURL, baseURI string) []*types.Action {
+	page, err := url.Parse(pageURL)
+	if err != nil {
+		return nil
 	}
 	base, err := url.Parse(baseURI)
 	if err != nil {
@@ -94,6 +119,11 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	hashRouted := strings.HasPrefix(page.Fragment, "/")
 	actions := make([]*types.Action, 0, len(routes))
 	for _, route := range routes {
+		// a link to a logout page is never followed, and neither is its route;
+		// the route is matched, as the path of a hash route URL is only "/"
+		if logoutPattern.MatchString(route) {
+			continue
+		}
 		var target *url.URL
 		if hashRouted {
 			routed := *page
@@ -106,6 +136,9 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 				continue
 			}
 			target = base.ResolveReference(ref)
+		}
+		if !r.newTarget(target.String()) {
+			continue
 		}
 		actions = append(actions, &types.Action{Type: types.ActionTypeLoadURL, Input: target.String()})
 	}
