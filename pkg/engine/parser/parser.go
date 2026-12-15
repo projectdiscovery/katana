@@ -88,7 +88,8 @@ func NewResponseParser() *Parser {
 		// API description parsers
 		{contentParser, openAPISpecParser},
 		{contentParser, wsdlParser},
-		{contentParser, soapServiceParser},
+		// reads only the URL, so it runs on a service that answers with no body
+		{headerParser, soapServiceParser},
 
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},

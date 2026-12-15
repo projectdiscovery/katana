@@ -69,6 +69,23 @@ func TestWSDLLocations(t *testing.T) {
 		}, locations)
 	})
 
+	t.Run("an operation joins only the address of a port that uses its binding", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">` +
+			`<wsdl:binding name="A" type="tns:A"><wsdl:operation name="GetA"><http:operation location="/GetA"/></wsdl:operation></wsdl:binding>` +
+			`<wsdl:binding name="B" type="tns:B"><wsdl:operation name="GetB"><http:operation location="/GetB"/></wsdl:operation></wsdl:binding>` +
+			`<wsdl:service name="S">` +
+			`<wsdl:port name="PA" binding="tns:A"><http:address location="https://x.example/a"/></wsdl:port>` +
+			`<wsdl:port name="PB" binding="tns:B"><http:address location="https://x.example/b"/></wsdl:port>` +
+			`<wsdl:port name="PA2" binding="A"><http:address location="https://x.example/a2"/></wsdl:port>` +
+			`</wsdl:service></wsdl:definitions>`
+		locations, ok := WSDLLocations(body)
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"https://x.example/a", "https://x.example/b", "https://x.example/a2",
+			"https://x.example/a/GetA", "https://x.example/b/GetB", "https://x.example/a2/GetA",
+		}, locations)
+	})
+
 	t.Run("wsdl 2.0", func(t *testing.T) {
 		body := `<description xmlns="http://www.w3.org/ns/wsdl" targetNamespace="http://x.example/"><service name="S" interface="tns:I"><endpoint name="E" binding="tns:B" address="https://x.example/soap"/></service></description>`
 		locations, ok := WSDLLocations(body)

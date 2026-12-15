@@ -721,6 +721,11 @@ func TestWSDLParsers(t *testing.T) {
 		require.Empty(t, wsdlParser(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
 	})
 
+	t.Run("an empty service response still asks for its wsdl", func(t *testing.T) {
+		requests := NewResponseParser().ParseResponse(newResp("https://billing.example/Billing.svc", 500, ""))
+		require.Contains(t, urls(requests), "https://billing.example/Billing.svc?wsdl")
+	})
+
 	t.Run("a service asks for its wsdl", func(t *testing.T) {
 		require.Equal(t, []string{"https://shop.example/svc/Orders.asmx?wsdl"}, urls(soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", 200, "help page"))))
 		require.Equal(t, []string{"https://billing.example/Billing.SVC?wsdl"}, urls(soapServiceParser(newResp("https://billing.example/Billing.SVC", 500, ""))))

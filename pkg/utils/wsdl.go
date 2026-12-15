@@ -36,9 +36,12 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			locations = append(locations, location)
 		}
 	}
-	// an http:operation location is relative to the http:address of the port,
-	// which comes after the binding that holds the operation
-	var httpAddresses, httpOperations []string
+	// an http:operation location is relative to the http:address of each port
+	// that uses its binding, and the ports come after the bindings
+	type httpAddress struct{ binding, location string }
+	var httpAddresses []httpAddress
+	httpOperations := map[string][]string{}
+	var binding, portBinding string
 
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	decoder.Strict = false
@@ -48,6 +51,15 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 		if err != nil {
 			break
 		}
+		if end, isEnd := token.(xml.EndElement); isEnd && end.Name.Space == wsdl11Namespace {
+			switch end.Name.Local {
+			case "binding":
+				binding = ""
+			case "port":
+				portBinding = ""
+			}
+			continue
+		}
 		element, isStart := token.(xml.StartElement)
 		if !isStart {
 			continue
@@ -55,21 +67,27 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 		name := element.Name
 		if root {
 			root = false
-			if !(name.Local == "definitions" && name.Space == wsdl11Namespace) && !(name.Local == "description" && name.Space == wsdl20Namespace) {
+			isWSDL11 := name.Local == "definitions" && name.Space == wsdl11Namespace
+			isWSDL20 := name.Local == "description" && name.Space == wsdl20Namespace
+			if !isWSDL11 && !isWSDL20 {
 				return nil, false
 			}
 			ok = true
 			continue
 		}
 		switch {
+		case name.Local == "binding" && name.Space == wsdl11Namespace:
+			binding = xmlAttr(element, "name")
+		case name.Local == "port" && name.Space == wsdl11Namespace:
+			portBinding = localName(xmlAttr(element, "binding"))
 		case name.Local == "address" && wsdlAddressNamespaces[name.Space]:
 			location := xmlAttr(element, "location")
 			if name.Space == wsdlHTTPBinding {
-				httpAddresses = append(httpAddresses, location)
+				httpAddresses = append(httpAddresses, httpAddress{binding: portBinding, location: location})
 			}
 			add(location)
 		case name.Local == "operation" && name.Space == wsdlHTTPBinding:
-			httpOperations = append(httpOperations, xmlAttr(element, "location"))
+			httpOperations[binding] = append(httpOperations[binding], xmlAttr(element, "location"))
 		case name.Local == "import" && name.Space == wsdl11Namespace:
 			add(xmlAttr(element, "location"))
 		case (name.Local == "import" || name.Local == "include") && (name.Space == xsdNamespace || name.Space == wsdl20Namespace):
@@ -80,16 +98,24 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 		}
 	}
 	for _, address := range httpAddresses {
-		if address == "" {
+		if address.location == "" {
 			continue
 		}
-		for _, operation := range httpOperations {
+		for _, operation := range httpOperations[address.binding] {
 			if operation != "" {
-				add(strings.TrimSuffix(address, "/") + "/" + strings.TrimPrefix(operation, "/"))
+				add(strings.TrimSuffix(address.location, "/") + "/" + strings.TrimPrefix(operation, "/"))
 			}
 		}
 	}
 	return locations, ok
+}
+
+// localName drops the namespace prefix of a QName such as tns:OrdersSoap.
+func localName(qname string) string {
+	if _, local, found := strings.Cut(qname, ":"); found {
+		return local
+	}
+	return qname
 }
 
 func xmlAttr(element xml.StartElement, local string) string {
