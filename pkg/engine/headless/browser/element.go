@@ -318,7 +318,58 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 		}
 	}
 
-	return navigations, nil
+	return b.dialogFirst(navigations), nil
+}
+
+// inDialogJS reports, for each XPath, whether its element is inside an open
+// dialog. aria-modal is not required: Angular Material sets it to false on its
+// modal dialogs and hides the page behind them another way. Only a dialog that
+// is rendered counts.
+const inDialogJS = `(xpaths) => {
+	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0);
+	if (dialogs.length === 0) return [];
+	return xpaths.map((xpath) => {
+		if (!xpath) return false;
+		const node = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+		return !!node && dialogs.some((d) => d.contains(node));
+	});
+}`
+
+// dialogFirst moves the actions inside an open dialog to the front. A welcome
+// or consent dialog covers the page behind it, so every click there fails
+// until the dialog is closed, and a dialog is usually last in the document: in
+// document order the crawl spends its consecutive failure budget before
+// reaching it.
+func (b *BrowserPage) dialogFirst(navigations []*types.Action) []*types.Action {
+	xpaths := make([]string, len(navigations))
+	for i, nav := range navigations {
+		switch {
+		case nav.Element != nil:
+			xpaths[i] = nav.Element.XPath
+		case nav.Form != nil:
+			xpaths[i] = nav.Form.XPath
+		}
+	}
+	result, err := b.Eval(inDialogJS, xpaths)
+	if err != nil {
+		return navigations
+	}
+	inDialog := result.Value.Arr()
+	if len(inDialog) != len(navigations) {
+		return navigations
+	}
+	ordered := make([]*types.Action, 0, len(navigations))
+	for i, nav := range navigations {
+		if inDialog[i].Bool() {
+			ordered = append(ordered, nav)
+		}
+	}
+	for i, nav := range navigations {
+		if !inDialog[i].Bool() {
+			ordered = append(ordered, nav)
+		}
+	}
+	return ordered
 }
 
 func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, error) {
