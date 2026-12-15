@@ -53,6 +53,11 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 		current := queue[0]
 		queue = queue[1:]
 		if fetches > 0 {
+			// a folder the scope excludes must not be requested at all, and
+			// fetchRootFile checks the scope only on redirects
+			if !d.inScope(URL, current.path) {
+				continue
+			}
 			if err := d.limit.wait(ctx, originURL(URL)+current.path); err != nil {
 				return navigationRequests, err
 			}
@@ -76,6 +81,14 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 		}
 	}
 	return navigationRequests, nil
+}
+
+func (d *dsStoreCrawler) inScope(URL, path string) bool {
+	if d.scope == nil {
+		return true
+	}
+	u, err := url.Parse(originURL(URL) + path)
+	return err == nil && d.scope(u, rootHostname(URL))
 }
 
 // dsStoreName escapes a name from a .DS_Store for a URL path, or returns ""
@@ -133,6 +146,10 @@ const (
 	maxDSStoreBlocks  = 1 << 16
 	maxDSStoreRecords = 1 << 16
 	maxDSStoreLevels  = 32
+	// maxDSStoreNameUnits bounds the UTF-16 units decoded over a whole file:
+	// block numbers can alias the same bytes, so per-record bounds alone let
+	// a small file decode the same long name many times.
+	maxDSStoreNameUnits = maxDSStoreSize / 2
 )
 
 // dsStoreReader reads the buddy allocator file a .DS_Store is: a header, a
@@ -143,6 +160,7 @@ type dsStoreReader struct {
 	offsets []uint32
 	visited map[uint32]struct{}
 	records int
+	units   int
 }
 
 func (r *dsStoreReader) at(offset, size uint64) ([]byte, bool) {
@@ -240,7 +258,7 @@ func (r *dsStoreReader) walk(n uint32, level int, visit func(name, kind string))
 			r.walk(binary.BigEndian.Uint32(node[pos:]), level+1, visit)
 			pos += 4
 		}
-		name, kind, next, ok := readDSStoreRecord(node, pos)
+		name, kind, next, ok := r.readRecord(node, pos)
 		if !ok || r.records >= maxDSStoreRecords {
 			return
 		}
@@ -253,18 +271,22 @@ func (r *dsStoreReader) walk(n uint32, level int, visit func(name, kind string))
 	}
 }
 
-// readDSStoreRecord reads the record at pos: a UTF-16 file name, a four
+// readRecord reads the record at pos: a UTF-16 file name, a four
 // character record type, and a typed value. It returns where the next record
 // starts.
-func readDSStoreRecord(node []byte, pos int) (name, kind string, next int, ok bool) {
+func (r *dsStoreReader) readRecord(node []byte, pos int) (name, kind string, next int, ok bool) {
 	if pos+4 > len(node) {
 		return "", "", 0, false
 	}
-	chars := int(binary.BigEndian.Uint32(node[pos:]))
+	// lengths stay unsigned until bounded: on 32-bit targets a large one
+	// would turn negative as an int and pass the checks
+	length := uint64(binary.BigEndian.Uint32(node[pos:]))
 	pos += 4
-	if chars > len(node) || pos+2*chars+8 > len(node) {
+	if uint64(pos)+2*length+8 > uint64(len(node)) || r.units+int(length) > maxDSStoreNameUnits {
 		return "", "", 0, false
 	}
+	chars := int(length)
+	r.units += chars
 	units := make([]uint16, chars)
 	for i := range units {
 		units[i] = binary.BigEndian.Uint16(node[pos+2*i:])
@@ -286,14 +308,15 @@ func readDSStoreRecord(node []byte, pos int) (name, kind string, next int, ok bo
 		if pos+4 > len(node) {
 			return "", "", 0, false
 		}
-		size = int(binary.BigEndian.Uint32(node[pos:]))
+		length := uint64(binary.BigEndian.Uint32(node[pos:]))
 		if dataType == "ustr" {
-			size *= 2
-		}
-		if size > len(node) {
-			return "", "", 0, false
+			length *= 2
 		}
 		pos += 4
+		if uint64(pos)+length > uint64(len(node)) {
+			return "", "", 0, false
+		}
+		size = int(length)
 	default:
 		return "", "", 0, false
 	}

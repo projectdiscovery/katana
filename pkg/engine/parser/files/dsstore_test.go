@@ -271,3 +271,55 @@ func TestKnownFilesAllReadsDSStore(t *testing.T) {
 	}
 	require.Equal(t, []string{server.URL + "/backup.tar.gz"}, got)
 }
+
+func TestDSStoreCrawlerSkipsFoldersOutOfScope(t *testing.T) {
+	root := buildDSStore(false, dsRecord{"admin", "bwsp"}, dsRecord{"public", "bwsp"})
+	var mu sync.Mutex
+	var fetched []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/.DS_Store" {
+			_, _ = w.Write(root)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	crawler := &dsStoreCrawler{
+		httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		scope: func(u *url.URL, _ string) bool {
+			return !strings.HasPrefix(u.Path, "/admin")
+		},
+		limit: &requestLimit{},
+	}
+	_, err := crawler.Visit(context.Background(), server.URL)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/.DS_Store", "/public/.DS_Store"}, fetched)
+}
+
+func TestDSStoreRecordLengthsStayBounded(t *testing.T) {
+	record := dsRecord{"ab", "Iloc"}.encode()
+
+	r := dsStoreReader{units: maxDSStoreNameUnits - 1}
+	_, _, _, ok := r.readRecord(record, 0)
+	require.False(t, ok, "a name past the decode budget of the whole file is rejected")
+
+	r = dsStoreReader{}
+	name, _, _, ok := r.readRecord(record, 0)
+	require.True(t, ok)
+	require.Equal(t, "ab", name)
+
+	huge := binary.BigEndian.AppendUint32(nil, 0xffffffff)
+	huge = append(huge, make([]byte, 16)...)
+	_, _, _, ok = r.readRecord(huge, 0)
+	require.False(t, ok, "a name length that overflows int on 32-bit targets is rejected")
+
+	blob := binary.BigEndian.AppendUint32(nil, 0)
+	blob = append(blob, "Ilocblob"...)
+	blob = binary.BigEndian.AppendUint32(blob, 0x80000000)
+	_, _, _, ok = r.readRecord(blob, 0)
+	require.False(t, ok)
+}
