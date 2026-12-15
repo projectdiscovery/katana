@@ -30,8 +30,8 @@ const dialogPage = `<!doctype html><html><head><title>app</title><style>
 <div id="dialog" role="dialog" aria-modal="false"><p>Welcome</p><button id="dismiss">Dismiss</button></div>
 <script>
 function closeDialog() { document.getElementById("overlay").remove(); document.getElementById("dialog").remove(); }
-if (document.cookie.includes("welcome=dismissed")) closeDialog();
 document.getElementById("dismiss").addEventListener("click", function () { document.cookie = "welcome=dismissed; path=/"; closeDialog(); });
+if (document.cookie.includes("welcome=dismissed")) closeDialog();
 document.querySelectorAll("button[data-api]").forEach(function (b) { b.addEventListener("click", function () { fetch("/api/" + b.dataset.api); }); });
 </script></body></html>`
 
