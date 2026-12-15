@@ -87,6 +87,8 @@ func NewResponseParser() *Parser {
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+		{contentParser, wsdlParser},
+		{contentParser, soapServiceParser},
 
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},
@@ -1406,6 +1408,44 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
 	}
 	return
+}
+
+// wsdlParser queues the service addresses, imported documents and HTTP binding
+// operations a WSDL document names.
+func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || !strings.Contains(resp.Body, "wsdl") {
+		return
+	}
+	locations, ok := utils.WSDLLocations(resp.Body)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, location := range locations {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(location, source, "wsdl", "location", resp))
+	}
+	return
+}
+
+// soapServiceParser asks an ASP.NET (.asmx) or WCF (.svc) service for its
+// WSDL. The service page itself only lists the operations, if anything, and
+// nothing links to ?wsdl.
+func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound {
+		return
+	}
+	serviceURL := resp.Resp.Request.URL
+	if serviceURL.RawQuery != "" {
+		return
+	}
+	path := strings.ToLower(serviceURL.Path)
+	if !strings.HasSuffix(path, ".asmx") && !strings.HasSuffix(path, ".svc") {
+		return
+	}
+	wsdlURL := *serviceURL
+	wsdlURL.RawQuery = "wsdl"
+	wsdlURL.Fragment = ""
+	return []*navigation.Request{navigation.NewNavigationRequestURLFromResponse(wsdlURL.String(), serviceURL.String(), "wsdl", "service", resp)}
 }
 
 // A WebSocket URL is a URL a script builds, and the URL standard writes the
