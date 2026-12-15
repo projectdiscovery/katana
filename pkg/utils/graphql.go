@@ -118,7 +118,7 @@ func jsStringLiteral(body string, start int) (string, bool) {
 			b.WriteByte('\r')
 		case 'u':
 			if i+4 < end {
-				if r, err := strconv.ParseUint(body[i+1:i+5], 16, 32); err == nil {
+				if r, err := strconv.ParseUint(body[i+1:i+5], 16, 16); err == nil {
 					b.WriteRune(rune(r))
 					i += 4
 					continue
