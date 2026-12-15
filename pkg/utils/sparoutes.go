@@ -1,0 +1,130 @@
+package utils
+
+import (
+	"regexp"
+	"strings"
+)
+
+// spaRouteRegex matches a path literal followed by a key only route configs
+// use. "path" alone also names cookie, fetch and SVG options, so the key after
+// it is what marks an Angular, Vue Router or React Router route.
+var spaRouteRegex = regexp.MustCompile("\\bpath\\s*:\\s*(?:\"([^\"\\\\\\n]*)\"|'([^'\\\\\\n]*)'|`([^`\\\\\\n]*)`)\\s*,\\s*(" +
+	// Angular
+	"component|loadComponent|loadChildren|redirectTo|children|canActivate|canActivateChild|canDeactivate|canMatch|canLoad|pathMatch|title|resolve|outlet|providers|runGuardsAndResolvers|" +
+	// Vue Router
+	"name|redirect|meta|props|alias|beforeEnter|components|" +
+	// React Router
+	"element|Component|lazy|loader|action|errorElement|ErrorBoundary|caseSensitive|handle|shouldRevalidate" +
+	")\\s*:")
+
+// maxSPARoutes bounds the routes taken from one script, as each one becomes a
+// page load.
+const maxSPARoutes = 500
+
+// SPARoutes returns the static paths of the client-side routes a JavaScript
+// bundle declares, without a leading slash so they resolve against the app
+// base. A child route is joined to its parent unless its path is absolute.
+// Paths with parameters or wildcards are left out, as they need a value.
+func SPARoutes(body string) []string {
+	if !strings.Contains(body, "path") {
+		return nil
+	}
+	// devalue and some minifiers write "/" as \u002F
+	body = unescapeURLChars(body)
+	matches := spaRouteRegex.FindAllStringSubmatchIndex(body, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var routes []string
+	seen := map[string]bool{}
+	nester := newRouteNester()
+	pos := matches[0][0]
+	for _, loc := range matches {
+		nester.scan(body, pos, loc[0])
+		pos = loc[1]
+		path := spanText(body, loc[2], loc[3]) + spanText(body, loc[4], loc[5]) + spanText(body, loc[6], loc[7])
+		route := nester.route(path)
+		if route == "" || seen[route] || strings.ContainsAny(route, ":*?#()[] ") || strings.Contains(route, "//") {
+			continue
+		}
+		seen[route] = true
+		routes = append(routes, route)
+		if len(routes) == maxSPARoutes {
+			break
+		}
+	}
+	return routes
+}
+
+func spanText(s string, start, end int) string {
+	if start < 0 {
+		return ""
+	}
+	return s[start:end]
+}
+
+// routeFrame is an open { or [ between route matches. A children array carries
+// the joined path of the route that owns it, and every frame inside inherits it.
+type routeFrame struct {
+	prefix string
+	route  string
+}
+
+// routeNester follows bracket depth across the text between route matches, so
+// a route's path can be joined to the routes whose children arrays enclose it.
+// Strings are skipped.
+type routeNester struct {
+	frames []routeFrame
+}
+
+func newRouteNester() *routeNester {
+	return &routeNester{frames: []routeFrame{{}}}
+}
+
+func (n *routeNester) top() *routeFrame {
+	return &n.frames[len(n.frames)-1]
+}
+
+func (n *routeNester) scan(body string, from, to int) {
+	for i := from; i < to; i++ {
+		switch c := body[i]; c {
+		case '"', '\'', '`':
+			for i++; i < to && body[i] != c; i++ {
+				if body[i] == '\\' {
+					i++
+				}
+			}
+		case '{':
+			n.frames = append(n.frames, routeFrame{prefix: n.top().prefix})
+		case '[':
+			prefix := n.top().prefix
+			if strings.HasSuffix(strings.TrimRight(body[max(0, i-32):i], " \t\n"), "children:") {
+				prefix = n.top().route
+			}
+			n.frames = append(n.frames, routeFrame{prefix: prefix})
+		case '}', ']':
+			// the scan starts inside the first route's object, so the outermost
+			// closers belong to frames it never saw open
+			if len(n.frames) == 1 {
+				n.frames[0] = routeFrame{}
+				continue
+			}
+			n.frames = n.frames[:len(n.frames)-1]
+		}
+	}
+}
+
+// route records path as the route of the object being read and returns it
+// joined to its parent.
+func (n *routeNester) route(path string) string {
+	route := strings.TrimPrefix(path, "/")
+	if !strings.HasPrefix(path, "/") && n.top().prefix != "" {
+		if route == "" {
+			route = n.top().prefix
+		} else {
+			route = n.top().prefix + "/" + route
+		}
+	}
+	n.top().route = route
+	return route
+}
