@@ -22,26 +22,33 @@ import (
 func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	skipIfNoBrowser(t)
 
+	// the wait is timed from the first request, not from the crawl start:
+	// launching the browser can take seconds on a slow runner, and -timeout
+	// does not bound it
 	var hits atomic.Int32
+	var firstHit atomic.Int64
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
+		if hits.Add(1) == 1 {
+			firstHit.Store(time.Now().UnixNano())
+		}
 		select {
 		case <-release:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 		}
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body>slow</body></html>`)
 	}))
 	t.Cleanup(server.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	options, err := types.NewCrawlerOptions(&types.Options{
-		Context:            ctx,
-		MaxDepth:           1,
-		Timeout:            1,
+		Context:  ctx,
+		MaxDepth: 1,
+		// long enough for a cold browser to send the request before it runs out
+		Timeout:            3,
 		BodyReadSize:       math.MaxInt,
 		UseInstalledChrome: true,
 		HeadlessNoSandbox:  true,
@@ -59,12 +66,12 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	start := time.Now()
 	crawlErr := engine.Crawl(server.URL + "/")
-	elapsed := time.Since(start)
+	done := time.Now()
 	if crawlErr != nil {
 		require.True(t, errors.Is(crawlErr, context.DeadlineExceeded), "unexpected crawl error: %v", crawlErr)
 	}
 	require.GreaterOrEqual(t, hits.Load(), int32(1), "the delayed handler must have been hit")
-	require.Less(t, elapsed, 6*time.Second, "the crawl waited %s for a page -timeout 1 should have abandoned", elapsed)
+	waited := done.Sub(time.Unix(0, firstHit.Load()))
+	require.Less(t, waited, 15*time.Second, "the crawl waited %s for a page -timeout 3 should have abandoned", waited)
 }
