@@ -64,11 +64,14 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 
 	resp, err := s.HttpClient.Do(req)
 	if resp != nil {
+		respBody := resp.Body
 		defer func() {
-			if resp.Body != nil && resp.StatusCode != http.StatusSwitchingProtocols {
-				_, _ = io.Copy(io.Discard, resp.Body)
+			if respBody != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+				_, _ = io.Copy(io.Discard, respBody)
 			}
-			_ = resp.Body.Close()
+			if respBody != nil {
+				_ = respBody.Close()
+			}
 		}()
 	}
 
@@ -142,8 +145,10 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	isRedirect := location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399
 
 	// Skip unique content filtering if disabled. An empty body is never
-	// filtered: parsers that read only the URL or headers still apply to it.
-	if !c.Options.Options.DisableUniqueFilter && len(data) > 0 {
+	// filtered, and neither is a .asmx or .svc response: its ?wsdl probe reads
+	// only the URL, so a body another page already served still matters.
+	isSOAPService := resp.Request != nil && resp.Request.URL != nil && utils.IsSOAPServicePath(resp.Request.URL.Path)
+	if !c.Options.Options.DisableUniqueFilter && len(data) > 0 && !isSOAPService {
 		content := data
 		if isRedirect {
 			const locationPrefix = "\nLocation: "
@@ -157,7 +162,7 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		}
 	}
 	// the similarity of redirect bodies says nothing about their targets
-	if !isRedirect && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(body) {
+	if !isRedirect && !isSOAPService && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(body) {
 		return &navigation.Response{}, nil
 	}
 

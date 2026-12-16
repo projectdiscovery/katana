@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -93,10 +95,120 @@ func TestWSDLLocations(t *testing.T) {
 		require.Equal(t, []string{"https://x.example/soap"}, locations)
 	})
 
+	t.Run("wsdl 2.0 http operations and imports", func(t *testing.T) {
+		body := `<description xmlns="http://www.w3.org/ns/wsdl" xmlns:tns="http://x.example/" xmlns:whttp="http://www.w3.org/ns/wsdl/http" xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://x.example/">` +
+			`<import namespace="http://other.example/" location="Other.wsdl"/>` +
+			`<types><xs:schema><xs:include schemaLocation="Types.xsd"/></xs:schema></types>` +
+			`<binding name="HTTPBinding" interface="tns:I" type="http://www.w3.org/ns/wsdl/http">` +
+			`<operation ref="tns:Get" whttp:location="/Get"/>` +
+			`<operation ref="tns:List" whttp:location="List"/>` +
+			`</binding>` +
+			`<service name="S" interface="tns:I"><endpoint name="E" binding="tns:HTTPBinding" address="https://x.example/svc"/></service>` +
+			`</description>`
+		locations, ok := WSDLLocations(body)
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"Other.wsdl",
+			"Types.xsd",
+			"https://x.example/svc",
+			"https://x.example/svc/Get",
+			"https://x.example/svc/List",
+		}, locations)
+	})
+
+	t.Run("declared charsets are decoded", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			expected string
+		}{
+			{
+				name: "iso-8859-1",
+				body: "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>" +
+					`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" name="Caf` + "\xe9" + `">` +
+					`<wsdl:service name="S"><wsdl:port name="P"><soap:address xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service>` +
+					`</wsdl:definitions>`,
+				expected: "https://shop.example/svc/Orders.asmx",
+			},
+			{
+				name: "us-ascii",
+				body: "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>" +
+					`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/">` +
+					`<wsdl:service name="S"><wsdl:port name="P"><soap:address xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service>` +
+					`</wsdl:definitions>`,
+				expected: "https://shop.example/svc/Orders.asmx",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				locations, ok := WSDLLocations(tc.body)
+				require.True(t, ok)
+				require.Equal(t, []string{tc.expected}, locations)
+			})
+		}
+	})
+
+	t.Run("standalone schema imports", func(t *testing.T) {
+		body := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://x.example/types">` +
+			`<xs:import namespace="http://x.example/other" schemaLocation="other.xsd"/>` +
+			`<xs:include schemaLocation="common.xsd"/>` +
+			`</xs:schema>`
+		locations, ok := WSDLLocations(body)
+		require.True(t, ok)
+		require.Equal(t, []string{"other.xsd", "common.xsd"}, locations)
+	})
+
+	t.Run("http operations keep the address query and fragment", func(t *testing.T) {
+		body := func(address string) string {
+			return `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">` +
+				`<wsdl:binding name="B" type="tns:B"><wsdl:operation name="Get"><http:operation location="/Get"/></wsdl:operation></wsdl:binding>` +
+				`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><http:address location="` + address + `"/></wsdl:port></wsdl:service>` +
+				`</wsdl:definitions>`
+		}
+		locations, ok := WSDLLocations(body("https://api.example/svc?key=abc"))
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"https://api.example/svc?key=abc",
+			"https://api.example/svc/Get?key=abc",
+		}, locations)
+
+		locations, ok = WSDLLocations(body("https://api.example/svc#v1"))
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"https://api.example/svc#v1",
+			"https://api.example/svc/Get#v1",
+		}, locations)
+
+		locations, ok = WSDLLocations(body("https://api.example/svc/?key=abc"))
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"https://api.example/svc/?key=abc",
+			"https://api.example/svc/Get?key=abc",
+		}, locations)
+	})
+
+	t.Run("http operation pairs are bounded", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">`)
+		b.WriteString(`<wsdl:binding name="B">`)
+		for i := 0; i < 120; i++ {
+			fmt.Fprintf(&b, `<wsdl:operation name="Op%d"><http:operation location="/op%d"/></wsdl:operation>`, i, i)
+		}
+		b.WriteString(`</wsdl:binding><wsdl:service name="S">`)
+		for i := 0; i < 120; i++ {
+			fmt.Fprintf(&b, `<wsdl:port name="P%d" binding="tns:B"><http:address location="https://x.example/a%d"/></wsdl:port>`, i, i)
+		}
+		b.WriteString(`</wsdl:service></wsdl:definitions>`)
+		locations, ok := WSDLLocations(b.String())
+		require.True(t, ok)
+		require.Len(t, locations, 120+maxWSDLHTTPOperationPairs)
+	})
+
 	t.Run("other xml is not wsdl", func(t *testing.T) {
 		_, ok := WSDLLocations(`<?xml version="1.0"?><definitions><address location="/x"/></definitions>`)
 		require.False(t, ok)
 		_, ok = WSDLLocations(`<html><body>wsdl definitions</body></html>`)
+		require.False(t, ok)
+		_, ok = WSDLLocations(`<root xmlns:xsd="http://www.w3.org/2001/XMLSchema"><xsd:import schemaLocation="x.xsd"/></root>`)
 		require.False(t, ok)
 	})
 }

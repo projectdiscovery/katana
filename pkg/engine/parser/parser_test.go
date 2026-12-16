@@ -719,6 +719,20 @@ func TestWSDLParsers(t *testing.T) {
 
 	t.Run("other documents are ignored", func(t *testing.T) {
 		require.Empty(t, wsdlParser(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+		require.Empty(t, NewResponseParser().ParseResponse(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+	})
+
+	t.Run("a wsdl document is parsed through the response parser", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/Orders.asmx")
+	})
+
+	t.Run("a standalone schema document queues its imports", func(t *testing.T) {
+		body := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="common.xsd"/></xs:schema>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/types.xsd", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/common.xsd")
 	})
 
 	t.Run("an empty service response still asks for its wsdl", func(t *testing.T) {
@@ -733,6 +747,9 @@ func TestWSDLParsers(t *testing.T) {
 		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx/GetOrder", 200, "")), "an operation, not the service")
 		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Missing.asmx", 404, "")), "no service there")
 		require.Empty(t, soapServiceParser(newResp("https://shop.example/index.html", 200, "")))
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
+			require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", status, "")), "a redirect is not the service")
+		}
 	})
 }
 

@@ -1414,7 +1414,7 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 // wsdlParser queues the service addresses, imported documents and HTTP binding
 // operations a WSDL document names.
 func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	if resp.Resp == nil || !strings.Contains(resp.Body, "wsdl") {
+	if resp.Resp == nil || (!strings.Contains(resp.Body, "wsdl") && !strings.Contains(resp.Body, "XMLSchema")) {
 		return
 	}
 	locations, ok := utils.WSDLLocations(resp.Body)
@@ -1432,15 +1432,14 @@ func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Req
 // WSDL. A service can turn off the help page that points to its WSDL and
 // still serve ?wsdl.
 func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound {
+	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound || resp.IsRedirect() {
 		return
 	}
 	serviceURL := resp.Resp.Request.URL
 	if serviceURL.RawQuery != "" {
 		return
 	}
-	path := strings.ToLower(serviceURL.Path)
-	if !strings.HasSuffix(path, ".asmx") && !strings.HasSuffix(path, ".svc") {
+	if !utils.IsSOAPServicePath(serviceURL.Path) {
 		return
 	}
 	wsdlURL := *serviceURL

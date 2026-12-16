@@ -1300,7 +1300,10 @@ func (c *Crawler) shouldParse(isMainDoc bool, reqURL string, headers map[string]
 		}
 		return c.Options.UniqueFilter.UniqueContent(subresourceIdentity(reqURL, headers, body))
 	}
-	if !c.Options.Options.DisableUniqueFilter && !c.Options.UniqueFilter.UniqueContent(body) {
+	if parsed, err := url.Parse(reqURL); err == nil && utils.IsSOAPServicePath(parsed.Path) {
+		return true
+	}
+	if !c.Options.Options.DisableUniqueFilter && len(body) > 0 && !c.Options.UniqueFilter.UniqueContent(body) {
 		return false
 	}
 	return c.Options.ContentSimilarity == nil || c.Options.ContentSimilarity.Accept(body)

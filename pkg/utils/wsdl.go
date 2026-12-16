@@ -2,14 +2,23 @@ package utils
 
 import (
 	"encoding/xml"
+	"io"
+	"net/url"
 	"strings"
+
+	"golang.org/x/net/html/charset"
 )
 
 const (
-	wsdl11Namespace = "http://schemas.xmlsoap.org/wsdl/"
-	wsdl20Namespace = "http://www.w3.org/ns/wsdl"
-	xsdNamespace    = "http://www.w3.org/2001/XMLSchema"
-	wsdlHTTPBinding = "http://schemas.xmlsoap.org/wsdl/http/"
+	wsdl11Namespace   = "http://schemas.xmlsoap.org/wsdl/"
+	wsdl20Namespace   = "http://www.w3.org/ns/wsdl"
+	xsdNamespace      = "http://www.w3.org/2001/XMLSchema"
+	wsdlHTTPBinding   = "http://schemas.xmlsoap.org/wsdl/http/"
+	wsdl20HTTPBinding = "http://www.w3.org/ns/wsdl/http"
+
+	// maxWSDLHTTPOperationPairs bounds the cross product of HTTP addresses and
+	// the operations of their binding.
+	maxWSDLHTTPOperationPairs = 10000
 )
 
 // wsdlAddressNamespaces are the bindings whose address element names the URL a
@@ -20,12 +29,20 @@ var wsdlAddressNamespaces = map[string]bool{
 	wsdlHTTPBinding: true,
 }
 
-// WSDLLocations returns the URLs a WSDL document names: the addresses of its
-// services, the WSDL and schema documents it imports, and for an HTTP binding
-// the URL of each operation. Relative locations are returned as written, to be
-// resolved against the document. It reports false when body is not WSDL.
+// IsSOAPServicePath reports whether path names an ASP.NET (.asmx) or WCF
+// (.svc) service that may answer with a WSDL description.
+func IsSOAPServicePath(path string) bool {
+	path = strings.ToLower(path)
+	return strings.HasSuffix(path, ".asmx") || strings.HasSuffix(path, ".svc")
+}
+
+// WSDLLocations returns the URLs a WSDL or XML schema document names: the
+// addresses of its services, the WSDL and schema documents it imports, and for
+// an HTTP binding the URL of each operation. Relative locations are returned
+// as written, to be resolved against the document. It reports false when body
+// is not WSDL or a schema.
 func WSDLLocations(body string) (locations []string, ok bool) {
-	if !strings.Contains(body, wsdl11Namespace) && !strings.Contains(body, wsdl20Namespace) {
+	if !strings.Contains(body, wsdl11Namespace) && !strings.Contains(body, wsdl20Namespace) && !strings.Contains(body, xsdNamespace) {
 		return nil, false
 	}
 	seen := map[string]bool{}
@@ -45,13 +62,16 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	decoder.Strict = false
+	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		return charset.NewReaderLabel(label, input)
+	}
 	root := true
 	for {
 		token, err := decoder.Token()
 		if err != nil {
 			break
 		}
-		if end, isEnd := token.(xml.EndElement); isEnd && end.Name.Space == wsdl11Namespace {
+		if end, isEnd := token.(xml.EndElement); isEnd && (end.Name.Space == wsdl11Namespace || end.Name.Space == wsdl20Namespace) {
 			switch end.Name.Local {
 			case "binding":
 				binding = ""
@@ -69,14 +89,15 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			root = false
 			isWSDL11 := name.Local == "definitions" && name.Space == wsdl11Namespace
 			isWSDL20 := name.Local == "description" && name.Space == wsdl20Namespace
-			if !isWSDL11 && !isWSDL20 {
+			isXSD := name.Local == "schema" && name.Space == xsdNamespace
+			if !isWSDL11 && !isWSDL20 && !isXSD {
 				return nil, false
 			}
 			ok = true
 			continue
 		}
 		switch {
-		case name.Local == "binding" && name.Space == wsdl11Namespace:
+		case name.Local == "binding" && (name.Space == wsdl11Namespace || name.Space == wsdl20Namespace):
 			binding = xmlAttr(element, "name")
 		case name.Local == "port" && name.Space == wsdl11Namespace:
 			portBinding = localName(xmlAttr(element, "binding"))
@@ -88,26 +109,73 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			add(location)
 		case name.Local == "operation" && name.Space == wsdlHTTPBinding:
 			httpOperations[binding] = append(httpOperations[binding], xmlAttr(element, "location"))
+		case name.Local == "operation" && name.Space == wsdl20Namespace && binding != "":
+			httpOperations[binding] = append(httpOperations[binding], xmlAttrNS(element, wsdl20HTTPBinding, "location"))
+		case name.Local == "operation" && name.Space == wsdl20HTTPBinding:
+			httpOperations[binding] = append(httpOperations[binding], xmlAttr(element, "location"))
 		case name.Local == "import" && name.Space == wsdl11Namespace:
 			add(xmlAttr(element, "location"))
 		case (name.Local == "import" || name.Local == "include") && (name.Space == xsdNamespace || name.Space == wsdl20Namespace):
 			add(xmlAttr(element, "schemaLocation"))
 			add(xmlAttr(element, "location"))
 		case name.Local == "endpoint" && name.Space == wsdl20Namespace:
-			add(xmlAttr(element, "address"))
+			location := xmlAttr(element, "address")
+			if location != "" {
+				httpAddresses = append(httpAddresses, httpAddress{binding: localName(xmlAttr(element, "binding")), location: location})
+			}
+			add(location)
 		}
 	}
+	pairs := 0
 	for _, address := range httpAddresses {
 		if address.location == "" {
 			continue
 		}
 		for _, operation := range httpOperations[address.binding] {
-			if operation != "" {
-				add(strings.TrimSuffix(address.location, "/") + "/" + strings.TrimPrefix(operation, "/"))
+			if operation == "" {
+				continue
 			}
+			if pairs >= maxWSDLHTTPOperationPairs {
+				return locations, ok
+			}
+			pairs++
+			add(joinWSDLHTTPLocation(address.location, operation))
 		}
 	}
 	return locations, ok
+}
+
+// joinWSDLHTTPLocation appends an operation's path to the HTTP address of its
+// port, keeping the address's query and fragment in their own URL parts.
+func joinWSDLHTTPLocation(address, operation string) string {
+	address = strings.TrimSpace(address)
+	operation = strings.TrimSpace(operation)
+	if address == "" || operation == "" {
+		return ""
+	}
+	base, err := url.Parse(address)
+	if err != nil {
+		return strings.TrimSuffix(address, "/") + "/" + strings.TrimPrefix(operation, "/")
+	}
+	rel, err := url.Parse(operation)
+	if err != nil {
+		base.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(operation, "/")
+		base.RawPath = ""
+		return base.String()
+	}
+	base.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(rel.Path, "/")
+	base.RawPath = ""
+	if rel.RawQuery != "" {
+		if base.RawQuery != "" {
+			base.RawQuery += "&" + rel.RawQuery
+		} else {
+			base.RawQuery = rel.RawQuery
+		}
+	}
+	if rel.Fragment != "" {
+		base.Fragment = rel.Fragment
+	}
+	return base.String()
 }
 
 // localName drops the namespace prefix of a QName such as tns:OrdersSoap.
@@ -121,6 +189,15 @@ func localName(qname string) string {
 func xmlAttr(element xml.StartElement, local string) string {
 	for _, attr := range element.Attr {
 		if attr.Name.Local == local {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func xmlAttrNS(element xml.StartElement, space, local string) string {
+	for _, attr := range element.Attr {
+		if attr.Name.Space == space && attr.Name.Local == local {
 			return attr.Value
 		}
 	}

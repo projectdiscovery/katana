@@ -296,6 +296,17 @@ func TestShouldParseSubresourceOncePerBody(t *testing.T) {
 		require.True(t, c.shouldParse(true, "https://example.com/a", nil, html))
 		require.False(t, c.shouldParse(true, "https://example.com/b", nil, html))
 	})
+	t.Run("empty main document always parsed", func(t *testing.T) {
+		c := newCrawler(t, false)
+		require.True(t, c.shouldParse(true, "https://example.com/a.svc", nil, nil))
+		require.True(t, c.shouldParse(true, "https://example.com/b.svc", nil, nil))
+	})
+	t.Run("repeated service main document parsed", func(t *testing.T) {
+		c := newCrawler(t, false)
+		help := []byte("<html>help page</html>")
+		require.True(t, c.shouldParse(true, "https://example.com/a.svc", nil, help))
+		require.True(t, c.shouldParse(true, "https://example.com/b.asmx", nil, help))
+	})
 }
 
 // A blank page never fires FirstMeaningfulPaint, which used to stall the
