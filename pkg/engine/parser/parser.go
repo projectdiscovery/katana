@@ -1429,8 +1429,8 @@ func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Req
 }
 
 // soapServiceParser asks an ASP.NET (.asmx) or WCF (.svc) service for its
-// WSDL. The service page itself only lists the operations, if anything, and
-// nothing links to ?wsdl.
+// WSDL. A service can turn off the help page that points to its WSDL and
+// still serve ?wsdl.
 func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound {
 		return

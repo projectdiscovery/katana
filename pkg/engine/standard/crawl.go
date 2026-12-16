@@ -141,8 +141,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	}
 	isRedirect := location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399
 
-	// Skip unique content filtering if disabled
-	if !c.Options.Options.DisableUniqueFilter {
+	// Skip unique content filtering if disabled. An empty body is never
+	// filtered: parsers that read only the URL or headers still apply to it.
+	if !c.Options.Options.DisableUniqueFilter && len(data) > 0 {
 		content := data
 		if isRedirect {
 			const locationPrefix = "\nLocation: "
