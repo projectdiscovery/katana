@@ -386,6 +386,17 @@ func (c *Crawler) tryShortestPathNavigation(ctx context.Context, action *types.A
 		}
 	}
 	newPageHash, pageState, err := c.isCorrectNavigation(page, action)
+	if err != nil && action.Element != nil && pageState != nil {
+		// the site can answer the same path with another state once a cookie
+		// is set, such as a welcome dialog that stays closed; the element
+		// itself, matched by identity, is what the action needs
+		if originPageState, stateErr := c.crawlGraph.GetPageState(action.OriginID); stateErr == nil {
+			if shortcut, _ := c.tryElementNavigation(page, action, pageState.UniqueID, originPageState); shortcut != "" {
+				c.logger.Debug("Replayed path reached another state, acting on the matching element")
+				newPageHash, err = shortcut, nil
+			}
+		}
+	}
 	if c.diagnostics != nil && pageState != nil {
 		if err := c.diagnostics.LogPageState(pageState, diagnostics.PreActionPageState); err != nil {
 			return "", err
