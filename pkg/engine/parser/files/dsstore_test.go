@@ -1,9 +1,11 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,6 +46,15 @@ func (r dsRecord) encode() []byte {
 	case "dscl":
 		out = append(out, "bool"...)
 		out = append(out, 1)
+	case "shrt":
+		out = append(out, "shor"...)
+		out = binary.BigEndian.AppendUint16(out, 7)
+	case "type":
+		out = append(out, "type"...)
+		out = binary.BigEndian.AppendUint32(out, 7)
+	case "comp", "dutc":
+		out = append(out, r.kind...)
+		out = binary.BigEndian.AppendUint64(out, 7)
 	default:
 		out = append(out, "long"...)
 		out = binary.BigEndian.AppendUint32(out, 7)
@@ -181,9 +192,44 @@ func TestParseDSStoreSurvivesDamagedFiles(t *testing.T) {
 func TestDSStoreName(t *testing.T) {
 	require.Equal(t, "old%20site", dsStoreName("old site"))
 	require.Equal(t, "r%C3%A9sum%C3%A9.pdf", dsStoreName("résumé.pdf"))
-	for _, name := range []string{"", ".", "..", "a/b", `a\b`, "a\x00b"} {
+	require.Equal(t, "a%5Cb", dsStoreName(`a\b`), "backslash is valid in a macOS file name")
+	for _, name := range []string{"", ".", "..", "a/b", "a\x00b"} {
 		require.Empty(t, dsStoreName(name), "%q", name)
 	}
+}
+
+func TestParseDSStoreHiddenNames(t *testing.T) {
+	entries := parseDSStore(buildDSStore(false,
+		dsRecord{".git", "Iloc"},
+		dsRecord{".well-known", "Iloc"},
+		dsRecord{".env.local", "Iloc"},
+		dsRecord{".config", "lsvp"},
+	))
+	require.Equal(t, []dsStoreEntry{
+		{name: ".git", folder: true},
+		{name: ".well-known", folder: true},
+		{name: ".env.local"},
+		{name: ".config", folder: true},
+	}, entries, "a leading dot does not make a name a file, and does not hide an extension")
+}
+
+func TestParseDSStoreRecordTypes(t *testing.T) {
+	entries := parseDSStore(buildDSStore(false,
+		dsRecord{"short.txt", "shrt"},
+		dsRecord{"long.txt", "long"},
+		dsRecord{"type.txt", "type"},
+		dsRecord{"comp.txt", "comp"},
+		dsRecord{"dutc.txt", "dutc"},
+		dsRecord{"last.txt", "Iloc"},
+	))
+	require.Equal(t, []dsStoreEntry{
+		{name: "short.txt"},
+		{name: "long.txt"},
+		{name: "type.txt"},
+		{name: "comp.txt"},
+		{name: "dutc.txt"},
+		{name: "last.txt"},
+	}, entries)
 }
 
 func TestDSStoreCrawlerVisit(t *testing.T) {
@@ -381,4 +427,67 @@ func TestDSStoreCrawlerBoundsPathBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, len(navigationRequests), 100, "the store under the long folder is read")
 	require.Less(t, len(navigationRequests), 1001, "the walk stops once its paths pass the byte budget")
+}
+
+type dsStoreRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f dsStoreRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// newDSStoreTestClient answers requests from files without binding a port, so
+// the crawler tests can run in a sandbox with no local network.
+func newDSStoreTestClient(files map[string][]byte, fetched *[]string) *retryablehttp.Client {
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.WrapTransport = func(http.RoundTripper) http.RoundTripper {
+		return dsStoreRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if fetched != nil {
+				*fetched = append(*fetched, req.URL.Path)
+			}
+			body, ok := files[req.URL.Path]
+			status := http.StatusOK
+			if !ok {
+				body = []byte("not found")
+				status = http.StatusNotFound
+			}
+			return &http.Response{
+				StatusCode:    status,
+				Status:        http.StatusText(status),
+				Header:        make(http.Header),
+				Body:          io.NopCloser(bytes.NewReader(body)),
+				ContentLength: int64(len(body)),
+				Request:       req,
+			}, nil
+		})
+	}
+	return retryablehttp.NewClient(opts)
+}
+
+func TestDSStoreCrawlerDescendsIntoHiddenFolders(t *testing.T) {
+	files := map[string][]byte{
+		"/.DS_Store": buildDSStore(false,
+			dsRecord{".git", "Iloc"},
+			dsRecord{".well-known", "Iloc"},
+		),
+		"/.git/.DS_Store":        buildDSStore(false, dsRecord{"config.txt", "Iloc"}),
+		"/.well-known/.DS_Store": buildDSStore(false, dsRecord{"security.txt", "Iloc"}),
+	}
+	var fetched []string
+	crawler := &dsStoreCrawler{
+		httpclient: newDSStoreTestClient(files, &fetched),
+		limit:      &requestLimit{},
+	}
+	navigationRequests, err := crawler.Visit(context.Background(), "http://example.com")
+	require.NoError(t, err)
+	var got []string
+	for _, req := range navigationRequests {
+		got = append(got, req.URL)
+	}
+	require.Equal(t, []string{
+		"http://example.com/.git",
+		"http://example.com/.well-known",
+		"http://example.com/.git/config.txt",
+		"http://example.com/.well-known/security.txt",
+	}, got)
+	require.Equal(t, []string{"/.DS_Store", "/.git/.DS_Store", "/.well-known/.DS_Store"}, fetched)
 }

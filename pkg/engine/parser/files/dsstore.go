@@ -104,9 +104,10 @@ func (d *dsStoreCrawler) inScope(URL, path string) bool {
 
 // dsStoreName escapes a name from a .DS_Store for a URL path, or returns ""
 // for one that is not a plain file name: "." is the folder itself, and a
-// forged file could name a path out of the folder.
+// forged file could name a path out of the folder. Backslash is a valid macOS
+// file name character and is escaped with the rest.
 func dsStoreName(name string) string {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 		return ""
 	}
 	return url.PathEscape(name)
@@ -121,7 +122,9 @@ type dsStoreEntry struct {
 // first seen, or nil when data is not one. A name is marked as a folder when
 // it has a record Finder writes only for folders, or has no extension: a
 // folder whose view was never changed has neither kind of record, and a file
-// without an extension taken for one costs a single missing .DS_Store.
+// without an extension taken for one costs a single missing .DS_Store. A
+// leading dot marks a hidden name, not an extension, so hidden folders such
+// as .git and .well-known are descended into too.
 func parseDSStore(data []byte) []dsStoreEntry {
 	r := dsStoreReader{data: data}
 	root, ok := r.rootBlock()
@@ -146,7 +149,7 @@ func parseDSStore(data []byte) []dsStoreEntry {
 		}
 	})
 	for i := range entries {
-		if !strings.Contains(entries[i].name, ".") {
+		if strings.LastIndexByte(entries[i].name, '.') <= 0 {
 			entries[i].folder = true
 		}
 	}
@@ -311,7 +314,9 @@ func (r *dsStoreReader) readRecord(node []byte, pos int) (name, kind string, nex
 	switch dataType {
 	case "bool":
 		size = 1
-	case "long", "shor", "type":
+	case "shor":
+		size = 2
+	case "long", "type":
 		size = 4
 	case "comp", "dutc":
 		size = 8

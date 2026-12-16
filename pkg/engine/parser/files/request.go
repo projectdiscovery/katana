@@ -27,9 +27,9 @@ type KnownFiles struct {
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
-// sitemap index is fetched, so the caller can apply its request limits
-// (rate limit, delay, backoff). It returns an error to abort the fetch, for
-// example when ctx is done.
+// sitemap index is fetched, and before each folder's .DS_Store is fetched, so
+// the caller can apply its request limits (rate limit, delay, backoff). It
+// returns an error to abort the fetch, for example when ctx is done.
 type RequestLimiter func(ctx context.Context, u *url.URL) error
 
 // requestLimit is shared by the crawlers of one KnownFiles instance so the
@@ -66,7 +66,8 @@ func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
 	}
 }
 
-// SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
+// SetRequestLimiter sets the limiter applied before every referenced sitemap
+// fetch and every .DS_Store folder fetch below the root.
 func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
 	k.limit.fn = limiter
 }

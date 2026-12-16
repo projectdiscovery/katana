@@ -827,10 +827,10 @@ func closeIdleConnections(client *retryablehttp.Client) {
 
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
-//  1. Creates a context with optional timeout based on CrawlDuration setting
-//  2. Parses the target URL and extracts the hostname
-//  3. Initializes the request queue with the configured strategy
-//  4. Enqueues the initial URL and any known files for the target
+//  1. Parses the target URL and extracts the hostname
+//  2. Initializes the request queue with the configured strategy
+//  3. Enqueues the initial URL and any known files for the target
+//  4. Creates a context with optional timeout based on CrawlDuration setting
 //  5. Sets up the HTTP client with response parsing callbacks
 //
 // Returns the initialized CrawlSession or an error if initialization fails.
@@ -843,22 +843,15 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		ctx    context.Context
 		cancel context.CancelFunc
 	)
-	if s.Options.Options.CrawlDuration.Seconds() > 0 {
-		ctx, cancel = context.WithTimeout(parentCtx, s.Options.Options.CrawlDuration)
-	} else {
-		ctx, cancel = context.WithCancel(parentCtx)
-	}
 
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
-		cancel()
 		return nil, errkit.Wrap(err, "could not parse root URL")
 	}
 	hostname := parsed.Hostname()
 
 	queue, err := queue.New(s.Options.Options.Strategy)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	s.trackSession(URL, queue)
@@ -875,7 +868,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	}
 
 	if s.KnownFiles != nil && resumeState == nil {
-		navigationRequests, err := s.KnownFiles.RequestWithContext(ctx, URL)
+		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
 		}
@@ -885,6 +878,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			nr.RootHostname = hostname
 		}
 		s.Enqueue(queue, navigationRequests...)
+	}
+	// The crawl duration starts after known files are read: a .DS_Store walk
+	// waits out the request limiter for every folder it discovers, and those
+	// waits must not spend the crawl's own time.
+	if s.Options.Options.CrawlDuration.Seconds() > 0 {
+		ctx, cancel = context.WithTimeout(parentCtx, s.Options.Options.CrawlDuration)
+	} else {
+		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
@@ -1201,7 +1202,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and
-// delay) before a sitemap referenced by robots.txt or a sitemap index is fetched.
+// delay) before a referenced sitemap or a folder's .DS_Store is fetched.
 func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	host := RequestHost(u.String(), "")
 	takeDone := make(chan struct{})
