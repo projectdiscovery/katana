@@ -324,9 +324,10 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 // inDialogJS reports, for each XPath, whether its element is inside an open
 // dialog. aria-modal is not required: Angular Material sets it to false on its
 // modal dialogs and hides the page behind them another way. Only a dialog that
-// is rendered counts.
+// is rendered and visible counts: a closed drawer kept with visibility: hidden
+// still has layout boxes, but nothing in it can be clicked.
 const inDialogJS = `(xpaths) => {
-	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0);
+	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden');
 	if (dialogs.length === 0) return [];
 	return xpaths.map((xpath) => {
 		if (!xpath) return false;
