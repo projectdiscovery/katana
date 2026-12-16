@@ -1365,11 +1365,16 @@ func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigat
 		return
 	}
 	source := resp.Resp.Request.URL.String()
+	seen := make(map[string]struct{}, len(deps))
 	for _, dep := range deps {
 		target := dep
 		if utils.IsBaseRelativeViteDep(dep) {
 			target = base + dep
 		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "vite-mapdeps", resp))
 	}
 	return
@@ -1388,7 +1393,24 @@ func viteBase(scriptPath string, deps []string) (string, bool) {
 		}
 		depDir := dep[:i+1]
 		if !strings.HasSuffix(scriptDir, "/"+depDir) {
-			continue
+			// A bundle can sit outside the chunk folder it lists, for example
+			// assets/index.js listing assets/chunks/a.js. Match the leading
+			// folder both paths share under the app base.
+			matched := ""
+			for end := 0; end < len(depDir); {
+				slash := strings.IndexByte(depDir[end:], '/')
+				if slash < 0 {
+					break
+				}
+				end += slash + 1
+				if strings.HasSuffix(scriptDir, "/"+depDir[:end]) {
+					matched = depDir[:end]
+				}
+			}
+			if matched == "" {
+				continue
+			}
+			depDir = matched
 		}
 		candidate := strings.TrimSuffix(scriptDir, depDir)
 		if base != "" && base != candidate {

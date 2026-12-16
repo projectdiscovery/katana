@@ -22,4 +22,5 @@ func TestViteMapDeps(t *testing.T) {
 	require.False(t, IsBaseRelativeViteDep("./b.2.js"))
 	require.False(t, IsBaseRelativeViteDep("../b.2.js"))
 	require.False(t, IsBaseRelativeViteDep("/assets/b.js"))
+	require.False(t, IsBaseRelativeViteDep("https://cdn.example.com/assets/a.js"))
 }

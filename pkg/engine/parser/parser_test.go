@@ -615,6 +615,45 @@ func TestViteMapDepsParser(t *testing.T) {
 		}, urls(viteMapDepsParser(response("https://example.com/docs/assets/chunks/main.js", "application/javascript"))))
 	})
 
+	t.Run("base shared with a bundle outside the chunk folder", func(t *testing.T) {
+		for _, tc := range []struct {
+			bundle string
+			want   string
+		}{
+			{"https://example.com/assets/main.js", "https://example.com/assets/chunks/a-1.js"},
+			{"https://example.com/docs/assets/index-abc.js", "https://example.com/docs/assets/chunks/a-1.js"},
+		} {
+			resp := response(tc.bundle, "application/javascript")
+			resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+			require.Equal(t, []string{tc.want}, urls(viteMapDepsParser(resp)), tc.bundle)
+			for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+				require.Empty(t, got, tc.bundle)
+			}
+		}
+	})
+
+	t.Run("jsluice skips the map when both parsers run", func(t *testing.T) {
+		parsed := NewResponseParser()
+		parsed.InitWithOptions(&Options{ScrapeJSResponses: true, ScrapeJSLuiceResponses: true})
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(parsed.ParseResponse(resp)))
+	})
+
+	t.Run("jsluice alone still queues the resolved entry", func(t *testing.T) {
+		parsed := NewResponseParser()
+		parsed.InitWithOptions(&Options{ScrapeJSLuiceResponses: true})
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(parsed.ParseResponse(resp)))
+	})
+
+	t.Run("duplicate entries yield one request", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(viteMapDepsParser(resp)))
+	})
+
 	t.Run("regex parsers skip only the map", func(t *testing.T) {
 		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
 		for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
@@ -649,6 +688,7 @@ func TestViteMapDepsParser(t *testing.T) {
 
 	t.Run("unknown base leaves the map to the regex parsers", func(t *testing.T) {
 		resp := response("https://example.com/docs/main.js", "application/javascript")
+		resp.Body = strings.Split(body, "new URL(")[0]
 		require.Empty(t, viteMapDepsParser(resp))
 		require.Contains(t, urls(scriptJSFileRegexParser(resp)), "https://example.com/docs/assets/chunks/a-1.js")
 	})
