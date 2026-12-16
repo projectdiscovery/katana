@@ -325,14 +325,18 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 // dialog. aria-modal is not required: Angular Material sets it to false on its
 // modal dialogs and hides the page behind them another way. Only a dialog that
 // is rendered and visible counts: a closed drawer kept with visibility: hidden
-// or collapse still has layout boxes, but nothing in it can be clicked.
+// or collapse still has layout boxes, but nothing in it can be clicked. The
+// control itself must be rendered and visible too, so a hidden panel inside an
+// open dialog does not move its controls to the front.
 const inDialogJS = `(xpaths) => {
 	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden' && getComputedStyle(d).visibility !== 'collapse');
 	if (dialogs.length === 0) return [];
 	return xpaths.map((xpath) => {
 		if (!xpath) return false;
 		const node = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-		return !!node && dialogs.some((d) => d.contains(node));
+		if (!node || node.getClientRects().length === 0) return false;
+		const visibility = getComputedStyle(node).visibility;
+		return visibility !== 'hidden' && visibility !== 'collapse' && dialogs.some((d) => d.contains(node));
 	});
 }`
 

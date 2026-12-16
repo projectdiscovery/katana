@@ -199,3 +199,65 @@ func TestE2E_Crawl_IgnoresDialogHiddenWithVisibilityCollapse(t *testing.T) {
 	}
 	require.Equal(t, 12, clicked, "the page's buttons are clicked before the collapsed drawer's, hits=%v", hits)
 }
+
+// hiddenPanelPage has a visible dialog holding an inactive display:none panel
+// with buttons of its own. Those buttons cannot be clicked, so they must not be
+// promoted ahead of the page's working buttons.
+const hiddenPanelPage = `<!doctype html><html><head><title>app</title><style>
+#panel{display:none}
+#dialog{position:static}
+</style></head><body>
+%s
+<div id="dialog" role="dialog"><div id="panel">%s</div></div>
+<script>
+document.querySelectorAll("button[data-api]").forEach(function (b) { b.addEventListener("click", function () { fetch("/api/" + b.dataset.api); }); });
+</script></body></html>`
+
+func TestE2E_Crawl_IgnoresHiddenPanelInsideDialog(t *testing.T) {
+	skipIfNoBrowser(t)
+
+	var buttons, panel strings.Builder
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&buttons, `<button id="b%d" data-api="b%d">Action %d</button>`, i, i, i)
+		fmt.Fprintf(&panel, `<button id="p%d">Panel %d</button>`, i, i)
+	}
+	var mu sync.Mutex
+	hits := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/" {
+			_, _ = fmt.Fprintf(w, hiddenPanelPage, buttons.String(), panel.String())
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	c, err := crawler.New(crawler.Options{
+		Context:          ctx,
+		MaxBrowsers:      1,
+		MaxDepth:         2,
+		MaxFailureCount:  10,
+		MaxCrawlDuration: 3 * time.Minute,
+		PageMaxTimeout:   15 * time.Second,
+		NoSandbox:        true,
+		Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	require.NoError(t, c.Crawl(server.URL+"/"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	clicked := 0
+	for i := 1; i <= 12; i++ {
+		if hits[fmt.Sprintf("/api/b%d", i)] > 0 {
+			clicked++
+		}
+	}
+	require.Equal(t, 12, clicked, "the page's buttons are clicked before the hidden panel's, hits=%v", hits)
+}
