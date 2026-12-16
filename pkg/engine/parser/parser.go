@@ -1333,8 +1333,8 @@ func graphQLOperationParser(resp *navigation.Response) (navigationRequests []*na
 	if resp.Resp == nil {
 		return
 	}
-	contentType := resp.Resp.Header.Get("Content-Type")
-	if !strings.HasSuffix(resp.Resp.Request.URL.Path, ".js") && !strings.Contains(contentType, "javascript") {
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if !strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type")) {
 		return
 	}
 	operations := utils.GraphQLOperations(resp.Body)

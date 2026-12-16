@@ -42,8 +42,17 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	type document struct{ kind, name, text string }
 	var queries []document
 	fragments := map[string]string{}
+	// read up to, per quote character: a match before it lies inside a string
+	// already read, as an escaped quote does, and reading it again would let a
+	// crafted script rescan the same window once per match
+	readTo := map[byte]int{}
 	for _, loc := range graphqlDocumentStartRegex.FindAllStringSubmatchIndex(body, -1) {
-		text, ok := jsStringLiteral(body, loc[2])
+		quote := body[loc[2]]
+		if loc[2] < readTo[quote] {
+			continue
+		}
+		text, stop, ok := jsStringLiteral(body, loc[2])
+		readTo[quote] = stop
 		if !ok {
 			continue
 		}
@@ -88,8 +97,8 @@ func GraphQLEndpoint(body string) (string, bool) {
 }
 
 // jsStringLiteral returns the decoded content of the string literal whose
-// opening quote is at start.
-func jsStringLiteral(body string, start int) (string, bool) {
+// opening quote is at start, and the offset where reading stopped.
+func jsStringLiteral(body string, start int) (string, int, bool) {
 	quote := body[start]
 	end := min(len(body), start+1+maxGraphQLDocumentLen)
 	var b strings.Builder
@@ -97,16 +106,16 @@ func jsStringLiteral(body string, start int) (string, bool) {
 		c := body[i]
 		switch {
 		case c == quote:
-			return b.String(), true
+			return b.String(), i, true
 		case quote == '`' && c == '$' && i+1 < end && body[i+1] == '{':
 			// an interpolation ends the text part; the rest is another part
-			return b.String(), true
+			return b.String(), i, true
 		case c != '\\':
 			b.WriteByte(c)
 			continue
 		}
 		if i+1 >= end {
-			return "", false
+			return "", end, false
 		}
 		i++
 		switch body[i] {
@@ -124,12 +133,12 @@ func jsStringLiteral(body string, start int) (string, bool) {
 					continue
 				}
 			}
-			return "", false
+			return "", i, false
 		default:
 			b.WriteByte(body[i])
 		}
 	}
-	return "", false
+	return "", end, false
 }
 
 func balancedBraces(text string) bool {

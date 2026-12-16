@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -35,6 +37,24 @@ func TestGraphQLOperations(t *testing.T) {
 
 	t.Run("each query once, unbalanced text is not a query", func(t *testing.T) {
 		require.Len(t, GraphQLOperations(`a("query Twice { a }"),b("query Twice { a }"),c("query Cut { a { b }")`), 1)
+	})
+
+	t.Run("a graphql-tag loader body after #import lines", func(t *testing.T) {
+		operations := GraphQLOperations(`x("#import \"./parts.graphql\"\nquery Imported { a }")`)
+		require.Len(t, operations, 1)
+		require.Equal(t, "Imported", operations[0].Name)
+	})
+
+	t.Run("matches inside a string already read are not read again", func(t *testing.T) {
+		body := strings.Repeat(`\"query a`, 1<<17)
+		done := make(chan []GraphQLOperation, 1)
+		go func() { done <- GraphQLOperations(body) }()
+		select {
+		case operations := <-done:
+			require.Empty(t, operations)
+		case <-time.After(10 * time.Second):
+			t.Fatal("each escaped quote rescanned the document window")
+		}
 	})
 }
 

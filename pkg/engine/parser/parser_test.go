@@ -717,6 +717,8 @@ func TestGraphQLOperationParser(t *testing.T) {
 		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/assets/chunk.js", "", `q("query viewer { me { id } }")`)))
 		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/page", "text/html", bundle)))
 		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "text/javascript", bundle)), 1)
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/static/MAIN.JS", "", bundle)), 1)
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "application/ecmascript", bundle)), 1)
 	})
 }
 
