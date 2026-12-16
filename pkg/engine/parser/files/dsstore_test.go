@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -322,4 +323,62 @@ func TestDSStoreRecordLengthsStayBounded(t *testing.T) {
 	blob = binary.BigEndian.AppendUint32(blob, 0x80000000)
 	_, _, _, ok = r.readRecord(blob, 0)
 	require.False(t, ok)
+}
+
+func TestDSStoreCrawlerSkippedFoldersKeepTheBudget(t *testing.T) {
+	var records []dsRecord
+	for i := 0; i < maxDSStoreFetches; i++ {
+		records = append(records, dsRecord{fmt.Sprintf("admin%02d", i), "bwsp"})
+	}
+	records = append(records, dsRecord{"public", "bwsp"})
+	root := buildDSStore(true, records...)
+	var mu sync.Mutex
+	var fetched []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/.DS_Store" {
+			_, _ = w.Write(root)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	crawler := &dsStoreCrawler{
+		httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle),
+		scope:      func(u *url.URL, _ string) bool { return !strings.HasPrefix(u.Path, "/admin") },
+		limit:      &requestLimit{},
+	}
+	_, err := crawler.Visit(context.Background(), server.URL)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/.DS_Store", "/public/.DS_Store"}, fetched, "folders the scope excludes are not counted as fetches")
+}
+
+func TestDSStoreCrawlerBoundsPathBytes(t *testing.T) {
+	long := strings.Repeat("a", 100_000)
+	root := buildDSStore(false, dsRecord{long, "bwsp"})
+	var records []dsRecord
+	for i := 0; i < 1000; i++ {
+		records = append(records, dsRecord{fmt.Sprintf("f%04d.txt", i), "Iloc"})
+	}
+	sub := buildDSStore(true, records...)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.DS_Store":
+			_, _ = w.Write(root)
+		case "/" + long + "/.DS_Store":
+			_, _ = w.Write(sub)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	crawler := &dsStoreCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), limit: &requestLimit{}}
+	navigationRequests, err := crawler.Visit(context.Background(), server.URL)
+	require.NoError(t, err)
+	require.Greater(t, len(navigationRequests), 100, "the store under the long folder is read")
+	require.Less(t, len(navigationRequests), 1001, "the walk stops once its paths pass the byte budget")
 }

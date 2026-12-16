@@ -21,6 +21,9 @@ const (
 	maxDSStoreFetches = 64
 	// maxDSStoreDepth is how many folders below the root are descended into.
 	maxDSStoreDepth = 4
+	// maxDSStorePathBytes bounds the paths built over one walk, as
+	// maxGitIndexPathBytes does for a git index.
+	maxDSStorePathBytes = 32 << 20
 )
 
 // dsStoreFolderRecords are the record types Finder writes only for a folder:
@@ -49,7 +52,10 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 		depth int
 	}
 	queue := []folder{{path: "/"}}
-	for fetches := 0; len(queue) > 0 && fetches < maxDSStoreFetches; fetches++ {
+	// each URL repeats its folder path, so a long folder name times many
+	// entries would build far more than the stores hold
+	pathBytes := 0
+	for fetches := 0; len(queue) > 0 && fetches < maxDSStoreFetches; {
 		current := queue[0]
 		queue = queue[1:]
 		if fetches > 0 {
@@ -62,6 +68,7 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 				return navigationRequests, err
 			}
 		}
+		fetches++
 		file, err := fetchRootFile(ctx, d.httpclient, d.scope, URL, current.path+".DS_Store", sizeLimit(d.maxBodySize, maxDSStoreSize))
 		if err != nil {
 			return navigationRequests, err
@@ -73,6 +80,10 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 			name := dsStoreName(entry.name)
 			if name == "" {
 				continue
+			}
+			pathBytes += len(current.path) + len(name)
+			if pathBytes > maxDSStorePathBytes {
+				return navigationRequests, nil
 			}
 			navigationRequests = append(navigationRequests, file.request(current.path+name, "dsstore"))
 			if entry.folder && current.depth < maxDSStoreDepth {
