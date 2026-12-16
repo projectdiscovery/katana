@@ -345,6 +345,21 @@ func TestBodyParsers(t *testing.T) {
 		navigationRequests = bodyLinkHrefTagParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/head/link/href.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("import map and speculation rules", func(t *testing.T) {
+		urls := func(requests []*navigation.Request) (got []string) {
+			for _, req := range requests {
+				got = append(got, req.URL)
+			}
+			return got
+		}
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/"},"scopes":{"/admin/":{"x":"./admin-x.js"}}}</script><script type="importmap">not json</script>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js"}, urls(bodyImportMapParser(resp)))
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing"]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
+	})
 	t.Run("base", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<base href="/test/html/head/base/href.found">`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
