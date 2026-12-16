@@ -5,11 +5,12 @@ import (
 	"strings"
 )
 
+// spaChildrenKeyRegex matches the "children:" key that precedes a child route array.
+var spaChildrenKeyRegex = regexp.MustCompile(`\bchildren\s*:\s*$`)
+
 // spaRouteRegex matches a path literal followed by a key only route configs
 // use. "path" alone also names cookie, fetch and SVG options, so the key after
 // it is what marks an Angular, Vue Router or React Router route.
-var spaChildrenKeyRegex = regexp.MustCompile(`\bchildren\s*:\s*$`)
-
 var spaRouteRegex = regexp.MustCompile("\\bpath\\s*:\\s*(?:\"([^\"\\\\\\n]*)\"|'([^'\\\\\\n]*)'|`([^`\\\\\\n]*)`)\\s*,\\s*(" +
 	// Angular
 	"component|loadComponent|loadChildren|redirectTo|children|canActivate|canActivateChild|canDeactivate|canMatch|canLoad|pathMatch|title|resolve|outlet|providers|runGuardsAndResolvers|" +
@@ -126,8 +127,8 @@ func (n *routeNester) scan(body string, from, to int) {
 			}
 			n.frames = append(n.frames, frame)
 		case '}', ']':
-			// the scan starts inside the first route's object, so the outermost
-			// closers belong to frames it never saw open
+			// a closer whose opener the scan missed, such as a bracket in a regex
+			// literal, resets the outermost frame instead of popping it
 			if len(n.frames) == 1 {
 				n.frames[0] = routeFrame{}
 				continue

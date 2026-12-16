@@ -42,24 +42,33 @@ func TestSPARoutesActions(t *testing.T) {
 
 	var routes spaRoutes
 	require.Equal(t, []string{"https://app.example/#/settings", "https://app.example/#/admin/users"},
-		inputs(routes.actions(false, []string{"settings", "logout", "admin/users", "account/sign-out"}, "https://app.example/#/home", "https://app.example/")),
+		inputs(routes.actions(false, nil, []string{"settings", "logout", "admin/users", "account/sign-out"}, "https://app.example/#/home", "https://app.example/")),
 		"hash routes go after #/, and logout routes are skipped")
-	require.Empty(t, routes.actions(false, []string{"settings"}, "https://app.example/#/", "https://app.example/"), "a target already queued is not queued again")
+	require.Empty(t, routes.actions(false, nil, []string{"settings"}, "https://app.example/#/", "https://app.example/"), "a target already queued is not queued again")
 
 	require.Equal(t, []string{"https://app.example/one/settings", "https://app.example/two/settings"},
-		append(inputs(routes.actions(false, []string{"settings"}, "https://app.example/one/", "https://app.example/one/")),
-			inputs(routes.actions(false, []string{"settings"}, "https://app.example/two/x", "https://app.example/two/"))...),
+		append(inputs(routes.actions(false, nil, []string{"settings"}, "https://app.example/one/", "https://app.example/one/")),
+			inputs(routes.actions(false, nil, []string{"settings"}, "https://app.example/two/x", "https://app.example/two/"))...),
 		"one route name in two apps is two pages, resolved against each document base")
 
 	var guarded spaRoutes
 	require.Equal(t, []string{"https://app.example/#/account"},
-		inputs(guarded.actions(false, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
+		inputs(guarded.actions(false, nil, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
 		"a destructive route is refused like a destructive link")
 	var allowed spaRoutes
 	require.Equal(t, []string{"https://app.example/#/account", "https://app.example/#/account/delete"},
-		inputs(allowed.actions(true, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
+		inputs(allowed.actions(true, nil, []string{"account", "account/delete", "logout"}, "https://app.example/#/", "https://app.example/")),
 		"-allow-destructive-actions loads it, and logout stays skipped")
 	var underBase spaRoutes
-	require.Empty(t, underBase.actions(false, []string{"confirm"}, "https://app.example/account/delete/", "https://app.example/account/delete/"),
+	require.Empty(t, underBase.actions(false, nil, []string{"confirm"}, "https://app.example/account/delete/", "https://app.example/account/delete/"),
 		"a route under a destructive base is refused")
+
+	var scoped spaRoutes
+	outOfScope := func(u string) bool { return !strings.Contains(u, "admin") }
+	require.Equal(t, []string{"https://app.example/#/settings"},
+		inputs(scoped.actions(false, outOfScope, []string{"settings", "admin/users"}, "https://app.example/#/", "https://app.example/")),
+		"a hash route the scope excludes is not loaded")
+	require.Equal(t, []string{"https://app.example/settings"},
+		inputs(scoped.actions(false, outOfScope, []string{"settings", "admin"}, "https://app.example/", "https://app.example/")),
+		"neither is a history route")
 }
