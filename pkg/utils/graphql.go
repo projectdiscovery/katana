@@ -17,14 +17,20 @@ type GraphQLOperation struct {
 
 var (
 	// a document starts a string literal, after the whitespace a template
-	// literal or a pretty-printed source keeps before it
-	graphqlDocumentStartRegex = regexp.MustCompile("([\"'`])(?:\\s|\\\\[nrt])*(query|fragment)\\s+([A-Za-z_]\\w*)")
+	// literal or a pretty-printed source keeps before it, or comments and
+	// template parts before the operation
+	graphqlDocumentStartRegex = regexp.MustCompile("([\"'`])(?:\\s|\\\\[nrt]|#[^\\n\\r\\\\]*(?:\\\\[nrt]|[\\n\\r])|\\$\\{[^{}]*\\})*(query|fragment)\\s+([A-Za-z_]\\w*)")
+	graphqlQueryRegex         = regexp.MustCompile(`\bquery\s+([A-Za-z_]\w*)`)
 	graphqlSpreadRegex        = regexp.MustCompile(`\.\.\.\s*([A-Za-z_]\w*)`)
 	graphqlFragmentRegex      = regexp.MustCompile(`\bfragment\s+([A-Za-z_]\w*)\s+on\b`)
 	graphqlVariableRegex      = regexp.MustCompile(`\$(\w+)\s*:\s*((?:\[\s*)*)(\w+)`)
 
-	graphqlAbsoluteEndpointRegex = regexp.MustCompile("[\"'`](https?://[\\w.-]+(?::\\d+)?(?:/[\\w.-]+)*/(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
-	graphqlRelativeEndpointRegex = regexp.MustCompile("[\"'`]((?:/[\\w.-]+)*/(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
+	// absolute endpoints include explicit http(s) URLs and protocol-relative
+	// URLs, with or without a trailing slash or query string
+	graphqlAbsoluteEndpointRegex = regexp.MustCompile("(?i)[\"'`]((?:https?:)?//(?:[\\w.-]+|\\[[0-9a-f:]+\\])(?::\\d+)?(?:/[\\w.~-]+)*/(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
+	// relative endpoints may start with a template part, then /, .., or a
+	// relative path
+	graphqlRelativeEndpointRegex = regexp.MustCompile("(?i)[\"'`](?:\\$\\{[^{}]*\\})?((?:/(?:[\\w.~-]+/)*|(?:\\.\\.?/)+(?:[\\w.~-]+/)*|(?:[\\w.~-]+/)+)(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
 )
 
 // maxGraphQLDocumentLen bounds the string literal read for one document, so a
@@ -51,40 +57,50 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	type document struct{ kind, name, text string }
 	var queries []document
 	fragments := map[string]string{}
-	// read up to, per quote character: a match before it lies inside a string
-	// already read, as an escaped quote does, and reading it again would let a
-	// crafted script rescan the same window once per match
-	readTo := map[byte]int{}
+	// matches before coveredTo lie inside a string already read, as an escaped
+	// quote or a quoted query argument does, and reading them again would let
+	// a crafted script rescan the same window once per match
+	coveredTo := 0
 	for _, loc := range graphqlDocumentStartRegex.FindAllStringSubmatchIndex(body, -1) {
-		quote := body[loc[2]]
-		if loc[2] < readTo[quote] {
+		if loc[2] < coveredTo {
 			continue
 		}
 		text, stop, ok := jsStringLiteral(body, loc[2])
-		readTo[quote] = stop
+		if stop > coveredTo {
+			coveredTo = stop
+		}
 		if !ok {
 			continue
 		}
 		text = strings.TrimSpace(text)
-		if !balancedBraces(graphqlSyntax(text)) {
+		syntax := graphqlSyntax(text)
+		if !balancedBraces(syntax) {
 			continue
 		}
 		doc := document{kind: body[loc[4]:loc[5]], name: body[loc[6]:loc[7]], text: text}
-		if doc.kind == "fragment" {
-			for _, name := range definedFragments(doc.text) {
-				if _, seen := fragments[name]; !seen {
-					fragments[name] = doc.text
-				}
-			}
-			continue
+		if doc.kind == "query" {
+			queries = append(queries, doc)
+		} else if match := graphqlQueryRegex.FindStringSubmatch(syntax); match != nil {
+			// a document that defines fragments before its operation starts
+			// with fragment, but still holds the query to send
+			queries = append(queries, document{kind: "query", name: match[1], text: text})
 		}
-		queries = append(queries, doc)
+		for _, def := range graphqlFragmentDefinitions(text, syntax) {
+			if _, seen := fragments[def.name]; !seen {
+				fragments[def.name] = def.text
+			}
+		}
 	}
 
 	var operations []GraphQLOperation
 	seen := map[string]bool{}
+	seenQuery := map[string]bool{}
 	total := 0
 	for _, query := range queries {
+		if seenQuery[query.text] {
+			continue
+		}
+		seenQuery[query.text] = true
 		full, ok := withFragments(query.text, fragments)
 		if !ok || seen[full] {
 			continue
@@ -115,7 +131,7 @@ func GraphQLEndpoint(body string) (string, bool) {
 // opening quote is at start, and the offset where reading stopped.
 func jsStringLiteral(body string, start int) (string, int, bool) {
 	quote := body[start]
-	end := min(len(body), start+1+maxGraphQLDocumentLen)
+	end := min(len(body), start+1+maxGraphQLDocumentLen+1)
 	var b strings.Builder
 	for i := start + 1; i < end; i++ {
 		c := body[i]
@@ -123,8 +139,23 @@ func jsStringLiteral(body string, start int) (string, int, bool) {
 		case c == quote:
 			return b.String(), i, true
 		case quote == '`' && c == '$' && i+1 < end && body[i+1] == '{':
-			// an interpolation ends the text part; the rest is another part
-			return b.String(), i, true
+			// skip the interpolation and keep reading the rest of the template
+			depth := 1
+			i += 2
+			for i < end && depth > 0 {
+				switch body[i] {
+				case '{':
+					depth++
+				case '}':
+					depth--
+				}
+				i++
+			}
+			if depth > 0 {
+				return "", end, false
+			}
+			i--
+			continue
 		case c != '\\':
 			b.WriteByte(c)
 			continue
@@ -251,6 +282,40 @@ func definedFragments(text string) []string {
 	return names
 }
 
+type graphqlFragmentDefinition struct{ name, text string }
+
+// graphqlFragmentDefinitions lists each fragment a document defines with its
+// own definition text, so a query appends only the fragments it uses.
+func graphqlFragmentDefinitions(text, syntax string) []graphqlFragmentDefinition {
+	var defs []graphqlFragmentDefinition
+	for _, loc := range graphqlFragmentRegex.FindAllStringSubmatchIndex(syntax, -1) {
+		open := strings.IndexByte(syntax[loc[1]:], '{')
+		if open < 0 {
+			continue
+		}
+		open += loc[1]
+		depth := 0
+		end := -1
+		for i := open; i < len(syntax); i++ {
+			switch syntax[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					end = i
+					i = len(syntax)
+				}
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		defs = append(defs, graphqlFragmentDefinition{name: text[loc[2]:loc[3]], text: strings.TrimSpace(text[loc[0] : end+1])})
+	}
+	return defs
+}
+
 func balancedBraces(text string) bool {
 	depth := 0
 	for _, c := range text {
@@ -264,7 +329,7 @@ func balancedBraces(text string) bool {
 			}
 		}
 	}
-	return depth == 0 && strings.HasSuffix(text, "}")
+	return depth == 0 && strings.HasSuffix(strings.TrimSpace(text), "}")
 }
 
 // withFragments appends the fragments query spreads, and those they spread in

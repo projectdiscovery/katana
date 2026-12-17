@@ -720,6 +720,32 @@ func TestGraphQLOperationParser(t *testing.T) {
 		require.Len(t, graphQLOperationParser(jsResp("https://app.example/static/MAIN.JS", "", bundle)), 1)
 		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "application/ecmascript", bundle)), 1)
 	})
+
+	t.Run("inline scripts and protocol-relative endpoints are scanned", func(t *testing.T) {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body><script>const e="//api.example.com/graphql?client=web";const q="query viewer { viewer { id } }";</script></body></html>`))
+		require.NoError(t, err)
+		resp := jsResp("https://app.example/page", "text/html", "")
+		resp.Reader = doc
+		requests := graphQLOperationParser(resp)
+		require.Len(t, requests, 1)
+		require.Equal(t, http.MethodPost, requests[0].Method)
+		require.Equal(t, "https://api.example.com/graphql?client=web", requests[0].URL)
+	})
+
+	t.Run("ScrapeJSResponses registers the GraphQL parser", func(t *testing.T) {
+		p := NewResponseParser()
+		p.InitWithOptions(&Options{ScrapeJSResponses: true})
+		requests := p.ParseResponse(jsResp("https://app.example/assets/main.js", "application/javascript", bundle))
+		var graphQL []*navigation.Request
+		for _, req := range requests {
+			if req.Tag == "graphql" {
+				graphQL = append(graphQL, req)
+			}
+		}
+		require.Len(t, graphQL, 1)
+		require.Equal(t, http.MethodPost, graphQL[0].Method)
+		require.Equal(t, "https://app.example/api/graphql", graphQL[0].URL)
+	})
 }
 
 func TestRegexBodyParsers(t *testing.T) {

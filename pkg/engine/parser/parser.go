@@ -1334,14 +1334,28 @@ func graphQLOperationParser(resp *navigation.Response) (navigationRequests []*na
 		return
 	}
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
-	if !strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type")) {
+	if strings.HasSuffix(path, ".js") || isJavaScriptContentType(resp.Resp.Header.Get("Content-Type")) {
+		return graphQLOperationRequests(resp.Body, resp)
+	}
+	if resp.Reader == nil {
 		return
 	}
-	operations := utils.GraphQLOperations(resp.Body)
+	resp.Reader.Find("script").Each(func(i int, item *goquery.Selection) {
+		text := item.Text()
+		if text == "" {
+			return
+		}
+		navigationRequests = append(navigationRequests, graphQLOperationRequests(text, resp)...)
+	})
+	return
+}
+
+func graphQLOperationRequests(body string, resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	operations := utils.GraphQLOperations(body)
 	if len(operations) == 0 {
 		return
 	}
-	endpoint, ok := utils.GraphQLEndpoint(resp.Body)
+	endpoint, ok := utils.GraphQLEndpoint(body)
 	if !ok {
 		return
 	}
