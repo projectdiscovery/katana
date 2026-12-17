@@ -239,7 +239,7 @@ func TestSimilarFetchKeepsHeldFoundRow(t *testing.T) {
 
 	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/u/x"), "")
 	require.Len(t, found, 1)
-	crawl.foundForScope("").add(found)
+	crawl.newCrawlFound("").add(found)
 
 	// Teach the trie that u/N is a parameter, then fetch a similar URL and
 	// u/x itself. The u/x fetch is deduplicated and writes no row.
@@ -263,7 +263,7 @@ func TestCloseWritesFetchedRowInsteadOfHeldFoundRow(t *testing.T) {
 
 	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/x"), "")
 	require.Len(t, found, 1)
-	crawl.foundForScope("").add(found)
+	crawl.newCrawlFound("").add(found)
 
 	require.True(t, crawl.registerFetched("", siteBase+"/x"))
 	require.NoError(t, crawl.writeResult(fetchedRow(t, siteBase+"/x")))
@@ -284,7 +284,7 @@ func TestLateFetchAfterFlushWritesNoSecondRow(t *testing.T) {
 
 	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/x"), "")
 	require.Len(t, found, 1)
-	crawl.foundForScope("").add(found)
+	crawl.newCrawlFound("").add(found)
 	require.NoError(t, crawl.Close())
 	require.Equal(t, []string{siteBase + "/x"}, writer.urls)
 
@@ -307,7 +307,7 @@ func TestFetchReleasesHeldFoundRow(t *testing.T) {
 		"",
 	)
 	require.Len(t, found, 2)
-	held := crawl.foundForScope("")
+	held := crawl.newCrawlFound("")
 	held.add(found)
 	require.Len(t, held.rows, 2)
 
@@ -315,4 +315,76 @@ func TestFetchReleasesHeldFoundRow(t *testing.T) {
 
 	require.Len(t, held.rows, 1)
 	require.Equal(t, siteBase+"/unfetched", held.rows[0].Request.URL)
+}
+
+// Completing a seed flushes its unfetched rows before Close, frees its entry
+// from foundByScope, and still prevents a later seed's fetch from duplicating it.
+func TestReleaseCrawlFoundWritesBeforeCloseAndReleasesMemory(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/unfetched"), "")
+	require.Len(t, found, 1)
+	held := crawl.newCrawlFound("")
+	held.add(found)
+
+	crawl.releaseCrawlFound("", held)
+
+	require.Equal(t, []string{siteBase + "/unfetched"}, writer.urls)
+	require.Empty(t, crawl.foundByScope)
+	require.False(t, crawl.registerFetched("", siteBase+"/unfetched"))
+	require.NoError(t, crawl.Close())
+	require.Equal(t, []string{siteBase + "/unfetched"}, writer.urls)
+}
+
+// Close flushes active crawls on interrupt, and releasing them afterward
+// writes no second row.
+func TestCloseFlushesActiveCrawlsOnce(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/interrupted"), "")
+	require.Len(t, found, 1)
+	held := crawl.newCrawlFound("")
+	held.add(found)
+
+	require.NoError(t, crawl.Close())
+	require.Equal(t, []string{siteBase + "/interrupted"}, writer.urls)
+
+	crawl.releaseCrawlFound("", held)
+	require.Equal(t, []string{siteBase + "/interrupted"}, writer.urls)
+	require.Empty(t, crawl.foundByScope)
+}
+
+// When concurrent seeds share a scope, a fetch in one seed drops the held
+// found row in the other so only the fetched row is written.
+func TestConcurrentSeedsFetchRemovesHeldFoundRow(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/shared"), "")
+	require.Len(t, found, 1)
+	seed1 := crawl.newCrawlFound("")
+	seed2 := crawl.newCrawlFound("")
+	seed1.add(found)
+
+	require.True(t, crawl.registerFetched("", siteBase+"/shared"))
+	require.NoError(t, crawl.writeResult(fetchedRow(t, siteBase+"/shared")))
+
+	crawl.releaseCrawlFound("", seed1)
+	crawl.releaseCrawlFound("", seed2)
+
+	require.Equal(t, []string{siteBase + "/shared"}, writer.urls)
+	require.Len(t, writer.results, 1)
+	require.NotNil(t, writer.results[0].Response)
+	require.Empty(t, crawl.foundByScope)
 }

@@ -53,10 +53,9 @@ type Headless struct {
 	// fetchMu keeps recording a fetched row and dropping its held found row
 	// one step, against a concurrent flush writing the found row instead.
 	fetchMu sync.Mutex
-	// foundByScope holds the request-only rows found for each identity until
-	// the engine closes, so a fetch by any seed or late response can replace
-	// them before they are written.
-	foundByScope map[string]*foundRows
+	// foundByScope tracks the held found rows of active crawls per identity so
+	// a fetch can drop its held row and Close can flush them on interrupt.
+	foundByScope map[string]map[*foundRows]struct{}
 }
 
 // New returns a new headless crawler instance
@@ -256,8 +255,11 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		return err
 	}
 
-	found := h.foundForScope(dedupScope)
-	found.reopen()
+	found := h.newCrawlFound(dedupScope)
+	// Flush after headlessCrawler.Close runs (LIFO), so responses reported
+	// while closing pages are handled first and Crawl delivers all rows before
+	// returning.
+	defer h.releaseCrawlFound(dedupScope, found)
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -446,37 +448,70 @@ func (h *Headless) Close() error {
 	return nil
 }
 
-// foundForScope returns the held found rows of dedupScope.
-func (h *Headless) foundForScope(dedupScope string) *foundRows {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// newCrawlFound registers a crawl's held found rows under dedupScope.
+func (h *Headless) newCrawlFound(dedupScope string) *foundRows {
+	found := newFoundRowsForKey(
+		func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) },
+		func(row *output.Result) string {
+			if row == nil || row.Request == nil {
+				return ""
+			}
+			return h.fetchedKey(dedupScope, row.Request.URL)
+		},
+	)
 
+	h.mu.Lock()
 	if h.foundByScope == nil {
-		h.foundByScope = make(map[string]*foundRows)
+		h.foundByScope = make(map[string]map[*foundRows]struct{})
 	}
-	found, ok := h.foundByScope[dedupScope]
-	if !ok {
-		found = newFoundRowsForKey(
-			func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) },
-			func(row *output.Result) string {
-				if row == nil || row.Request == nil {
-					return ""
-				}
-				return h.fetchedKey(dedupScope, row.Request.URL)
-			},
-		)
-		h.foundByScope[dedupScope] = found
+	if h.foundByScope[dedupScope] == nil {
+		h.foundByScope[dedupScope] = make(map[*foundRows]struct{})
 	}
+	h.foundByScope[dedupScope][found] = struct{}{}
+	h.mu.Unlock()
+
 	return found
 }
 
-// flushFound writes the held found rows of every identity once all crawlers
+// releaseCrawlFound flushes a completed crawl's held found rows and removes it
+// from the active set so finished seeds do not retain rows in memory.
+func (h *Headless) releaseCrawlFound(dedupScope string, found *foundRows) {
+	found.flush()
+
+	h.mu.Lock()
+	if set := h.foundByScope[dedupScope]; set != nil {
+		delete(set, found)
+		if len(set) == 0 {
+			delete(h.foundByScope, dedupScope)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// removeFound drops key from every active crawl's held found rows in dedupScope.
+func (h *Headless) removeFound(dedupScope, key string) {
+	h.mu.Lock()
+	set := h.foundByScope[dedupScope]
+	held := make([]*foundRows, 0, len(set))
+	for rows := range set {
+		held = append(held, rows)
+	}
+	h.mu.Unlock()
+
+	for _, rows := range held {
+		rows.remove(key)
+	}
+}
+
+// flushFound writes the held found rows of every active crawl once all crawlers
 // have closed.
 func (h *Headless) flushFound() {
 	h.mu.Lock()
-	found := make([]*foundRows, 0, len(h.foundByScope))
-	for _, rows := range h.foundByScope {
-		found = append(found, rows)
+	var found []*foundRows
+	for _, set := range h.foundByScope {
+		for rows := range set {
+			found = append(found, rows)
+		}
 	}
 	h.mu.Unlock()
 
@@ -574,7 +609,7 @@ func (h *Headless) registerFetched(dedupScope, rawURL string) bool {
 		return false
 	}
 	h.options.UniqueFilter.UniqueURL(key)
-	h.foundForScope(dedupScope).remove(key)
+	h.removeFound(dedupScope, key)
 
 	return true
 }

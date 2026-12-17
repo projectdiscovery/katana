@@ -43,15 +43,6 @@ func newFoundRowsForKey(write func(rows []*output.Result), key func(row *output.
 	return &foundRows{write: write, key: key}
 }
 
-// reopen holds rows again after a flush, for a crawler used for more than one
-// crawl.
-func (f *foundRows) reopen() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.flushed = false
-}
-
 // add holds rows until flush, or writes them when flush has already run.
 func (f *foundRows) add(rows []*output.Result) {
 	var now []*output.Result
