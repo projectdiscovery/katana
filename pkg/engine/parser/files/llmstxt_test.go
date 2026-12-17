@@ -24,6 +24,8 @@ const llmsTxt = `# Example
 - [Support](mailto:support@example.com)
 - [Logo](data:image/svg+xml,%3Csvg/%3E)
 - [Files](ftp://ftp.example.com/file)
+- [Data](data:text/html,x) and [VB](vbscript:x)
+- [Foo](/wiki/Foo_(bar))
 
 ## Optional
 
@@ -35,6 +37,7 @@ func TestLLMsTxtLinks(t *testing.T) {
 		"https://docs.example.com/quickstart.md",
 		"/docs/webhooks.md",
 		"docs/errors.md",
+		"/wiki/Foo_(bar)",
 		"/changelog",
 	}, llmsTxtLinks(llmsTxt))
 }
@@ -63,6 +66,7 @@ func TestLLMsTxtCrawlerVisit(t *testing.T) {
 		"https://docs.example.com/quickstart.md",
 		server.URL + "/docs/webhooks.md",
 		server.URL + "/docs/errors.md",
+		server.URL + "/wiki/Foo_(bar)",
 		server.URL + "/changelog",
 	}, got)
 }
@@ -79,6 +83,46 @@ func TestLLMsTxtCrawlerSkipsHTMLPages(t *testing.T) {
 	navigationRequests, err := crawler.Visit(context.Background(), server.URL)
 	require.NoError(t, err)
 	require.Empty(t, navigationRequests)
+}
+
+func TestLLMsTxtCrawlerReadsMarkdownServedAsHTML(t *testing.T) {
+	for _, body := range []string{"# Docs\n- [A](/a.md)\n", "<!-- generated -->\n# Docs\n- [A](/a.md)\n"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(body))
+		}))
+		crawler := &llmsTxtCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)}
+		navigationRequests, err := crawler.Visit(context.Background(), server.URL)
+		server.Close()
+		require.NoError(t, err)
+		require.Len(t, navigationRequests, 1, body)
+	}
+}
+
+func TestKnownFilesAllGoesOnAfterAnUnreadableLLMsTxt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llms.txt":
+			// the connection drops before the promised body arrives
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("- [A](/a.md)\n"))
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+		case "/sitemap.xml":
+			_, _ = w.Write([]byte(`<urlset><url><loc>http://` + r.Host + `/from-sitemap</loc></url></urlset>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	navigationRequests, err := New(retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), "all").RequestWithContext(context.Background(), server.URL)
+	require.NoError(t, err)
+	var got []string
+	for _, req := range navigationRequests {
+		got = append(got, req.URL)
+	}
+	require.Contains(t, got, server.URL+"/from-sitemap")
 }
 
 func TestKnownFilesAllReadsLLMsTxt(t *testing.T) {
