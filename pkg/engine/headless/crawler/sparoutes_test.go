@@ -43,6 +43,11 @@ func TestSPARoutesCollect(t *testing.T) {
 	require.Empty(t, dropped.drain(), "a drained script stays read")
 }
 
+func TestRouterBase(t *testing.T) {
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42"), "without <base> a route is absolute")
+	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42"))
+}
+
 func TestSPARoutesActions(t *testing.T) {
 	inputs := func(actions []*types.Action) (got []string) {
 		for _, action := range actions {

@@ -108,11 +108,25 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	if len(routes) == 0 {
 		return nil
 	}
-	baseURI := pageURL
-	if value, err := browserPage.Eval(`() => document.baseURI`); err == nil {
-		baseURI = baseOrPage(value.Value.Str(), pageURL)
+	baseElement := ""
+	if value, err := browserPage.Eval(`() => document.querySelector('base[href]') ? document.baseURI : ''`); err == nil {
+		baseElement = value.Value.Str()
 	}
-	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, baseURI)
+	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL))
+}
+
+// routerBase is the URL a history router's paths start from: the <base>
+// element where the page has one, as Angular requires, and otherwise the
+// origin, as a Vue or React router path is absolute whatever page it is on.
+func routerBase(baseElement, pageURL string) string {
+	if baseElement != "" {
+		return baseElement
+	}
+	page, err := url.Parse(pageURL)
+	if err != nil {
+		return pageURL
+	}
+	return page.Scheme + "://" + page.Host + "/"
 }
 
 // actions resolves routes into page loads not queued before. An app that
