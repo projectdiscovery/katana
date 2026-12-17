@@ -213,6 +213,7 @@ const MaxFillLength = 4096
 func fitLength(attributes mapsutil.OrderedMap[string, string], value string) string {
 	runes := []rune(value)
 	units := utf16Length(runes)
+	maxLength, hasMax := lengthAttribute(attributes, "maxlength")
 	if minLength, ok := lengthAttribute(attributes, "minlength"); ok && units < minLength {
 		minLength = min(minLength, MaxFillLength)
 		pad := []rune(value)
@@ -224,11 +225,19 @@ func fitLength(attributes mapsutil.OrderedMap[string, string], value string) str
 		}
 		for i := 0; units < minLength; i++ {
 			r := pad[i%len(pad)]
+			// a two-unit character with one unit left would overshoot
+			// maxlength and then be cut whole below minlength
+			if hasMax && units+utf16.RuneLen(r) > maxLength {
+				r = 'a'
+			}
+			if hasMax && units+utf16.RuneLen(r) > maxLength {
+				break
+			}
 			runes = append(runes, r)
 			units += utf16.RuneLen(r)
 		}
 	}
-	if maxLength, ok := lengthAttribute(attributes, "maxlength"); ok {
+	if hasMax {
 		// a pair is dropped whole, never split
 		for units > maxLength {
 			units -= utf16.RuneLen(runes[len(runes)-1])

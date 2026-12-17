@@ -693,6 +693,7 @@ func TestFitLengthCountsUTF16Units(t *testing.T) {
 	require.Equal(t, "a", fitLength(formAttrs("maxlength", "2"), "a😀b"), "a surrogate pair is dropped whole")
 	require.Equal(t, "😀😀", fitLength(formAttrs("minlength", "4"), "😀"))
 	require.Equal(t, "😀😀", fitLength(formAttrs("minlength", "3"), "😀"), "padding stops once the length is reached")
+	require.Equal(t, "😀a", fitLength(formAttrs("minlength", "3", "maxlength", "3"), "😀"), "padding never overshoots maxlength then cuts below minlength")
 }
 
 func formAttrs(kv ...string) mapsutil.OrderedMap[string, string] {

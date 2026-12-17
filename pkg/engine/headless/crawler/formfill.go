@@ -189,7 +189,13 @@ var repairInvalidFieldsJS = fmt.Sprintf(`() => {
 			// page can ask for any minlength. A padded value that breaks the
 			// pattern is undone: the typed value, set again from script, passes.
 			const typed = el.value;
-			el.value = typed.padEnd(Math.min(el.minLength, %d), typed || "a");
+			const target = Math.min(el.minLength, %d);
+			let padded = typed;
+			const fill = Array.from(typed || "a");
+			for (let i = 0; padded.length < target; i++) {
+				padded += fill[i %% fill.length];
+			}
+			el.value = padded;
 			if (el.validity.patternMismatch) el.value = typed;
 		} else if (v.tooLong) {
 			// Chrome stops typing at maxlength, so this is a page that lowered

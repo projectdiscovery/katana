@@ -45,6 +45,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 			</form>
 			<form id="tooshort" action="/tooshort" method="post">
 				<input type="text" name="short" value="abc" minlength="10" required>
+				<input type="text" name="sym" value="😀" minlength="5">
 				<button type="submit">Go</button>
 			</form>
 			<form id="shortpattern" action="/shortpattern" method="post">
@@ -105,6 +106,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, len(gotValues["/length"].Get("code")), 10)
 	require.GreaterOrEqual(t, len(gotValues["/tooshort"].Get("short")), 10)
+	require.Equal(t, "😀😀😀", gotValues["/tooshort"].Get("sym"), "padding uses whole code points")
 	require.Regexp(t, `^[0-9]{2}$`, gotValues["/shortpattern"].Get("pin"), "padding that breaks the pattern is undone")
 	require.LessOrEqual(t, len(gotValues["/lowered"].Get("lo")), 2, "a value past a maxlength the page lowered is cut")
 	require.Equal(t, "0", gotValues["/step"].Get("n"))
