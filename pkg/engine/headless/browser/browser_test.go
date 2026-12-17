@@ -1,8 +1,10 @@
 package browser
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,4 +284,33 @@ func TestBrowserPageWaitTimeout(t *testing.T) {
 	customTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: 4 * time.Second}}}
 	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(15*time.Second))
 	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(20*time.Second))
+}
+
+func TestCloseBrowserPageCancelsBeforeWaitingForEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	bp := &BrowserPage{cancel: cancel}
+
+	var finished atomic.Bool
+	bp.events.Add(1)
+	go func() {
+		defer bp.events.Done()
+		<-ctx.Done()
+		time.Sleep(10 * time.Millisecond)
+		finished.Store(true)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		bp.CloseBrowserPage()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("CloseBrowserPage deadlocked waiting for events without cancelling page context")
+	}
+
+	require.True(t, finished.Load(), "CloseBrowserPage returned before in-flight event handler finished")
 }

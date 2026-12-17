@@ -709,122 +709,123 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 		return errors.Wrap(err, "could not enable fetch domain")
 	}
 
-	b.events.Add(1)
-	go func() {
-		defer b.events.Done()
-		sessionPage.EachEvent(
-			func(e *proto.PageJavascriptDialogOpening) {
-				_ = proto.PageHandleJavaScriptDialog{
-					Accept:     true,
-					PromptText: xid.New().String(),
-				}.Call(b.CurrentPage())
-			},
+	wait := sessionPage.EachEvent(
+		func(e *proto.PageJavascriptDialogOpening) {
+			_ = proto.PageHandleJavaScriptDialog{
+				Accept:     true,
+				PromptText: xid.New().String(),
+			}.Call(b.CurrentPage())
+		},
 
-			func(e *proto.FetchRequestPaused) {
-				page := b.CurrentPage()
-				if b.launcher.opts.CookieConsentBypass {
-					// Check if request should be blocked by cookie consent rules
-					var originStr string
-					if origin, ok := e.Request.Headers["Origin"]; ok {
-						originStr = origin.Str()
-					}
-					if cookie.ShouldBlockRequest(e.Request.URL, e.ResourceType, originStr) {
-						_ = proto.FetchFailRequest{
-							RequestID:   e.RequestID,
-							ErrorReason: proto.NetworkErrorReasonBlockedByClient,
-						}.Call(page)
-						return
-					}
+		func(e *proto.FetchRequestPaused) {
+			page := b.CurrentPage()
+			if b.launcher.opts.CookieConsentBypass {
+				// Check if request should be blocked by cookie consent rules
+				var originStr string
+				if origin, ok := e.Request.Headers["Origin"]; ok {
+					originStr = origin.Str()
 				}
-
-				if isFetchRequestStage(e) && blocker.IsOutOfScopeNavigation(page, e, b.launcher.opts.CookieURL, b.launcher.opts.ScopeValidator) {
-					if err := blocker.Fail(page, e); err != nil {
-						slog.Warn("fetchFailRequest failed", "error", err)
-					}
+				if cookie.ShouldBlockRequest(e.Request.URL, e.ResourceType, originStr) {
+					_ = proto.FetchFailRequest{
+						RequestID:   e.RequestID,
+						ErrorReason: proto.NetworkErrorReasonBlockedByClient,
+					}.Call(page)
 					return
 				}
+			}
 
-				if isFetchRequestStage(e) && slices.Contains(b.launcher.opts.BlockResources, e.ResourceType) {
-					if err := blocker.Fail(page, e); err != nil {
-						slog.Warn("fetchFailRequest failed", "error", err)
-					}
-					return
+			if isFetchRequestStage(e) && blocker.IsOutOfScopeNavigation(page, e, b.launcher.opts.CookieURL, b.launcher.opts.ScopeValidator) {
+				if err := blocker.Fail(page, e); err != nil {
+					slog.Warn("fetchFailRequest failed", "error", err)
 				}
+				return
+			}
 
-				// Request stage: attach scoped custom headers before the request leaves.
-				if isFetchRequestStage(e) {
-					if err := b.continueWithScopedHeaders(page, e); err != nil {
-						slog.Warn("fetchContinueRequest failed", "error", err)
-					}
-					return
+			if isFetchRequestStage(e) && slices.Contains(b.launcher.opts.BlockResources, e.ResourceType) {
+				if err := blocker.Fail(page, e); err != nil {
+					slog.Warn("fetchFailRequest failed", "error", err)
 				}
+				return
+			}
 
-				if e.ResponseStatusCode == nil || e.ResponseErrorReason != "" || (*e.ResponseStatusCode >= 301 && *e.ResponseStatusCode <= 308) {
-					b.observeWithoutBody(e)
-					if err := fetchContinueRequest(page, e); err != nil {
-						slog.Warn("fetchContinueRequest failed", "error", err)
-					}
-					return
+			// Request stage: attach scoped custom headers before the request leaves.
+			if isFetchRequestStage(e) {
+				if err := b.continueWithScopedHeaders(page, e); err != nil {
+					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
-				body, err := fetchGetResponseBody(page, e)
-				if err != nil {
-					b.observeWithoutBody(e)
-					// Continue the request even if we can't get the body
-					if err := fetchContinueRequest(page, e); err != nil {
-						slog.Warn("fetchContinueRequest failed", "error", err)
-					}
-					return
-				}
+				return
+			}
+
+			if e.ResponseStatusCode == nil || e.ResponseErrorReason != "" || (*e.ResponseStatusCode >= 301 && *e.ResponseStatusCode <= 308) {
+				b.observeWithoutBody(e)
 				if err := fetchContinueRequest(page, e); err != nil {
 					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
+				return
+			}
+			body, err := fetchGetResponseBody(page, e)
+			if err != nil {
+				b.observeWithoutBody(e)
+				// Continue the request even if we can't get the body
+				if err := fetchContinueRequest(page, e); err != nil {
+					slog.Warn("fetchContinueRequest failed", "error", err)
+				}
+				return
+			}
+			if err := fetchContinueRequest(page, e); err != nil {
+				slog.Warn("fetchContinueRequest failed", "error", err)
+			}
 
-				httpreq, err := netHTTPRequestFromProto(e.Request)
-				if err != nil {
-					return
-				}
+			httpreq, err := netHTTPRequestFromProto(e.Request)
+			if err != nil {
+				return
+			}
 
-				rawBytesRequest, _ := httputil.DumpRequestOut(httpreq, true)
+			rawBytesRequest, _ := httputil.DumpRequestOut(httpreq, true)
 
-				req := navigation.Request{
-					Method:  httpreq.Method,
-					URL:     httpreq.URL.String(),
-					Body:    e.Request.PostData,
-					Headers: utils.FlattenHeaders(httpreq.Header),
-					Raw:     string(rawBytesRequest),
-				}
+			req := navigation.Request{
+				Method:  httpreq.Method,
+				URL:     httpreq.URL.String(),
+				Body:    e.Request.PostData,
+				Headers: utils.FlattenHeaders(httpreq.Header),
+				Raw:     string(rawBytesRequest),
+			}
 
-				httpresp := netHTTPResponseFromProto(e, body)
-				httpresp.Request = httpreq
+			httpresp := netHTTPResponseFromProto(e, body)
+			httpresp.Request = httpreq
 
-				rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
+			rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
 
-				doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
-				if err != nil {
-					slog.Warn("could not parse response body", "error", err)
-				}
-				resp := &navigation.Response{
-					Body:          string(body),
-					StatusCode:    httpresp.StatusCode,
-					Headers:       utils.FlattenHeaders(httpresp.Header),
-					Raw:           string(rawBytesResponse),
-					ContentLength: httpresp.ContentLength,
-					Resp:          httpresp,
-					Reader:        doc,
-				}
-				result := &output.Result{
-					Timestamp: time.Now(),
-					Request:   &req,
-					Response:  resp,
-				}
-				if b.launcher.opts.TrafficCallback != nil {
-					b.launcher.opts.TrafficCallback(result)
-				}
-				if b.launcher.opts.RequestCallback != nil {
-					b.launcher.opts.RequestCallback(result)
-				}
-			},
-		)()
+			doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+			if err != nil {
+				slog.Warn("could not parse response body", "error", err)
+			}
+			resp := &navigation.Response{
+				Body:          string(body),
+				StatusCode:    httpresp.StatusCode,
+				Headers:       utils.FlattenHeaders(httpresp.Header),
+				Raw:           string(rawBytesResponse),
+				ContentLength: httpresp.ContentLength,
+				Resp:          httpresp,
+				Reader:        doc,
+			}
+			result := &output.Result{
+				Timestamp: time.Now(),
+				Request:   &req,
+				Response:  resp,
+			}
+			if b.launcher.opts.TrafficCallback != nil {
+				b.launcher.opts.TrafficCallback(result)
+			}
+			if b.launcher.opts.RequestCallback != nil {
+				b.launcher.opts.RequestCallback(result)
+			}
+		},
+	)
+	b.events.Add(1)
+	go func() {
+		defer b.events.Done()
+		wait()
 	}()
 	return nil
 }
@@ -1043,12 +1044,12 @@ func (b *BrowserPage) CloseBrowserPage() {
 	if b == nil {
 		return
 	}
+	if b.cancel != nil {
+		b.cancel()
+	}
 	if b.Page != nil {
 		_ = b.Close() // Close the page/tab
 	}
-	// Responses the browser still reports while the page closes must reach
-	// their callbacks before the crawl flushes its held found rows.
-	b.events.Wait()
 
 	// Only close the browser if we launched it ourselves (not connecting via ChromeWSUrl)
 	// If ChromeWSUrl was used, we should leave the browser running
@@ -1063,6 +1064,11 @@ func (b *BrowserPage) CloseBrowserPage() {
 		// BrowserContextID set, rod's Close disposes only the context.
 		_ = b.Browser.Close()
 	}
+
+	// Responses already in their callbacks must finish before the crawl
+	// flushes its held found rows. Waiting after cancelling and closing the
+	// browser ensures a stuck tab or CDP call cannot deadlock shutdown.
+	b.events.Wait()
 
 	if b.launcher != nil {
 		b.launcher.mu.Lock()
