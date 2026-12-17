@@ -627,6 +627,12 @@ func TestNextBuildManifestParser(t *testing.T) {
 		require.Contains(t, got, "https://cdn.example.net/_next/static/chunks/pages/admin-2.js")
 	})
 
+	t.Run("a seed that redirects to its www host keeps the routes", func(t *testing.T) {
+		resp := manifest("https://www.example.com/_next/static/b1d/_buildManifest.js")
+		resp.RootHostname = "example.com"
+		require.Contains(t, urls(nextBuildManifestParser(resp)), "https://www.example.com/admin")
+	})
+
 	t.Run("other scripts are not read as manifests", func(t *testing.T) {
 		require.Empty(t, nextBuildManifestParser(manifest("https://example.com/_next/static/chunks/main.js")))
 	})

@@ -15,7 +15,7 @@ var (
 	// a bare identifier is a value devalue hoisted into a parameter; it is
 	// skipped, so the entries after it are still read
 	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)'|[A-Za-z_$][\w$]*)\s*(,|\])`)
-	nextManifestRewriteRegex     = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*["'](/[^"'\s]*)["']`)
+	nextManifestRewriteRegex     = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*(?:"(/[^"\s]*)"|'(/[^'\s]*)')`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -64,8 +64,8 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 	}
 	// a rewrite path with :param, (group) or * is a pattern, not a URL
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
-		if !strings.ContainsAny(match[1], ":(*") {
-			addRoute(match[1])
+		if route := match[1] + match[2]; !strings.ContainsAny(route, ":(*") {
+			addRoute(route)
 		}
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {

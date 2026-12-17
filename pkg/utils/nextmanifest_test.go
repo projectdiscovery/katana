@@ -27,9 +27,9 @@ func TestParseNextBuildManifest(t *testing.T) {
 	})
 
 	t.Run("minified function", func(t *testing.T) {
-		body := `self.__BUILD_MANIFEST=function(s,c){return{__rewrites:{afterFiles:[{has:void 0,source:"/api/proxy",destination:"/internal/proxy"},{has:s,source:"/docs/:path*",destination:"/help/:path*"}],beforeFiles:[],fallback:[{source:"/(.*)",destination:"https://legacy.example.com/$1"}]},"/":[s,"static/chunks/pages/index-abc.js"],"/admin/users":[s,c,"static/chunks/pages/admin/users-def.js"],"/post/[id]":["static/chunks/pages/post/%5Bid%5D-1.js"],sortedPages:["/","/_app","/about","/admin/users","/post/[id]"]}}("static/chunks/1-a.js","static/css/b.css"),self.__BUILD_MANIFESTCB&&self.__BUILD_MANIFESTCB();`
+		body := `self.__BUILD_MANIFEST=function(s,c){return{__rewrites:{afterFiles:[{has:void 0,source:"/api/proxy",destination:"/internal/proxy"},{source:"/can't",destination:'/cannot'},{has:s,source:"/docs/:path*",destination:"/help/:path*"}],beforeFiles:[],fallback:[{source:"/(.*)",destination:"https://legacy.example.com/$1"}]},"/":[s,"static/chunks/pages/index-abc.js"],"/admin/users":[s,c,"static/chunks/pages/admin/users-def.js"],"/post/[id]":["static/chunks/pages/post/%5Bid%5D-1.js"],sortedPages:["/","/_app","/about","/admin/users","/post/[id]"]}}("static/chunks/1-a.js","static/css/b.css"),self.__BUILD_MANIFESTCB&&self.__BUILD_MANIFESTCB();`
 		routes, assets := ParseNextBuildManifest(body)
-		require.Equal(t, []string{"/", "/admin/users", "/about", "/api/proxy", "/internal/proxy"}, routes, "/about is named only in sortedPages, the rewrites only in __rewrites")
+		require.Equal(t, []string{"/", "/admin/users", "/about", "/api/proxy", "/internal/proxy", "/can't", "/cannot"}, routes, "/about is named only in sortedPages, the rewrites only in __rewrites")
 		require.ElementsMatch(t, []string{
 			"static/chunks/pages/index-abc.js",
 			"static/chunks/pages/admin/users-def.js",

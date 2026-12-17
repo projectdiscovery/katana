@@ -1346,8 +1346,10 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	source := manifestURL.String()
 	routes, assets := utils.ParseNextBuildManifest(resp.Body)
 	// a manifest on another host, such as an assetPrefix CDN, does not tell
-	// which origin serves the pages, so only its chunks are queued
-	if resp.RootHostname == "" || strings.EqualFold(manifestURL.Hostname(), resp.RootHostname) {
+	// which origin serves the pages, so only its chunks are queued; the www
+	// host a seed redirects to is the same app
+	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
+	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
 		for _, route := range routes {
 			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+route, source, "js", "next-build-manifest", resp))
 		}
