@@ -1,10 +1,12 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/xml"
 	"io"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
 )
@@ -17,8 +19,11 @@ const (
 	wsdl20HTTPBinding = "http://www.w3.org/ns/wsdl/http"
 
 	// maxWSDLHTTPOperationPairs bounds the cross product of HTTP addresses and
-	// the operations of their binding.
+	// the operations of their binding. maxWSDLHTTPOperationBytes bounds the
+	// total size of the URLs it produces, so a long address cannot be copied
+	// into every operation.
 	maxWSDLHTTPOperationPairs = 10000
+	maxWSDLHTTPOperationBytes = 4 << 20
 )
 
 // wsdlAddressNamespaces are the bindings whose address element names the URL a
@@ -63,7 +68,18 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	decoder.Strict = false
 	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		return charset.NewReaderLabel(label, input)
+		data, err := io.ReadAll(input)
+		if err != nil {
+			return nil, err
+		}
+		// The engine decodes textual responses to UTF-8 before parsing them, so
+		// a declaration that still names its original charset must not decode
+		// the body again. Raw non-UTF-8 bytes are not valid UTF-8 and decode as
+		// declared.
+		if utf8.Valid(data) {
+			return bytes.NewReader(data), nil
+		}
+		return charset.NewReaderLabel(label, bytes.NewReader(data))
 	}
 	root := true
 	for {
@@ -127,19 +143,25 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 		}
 	}
 	pairs := 0
+	operationBytes := 0
 	for _, address := range httpAddresses {
 		if address.location == "" {
 			continue
 		}
 		for _, operation := range httpOperations[address.binding] {
-			if operation == "" {
-				continue
-			}
 			if pairs >= maxWSDLHTTPOperationPairs {
 				return locations, ok
 			}
 			pairs++
-			add(joinWSDLHTTPLocation(address.location, operation))
+			if operation == "" {
+				continue
+			}
+			joined := joinWSDLHTTPLocation(address.location, operation)
+			if operationBytes+len(joined) > maxWSDLHTTPOperationBytes {
+				return locations, ok
+			}
+			operationBytes += len(joined)
+			add(joined)
 		}
 	}
 	return locations, ok
@@ -163,8 +185,10 @@ func joinWSDLHTTPLocation(address, operation string) string {
 		base.RawPath = ""
 		return base.String()
 	}
-	base.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(rel.Path, "/")
-	base.RawPath = ""
+	if rel.Path != "" {
+		base.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(rel.Path, "/")
+		base.RawPath = ""
+	}
 	if rel.RawQuery != "" {
 		if base.RawQuery != "" {
 			base.RawQuery += "&" + rel.RawQuery

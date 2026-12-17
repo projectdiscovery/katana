@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/require"
 )
@@ -118,17 +119,20 @@ func TestWSDLLocations(t *testing.T) {
 
 	t.Run("declared charsets are decoded", func(t *testing.T) {
 		for _, tc := range []struct {
-			name     string
-			body     string
-			expected string
+			name        string
+			body        string
+			contentType string
+			expected    string
+			decode      bool
 		}{
 			{
 				name: "iso-8859-1",
 				body: "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>" +
 					`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" name="Caf` + "\xe9" + `">` +
-					`<wsdl:service name="S"><wsdl:port name="P"><soap:address xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service>` +
+					`<wsdl:service name="S"><wsdl:port name="P"><soap:address xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" location="https://shop.example/caf` + "\xe9" + `"/></wsdl:port></wsdl:service>` +
 					`</wsdl:definitions>`,
-				expected: "https://shop.example/svc/Orders.asmx",
+				contentType: "text/xml; charset=ISO-8859-1",
+				expected:    "https://shop.example/café",
 			},
 			{
 				name: "us-ascii",
@@ -138,9 +142,34 @@ func TestWSDLLocations(t *testing.T) {
 					`</wsdl:definitions>`,
 				expected: "https://shop.example/svc/Orders.asmx",
 			},
+			{
+				name: "utf-16 through response decoding",
+				body: "<?xml version=\"1.0\" encoding=\"utf-16\"?>" +
+					`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">` +
+					`<wsdl:service name="S"><wsdl:port name="P"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`,
+				contentType: "text/xml; charset=utf-16",
+				expected:    "https://shop.example/svc/Orders.asmx",
+				decode:      true,
+			},
+			{
+				name: "iso-8859-1 through response decoding",
+				body: "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>" +
+					`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">` +
+					`<wsdl:service name="S"><wsdl:port name="P"><soap:address location="https://shop.example/caf` + "\xe9" + `"/></wsdl:port></wsdl:service></wsdl:definitions>`,
+				contentType: "text/xml; charset=ISO-8859-1",
+				expected:    "https://shop.example/café",
+				decode:      true,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				locations, ok := WSDLLocations(tc.body)
+				body := tc.body
+				if strings.Contains(tc.contentType, "utf-16") {
+					body = encodeUTF16LE(body)
+				}
+				if tc.decode {
+					body = DecodeTextBody(body, tc.contentType)
+				}
+				locations, ok := WSDLLocations(body)
 				require.True(t, ok)
 				require.Equal(t, []string{tc.expected}, locations)
 			})
@@ -186,6 +215,19 @@ func TestWSDLLocations(t *testing.T) {
 		}, locations)
 	})
 
+	t.Run("query only operation keeps the address path", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">` +
+			`<wsdl:binding name="B" type="tns:B"><wsdl:operation name="Get"><http:operation location="?op=Get"/></wsdl:operation></wsdl:binding>` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><http:address location="https://api.example/Orders.asmx"/></wsdl:port></wsdl:service>` +
+			`</wsdl:definitions>`
+		locations, ok := WSDLLocations(body)
+		require.True(t, ok)
+		require.Equal(t, []string{
+			"https://api.example/Orders.asmx",
+			"https://api.example/Orders.asmx?op=Get",
+		}, locations)
+	})
+
 	t.Run("http operation pairs are bounded", func(t *testing.T) {
 		var b strings.Builder
 		b.WriteString(`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">`)
@@ -203,6 +245,34 @@ func TestWSDLLocations(t *testing.T) {
 		require.Len(t, locations, 120+maxWSDLHTTPOperationPairs)
 	})
 
+	t.Run("empty operation entries count toward the pair cap", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">`)
+		b.WriteString(`<wsdl:binding name="B">`)
+		for i := 0; i < maxWSDLHTTPOperationPairs; i++ {
+			b.WriteString(`<wsdl:operation name="Empty"><http:operation location=""/></wsdl:operation>`)
+		}
+		b.WriteString(`<wsdl:operation name="Late"><http:operation location="/late"/></wsdl:operation>`)
+		b.WriteString(`</wsdl:binding><wsdl:service name="S">`)
+		b.WriteString(`<wsdl:port name="P" binding="tns:B"><http:address location="https://x.example/a"/></wsdl:port>`)
+		b.WriteString(`</wsdl:service></wsdl:definitions>`)
+		locations, ok := WSDLLocations(b.String())
+		require.True(t, ok)
+		require.Equal(t, []string{"https://x.example/a"}, locations)
+	})
+
+	t.Run("http operation output bytes are bounded", func(t *testing.T) {
+		longOperation := strings.Repeat("a", 3<<20)
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/">` +
+			`<wsdl:binding name="B"><wsdl:operation name="One"><http:operation location="` + longOperation + `1"/></wsdl:operation>` +
+			`<wsdl:operation name="Two"><http:operation location="` + longOperation + `2"/></wsdl:operation></wsdl:binding>` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><http:address location="https://x.example/a"/></wsdl:port></wsdl:service>` +
+			`</wsdl:definitions>`
+		locations, ok := WSDLLocations(body)
+		require.True(t, ok)
+		require.Len(t, locations, 2)
+	})
+
 	t.Run("other xml is not wsdl", func(t *testing.T) {
 		_, ok := WSDLLocations(`<?xml version="1.0"?><definitions><address location="/x"/></definitions>`)
 		require.False(t, ok)
@@ -211,4 +281,15 @@ func TestWSDLLocations(t *testing.T) {
 		_, ok = WSDLLocations(`<root xmlns:xsd="http://www.w3.org/2001/XMLSchema"><xsd:import schemaLocation="x.xsd"/></root>`)
 		require.False(t, ok)
 	})
+}
+
+func encodeUTF16LE(s string) string {
+	units := utf16.Encode([]rune(s))
+	buf := make([]byte, 2+len(units)*2)
+	buf[0], buf[1] = 0xff, 0xfe
+	for i, unit := range units {
+		buf[2+i*2] = byte(unit)
+		buf[3+i*2] = byte(unit >> 8)
+	}
+	return string(buf)
 }
