@@ -523,7 +523,11 @@ func navigationKey(nav *types.Action) string {
 }
 
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
+	drainedRoutes := false
 	defer func() {
+		if !drainedRoutes {
+			c.spaRoutes.drain()
+		}
 		page.SetPage(originalPage)
 		c.launcher.PutBrowserToPool(page)
 	}()
@@ -679,6 +683,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	linkBase := c.linkBase(page, pageState.URL)
 	// route loads go first: they need nothing on screen, while a dialog over the
 	// page can fail every click and stop the crawl before it reaches them
+	drainedRoutes = true
 	navigations = append(c.spaRouteActions(page, pageState.URL), navigations...)
 	for _, nav := range navigations {
 		key := navigationKey(nav)

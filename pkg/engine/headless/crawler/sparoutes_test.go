@@ -71,4 +71,15 @@ func TestSPARoutesActions(t *testing.T) {
 	require.Equal(t, []string{"https://app.example/settings"},
 		inputs(scoped.actions(false, outOfScope, []string{"settings", "admin"}, "https://app.example/", "https://app.example/")),
 		"neither is a history route")
+
+	var nonHTTP spaRoutes
+	allowAll := func(string) bool { return true }
+	require.Empty(t, nonHTTP.actions(false, allowAll, []string{"passwd"}, "https://app.example/", "file:///etc/"),
+		"file base URI is refused")
+	require.Empty(t, nonHTTP.actions(false, allowAll, []string{"passwd"}, "https://app.example/", "file://app.example/etc/"),
+		"host-bearing file base URI is refused")
+	require.Empty(t, nonHTTP.actions(false, allowAll, []string{"x"}, "https://app.example/", "javascript:alert(1)"),
+		"javascript base URI is refused")
+	require.Empty(t, nonHTTP.actions(false, allowAll, []string{"settings"}, "file:///index.html#/", "file:///"),
+		"non-http hash page URL is refused")
 }

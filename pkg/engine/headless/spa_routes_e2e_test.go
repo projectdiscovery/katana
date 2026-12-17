@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,7 +66,7 @@ func TestE2E_Crawl_VisitsSPARouterRoutes(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		return hits, c.GetCrawlGraph()
+		return maps.Clone(hits), c.GetCrawlGraph()
 	}
 
 	t.Run("hash routing", func(t *testing.T) {

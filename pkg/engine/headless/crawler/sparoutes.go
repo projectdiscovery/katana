@@ -35,22 +35,19 @@ func (r *spaRoutes) collect(result *output.Result, inScope func(string) bool) {
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, read := r.scripts[result.Request.URL]; read {
-		r.mu.Unlock()
 		return
 	}
 	if r.scripts == nil {
 		r.scripts = make(map[string]struct{})
 	}
 	r.scripts[result.Request.URL] = struct{}{}
-	r.mu.Unlock()
 
 	routes := katanautils.SPARoutes(result.Response.Body)
 	if len(routes) == 0 {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.pending = append(r.pending, routes...)
 }
 
@@ -143,6 +140,9 @@ func (r *spaRoutes) actions(allowDestructive bool, inScope func(string) bool, ro
 			if !allowDestructive && isDestructiveURL(target.String()) {
 				continue
 			}
+		}
+		if target.Scheme != "http" && target.Scheme != "https" {
+			continue
 		}
 		// links pass the scope check before they are queued; a hash route
 		// sends no document request, so nothing would check it later
