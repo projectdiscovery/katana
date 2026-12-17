@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/user"
 	"slices"
@@ -75,6 +76,7 @@ type LauncherOptions struct {
 	CustomHeaders       map[string]string
 	HostHeaders         utils.HostHeaders
 	CookieURL           string
+	RootHostname        string
 
 	ScopeValidator  ScopeValidator
 	RequestCallback func(*output.Result)
@@ -95,6 +97,11 @@ func NewLauncher(opts LauncherOptions) (*Launcher, error) {
 
 	if opts.DOMWaitTime <= 0 {
 		opts.DOMWaitTime = 5
+	}
+	if opts.RootHostname == "" && opts.CookieURL != "" {
+		if parsed, err := url.Parse(opts.CookieURL); err == nil {
+			opts.RootHostname = parsed.Hostname()
+		}
 	}
 
 	l := &Launcher{
@@ -793,21 +800,11 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 			httpresp := netHTTPResponseFromProto(e, body)
 			httpresp.Request = httpreq
 
-			rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
-
 			doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 			if err != nil {
 				slog.Warn("could not parse response body", "error", err)
 			}
-			resp := &navigation.Response{
-				Body:          string(body),
-				StatusCode:    httpresp.StatusCode,
-				Headers:       utils.FlattenHeaders(httpresp.Header),
-				Raw:           string(rawBytesResponse),
-				ContentLength: httpresp.ContentLength,
-				Resp:          httpresp,
-				Reader:        doc,
-			}
+			resp := b.newNavigationResponse(httpresp, body, doc)
 			result := &output.Result{
 				Timestamp: time.Now(),
 				Request:   &req,
@@ -867,6 +864,22 @@ func (b *BrowserPage) continueWithScopedHeaders(page *rod.Page, e *proto.FetchRe
 	return fetchContinueRequest(page, e)
 }
 
+// newNavigationResponse builds the response handed to callbacks, carrying the
+// seed hostname the parser uses to tell an application host from a CDN.
+func (b *BrowserPage) newNavigationResponse(httpresp *http.Response, body []byte, doc *goquery.Document) *navigation.Response {
+	rawBytesResponse, _ := httputil.DumpResponse(httpresp, true)
+	return &navigation.Response{
+		Body:          string(body),
+		StatusCode:    httpresp.StatusCode,
+		Headers:       utils.FlattenHeaders(httpresp.Header),
+		Raw:           string(rawBytesResponse),
+		ContentLength: httpresp.ContentLength,
+		Resp:          httpresp,
+		Reader:        doc,
+		RootHostname:  b.launcher.opts.RootHostname,
+	}
+}
+
 // observeWithoutBody reports an exchange whose body is not read (redirects,
 // failures) to the traffic callback.
 func (b *BrowserPage) observeWithoutBody(e *proto.FetchRequestPaused) {
@@ -889,9 +902,10 @@ func (b *BrowserPage) observeWithoutBody(e *proto.FetchRequestPaused) {
 			Headers: utils.FlattenHeaders(httpreq.Header),
 		},
 		Response: &navigation.Response{
-			StatusCode: httpresp.StatusCode,
-			Headers:    utils.FlattenHeaders(httpresp.Header),
-			Resp:       httpresp,
+			StatusCode:   httpresp.StatusCode,
+			Headers:      utils.FlattenHeaders(httpresp.Header),
+			Resp:         httpresp,
+			RootHostname: b.launcher.opts.RootHostname,
 		},
 	})
 }
