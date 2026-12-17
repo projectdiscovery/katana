@@ -66,10 +66,15 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 			}
 		}
 	}
-	// a rewrite path with :param, (group), * or $1 is a pattern, not a URL
+	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
+	// backreference such as $1 is a pattern only in an absolute destination
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
 		value := match[1] + match[2]
-		if path := nextManifestRewritePath(value); !strings.ContainsAny(path, ":(*$") {
+		path := nextManifestRewritePath(value)
+		if strings.Contains(value, "://") && strings.Contains(path, "$") {
+			continue
+		}
+		if !strings.ContainsAny(path, ":(*") {
 			addRoute(value)
 		}
 	}
@@ -83,6 +88,9 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 }
 
 func nextManifestRewritePath(value string) string {
+	if cut := strings.IndexAny(value, "?#"); cut >= 0 {
+		value = value[:cut]
+	}
 	scheme := strings.Index(value, "://")
 	if scheme < 0 {
 		return value
