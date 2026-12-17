@@ -1340,9 +1340,12 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	if !utils.IsNextBuildManifest(manifestURL.Path) {
 		return
 	}
-	// a basePath app serves both routes and /_next/ below that path
-	basePath := manifestURL.Path[:strings.Index(manifestURL.Path, "/_next/static/")]
-	root := manifestURL.Scheme + "://" + manifestURL.Host + basePath
+	// the manifest path includes the asset prefix; routes use the basePath,
+	// which differs from it for a relative assetPrefix
+	manifestPrefix := manifestURL.Path[:strings.Index(manifestURL.Path, "/_next/static/")]
+	root := manifestURL.Scheme + "://" + manifestURL.Host
+	assetRoot := root + manifestPrefix
+	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
 	source := manifestURL.String()
 	routes, assets := utils.ParseNextBuildManifest(resp.Body)
 	// a manifest on another host, such as an assetPrefix CDN, does not tell
@@ -1351,11 +1354,15 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
 	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
 		for _, route := range routes {
-			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+route, source, "js", "next-build-manifest", resp))
+			routeURL := routeRoot + route
+			if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
+				routeURL = route
+			}
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(routeURL, source, "js", "next-build-manifest", resp))
 		}
 	}
 	for _, asset := range assets {
-		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(root+"/_next/"+asset, source, "js", "next-build-manifest", resp))
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
 	}
 	return
 }

@@ -15,7 +15,11 @@ var (
 	// a bare identifier is a value devalue hoisted into a parameter; it is
 	// skipped, so the entries after it are still read
 	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)'|[A-Za-z_$][\w$]*)\s*(,|\])`)
-	nextManifestRewriteRegex     = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*(?:"(/[^"\s]*)"|'(/[^'\s]*)')`)
+	// literal rewrite paths include absolute destinations; a dynamic :param,
+	// route group or catch-all is filtered after the scheme and host are removed
+	nextManifestRewriteRegex = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*(?:"((?:https?://[^"\s]+|/[^"\s]*))"|'((?:https?://[^'\s]+|/[^'\s]*))')`)
+	// Next adds this rewrite when a relative assetPrefix differs from basePath
+	nextManifestAssetPrefixRewriteRegex = regexp.MustCompile(`["']?source["']?\s*:\s*["']([^"']*)/_next/:path\+["']\s*,\s*["']?destination["']?\s*:\s*["']([^"']*)/_next/:path\+["']`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -62,10 +66,11 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 			}
 		}
 	}
-	// a rewrite path with :param, (group) or * is a pattern, not a URL
+	// a rewrite path with :param, (group), * or $1 is a pattern, not a URL
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
-		if route := match[1] + match[2]; !strings.ContainsAny(route, ":(*") {
-			addRoute(route)
+		value := match[1] + match[2]
+		if path := nextManifestRewritePath(value); !strings.ContainsAny(path, ":(*$") {
+			addRoute(value)
 		}
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
@@ -75,4 +80,31 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 		}
 	}
 	return routes, assets
+}
+
+func nextManifestRewritePath(value string) string {
+	scheme := strings.Index(value, "://")
+	if scheme < 0 {
+		return value
+	}
+	rest := value[scheme+3:]
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		return rest[slash:]
+	}
+	return "/"
+}
+
+// NextBuildManifestRouteBasePath returns the path page routes live under.
+// A relative assetPrefix such as /assets serves the manifest under that
+// prefix while routes stay at the basePath. Next adds a rewrite from
+// <assetPrefix>/_next/:path+ to <basePath>/_next/:path+ for it; without one,
+// the manifest prefix is the basePath.
+func NextBuildManifestRouteBasePath(body, manifestPrefix string) string {
+	body = unescapeURLChars(body)
+	for _, match := range nextManifestAssetPrefixRewriteRegex.FindAllStringSubmatch(body, -1) {
+		if match[1] == manifestPrefix {
+			return match[2]
+		}
+	}
+	return manifestPrefix
 }

@@ -606,10 +606,60 @@ func TestNextBuildManifestParser(t *testing.T) {
 		}, urls(nextBuildManifestParser(manifest("https://example.com/_next/static/b1d/_buildManifest.js"))))
 	})
 
+	t.Run("same host routes with RootHostname set", func(t *testing.T) {
+		resp := manifest("https://example.com/_next/static/b1d/_buildManifest.js")
+		resp.RootHostname = "example.com"
+		require.Equal(t, []string{
+			"https://example.com/",
+			"https://example.com/admin",
+			"https://example.com/_next/static/chunks/pages/index-1.js",
+			"https://example.com/_next/static/chunks/pages/admin-2.js",
+			"https://example.com/_next/static/chunks/pages/post-3.js",
+		}, urls(nextBuildManifestParser(resp)))
+	})
+
 	t.Run("basePath", func(t *testing.T) {
 		got := urls(nextBuildManifestParser(manifest("https://example.com/docs/_next/static/b1d/_buildManifest.js")))
 		require.Contains(t, got, "https://example.com/docs/admin")
 		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
+	})
+
+	t.Run("relative assetPrefix keeps routes at the root", func(t *testing.T) {
+		const assetBody = `self.__BUILD_MANIFEST=function(c){return{__rewrites:{afterFiles:[],beforeFiles:[{has:void 0,source:"/assets/_next/:path+",destination:"/_next/:path+"}],fallback:[]},"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]}}(c);`
+		parsed, _ := urlutil.Parse("https://example.com/assets/_next/static/b1d/_buildManifest.js")
+		resp := &navigation.Response{
+			Resp:         &http.Response{Request: &http.Request{URL: parsed.URL}},
+			Body:         assetBody,
+			RootHostname: "example.com",
+		}
+		require.Equal(t, []string{
+			"https://example.com/",
+			"https://example.com/admin",
+			"https://example.com/assets/_next/static/chunks/pages/index-1.js",
+			"https://example.com/assets/_next/static/chunks/pages/admin-2.js",
+		}, urls(nextBuildManifestParser(resp)))
+	})
+
+	t.Run("absolute rewrite destination stays absolute", func(t *testing.T) {
+		const rewriteBody = `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],__rewrites:{afterFiles:[{source:"/api/proxy",destination:"https://api.example.com/v1"}]}};`
+		parsed, _ := urlutil.Parse("https://example.com/_next/static/b1d/_buildManifest.js")
+		resp := &navigation.Response{
+			Resp:         &http.Response{Request: &http.Request{URL: parsed.URL}},
+			Body:         rewriteBody,
+			RootHostname: "example.com",
+		}
+		got := urls(nextBuildManifestParser(resp))
+		require.Contains(t, got, "https://api.example.com/v1")
+		require.NotContains(t, got, "https://example.com/https://api.example.com/v1")
+	})
+
+	t.Run("same-site redirected host keeps routes", func(t *testing.T) {
+		resp := manifest("https://www.example.com/_next/static/b1d/_buildManifest.js")
+		resp.RootHostname = "example.com"
+		got := urls(nextBuildManifestParser(resp))
+		require.Contains(t, got, "https://www.example.com/admin")
+		require.Contains(t, got, "https://www.example.com/_next/static/chunks/pages/admin-2.js")
+		require.NotContains(t, got, "https://example.com/admin")
 	})
 
 	t.Run("regex parsers leave the manifest alone", func(t *testing.T) {
@@ -619,12 +669,27 @@ func TestNextBuildManifestParser(t *testing.T) {
 		require.Empty(t, bodyScrapeEndpointsParser(resp))
 	})
 
+	t.Run("manifest parser runs through InitWithOptions", func(t *testing.T) {
+		p := NewResponseParser()
+		p.InitWithOptions(&Options{ScrapeJSResponses: true})
+		resp := manifest("https://example.com/_next/static/b1d/_buildManifest.js")
+		resp.Resp.Header = http.Header{"Content-Type": []string{"application/javascript"}}
+		resp.RootHostname = "example.com"
+		got := urls(p.ParseResponse(resp))
+		require.Contains(t, got, "https://example.com/admin")
+		require.Contains(t, got, "https://example.com/_next/static/chunks/pages/admin-2.js")
+		require.NotContains(t, got, "https://example.com/_next/static/b1d/static/chunks/pages/admin-2.js")
+	})
+
 	t.Run("a manifest on another host queues chunks only", func(t *testing.T) {
 		resp := manifest("https://cdn.example.net/_next/static/b1d/_buildManifest.js")
 		resp.RootHostname = "example.com"
 		got := urls(nextBuildManifestParser(resp))
-		require.NotContains(t, got, "https://cdn.example.net/admin")
-		require.Contains(t, got, "https://cdn.example.net/_next/static/chunks/pages/admin-2.js")
+		require.Equal(t, []string{
+			"https://cdn.example.net/_next/static/chunks/pages/index-1.js",
+			"https://cdn.example.net/_next/static/chunks/pages/admin-2.js",
+			"https://cdn.example.net/_next/static/chunks/pages/post-3.js",
+		}, got)
 	})
 
 	t.Run("a seed that redirects to its www host keeps the routes", func(t *testing.T) {

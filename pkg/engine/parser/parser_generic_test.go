@@ -44,3 +44,17 @@ func TestScriptJSFileJsluiceParser(t *testing.T) {
 		})
 	}
 }
+
+func TestScriptJSFileJsluiceParserSkipsNextBuildManifest(t *testing.T) {
+	parsed, err := urlutil.Parse("https://example.com/_next/static/b1d/_buildManifest.js")
+	require.NoError(t, err)
+	body := `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],"/post/[id]":["static/chunks/pages/post-2.js"]};`
+	resp := &navigation.Response{
+		Resp: &http.Response{
+			Request: &http.Request{URL: parsed.URL},
+			Header:  http.Header{"Content-Type": []string{"application/javascript"}},
+		},
+		Body: body,
+	}
+	require.Empty(t, scriptJSFileJsluiceParser(resp))
+}

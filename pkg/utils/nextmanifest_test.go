@@ -38,6 +38,34 @@ func TestParseNextBuildManifest(t *testing.T) {
 			"static/css/b.css",
 		}, assets)
 	})
+
+	t.Run("literal rewrite paths and absolute destinations", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"/api/proxy",destination:"/internal/proxy"},{source:"/tenant",destination:"https://api.example.com/:tenant"},{source:"/port",destination:"https://api.example.com:8443/v1?x=1"},{source:"/bare",destination:"https://bare.example.com"},{source:"/legacy",destination:"https://legacy.example.com/$1"},{source:"/can't",destination:"/won't"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		routes, _ := ParseNextBuildManifest(body)
+		require.ElementsMatch(t, []string{
+			"/",
+			"/api/proxy",
+			"/internal/proxy",
+			"/tenant",
+			"/port",
+			"https://api.example.com:8443/v1?x=1",
+			"/bare",
+			"https://bare.example.com",
+			"/legacy",
+			"/can't",
+			"/won't",
+		}, routes)
+	})
+}
+
+func TestNextBuildManifestRouteBasePath(t *testing.T) {
+	body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"/assets/_next/:path+",destination:"/_next/:path+"}]}};`
+	require.Empty(t, NextBuildManifestRouteBasePath(body, "/assets"))
+
+	body = `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{has:void 0,source:"\u002Fassets\u002F_next\u002F:path+",destination:"\u002Fdocs\u002F_next\u002F:path+"}]}};`
+	require.Equal(t, "/docs", NextBuildManifestRouteBasePath(body, "/assets"))
+
+	require.Equal(t, "/docs", NextBuildManifestRouteBasePath(`self.__BUILD_MANIFEST={"/":["static/chunks/a.js"]}`, "/docs"))
 }
 
 func TestParseNextBuildManifestSortedPagesAfterDynamicRoute(t *testing.T) {

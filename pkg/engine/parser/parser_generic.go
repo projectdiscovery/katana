@@ -69,6 +69,9 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 	// Only process javascript file based on path or content type.
 	// CSS is skipped first: jsluice finds nothing in it and its JS parser blows up on large stylesheets.
 	// A .css path wins over a JavaScript content type, including a mislabeled stylesheet.
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	if strings.HasSuffix(path, ".css") {
 		return
