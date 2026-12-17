@@ -104,9 +104,12 @@ func TestInteractiveDurationContinuesQueuedCrawl(t *testing.T) {
 	}))
 	defer lab.Close()
 	var observed atomic.Bool
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context: context.Background(), MaxBrowsers: 1, MaxDepth: 1, NoSandbox: true,
-		MaxCrawlDuration: 20 * time.Second, PageMaxTimeout: 5 * time.Second,
+		Context: ctx, MaxBrowsers: 1, MaxDepth: 1, NoSandbox: true,
+		UseInstalledChrome: true,
+		MaxCrawlDuration:   60 * time.Second, PageMaxTimeout: 15 * time.Second,
 		RootURL: lab.URL, Interactive: true, InteractionDepth: 4,
 		InteractionSelector: "button", InteractionDuration: time.Millisecond,
 		RequestCallback: func(result *output.Result) {

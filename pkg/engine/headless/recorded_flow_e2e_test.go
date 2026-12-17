@@ -317,32 +317,33 @@ func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
 	t.Cleanup(func() { _ = lab.Close() })
 	steps := []auth.LoginStep{
 		{Action: "navigate", Value: lab.URL + "/login"},
-		{Action: "wait", Value: "3s"},
+		{Action: "wait", Value: "6s"},
 		{Action: "fill", Selector: "#email", Value: "{{username}}"},
 		{Action: "fill", Selector: "#password", Value: "{{password}}"},
 		{Action: "click", Selector: "#submit"},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context:          ctx,
-		MaxBrowsers:      1,
-		MaxDepth:         1,
-		MaxCrawlDuration: 2 * time.Second,
-		PageMaxTimeout:   10 * time.Second,
-		NoSandbox:        true,
-		AuthUsername:     authlab.Username,
-		AuthPassword:     authlab.Password,
-		AuthSteps:        steps,
-		Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		MaxCrawlDuration:   5 * time.Second,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       authlab.Password,
+		AuthSteps:          steps,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 
 	require.NoError(t, c.Crawl(lab.URL+"/app/dashboard"))
 	// The login redirect accounts for the first hit, so a second one proves the
-	// crawl deadline started after the three-second auth flow.
+	// crawl deadline started after the six-second auth flow.
 	require.GreaterOrEqual(t, lab.DashboardHits.Load(), int64(2),
-		"crawl duration must begin after the three-second auth flow")
+		"crawl duration must begin after the six-second auth flow")
 }

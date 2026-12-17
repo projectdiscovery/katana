@@ -28,19 +28,19 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	var hits atomic.Int32
 	var firstHit atomic.Int64
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hits.Add(1) == 1 {
-			firstHit.Store(time.Now().UnixNano())
-		}
+		firstHit.CompareAndSwap(0, time.Now().UnixNano())
+		hits.Add(1)
 		select {
 		case <-release:
+		case <-r.Context().Done():
 		case <-time.After(30 * time.Second):
 		}
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body>slow</body></html>`)
 	}))
 	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
