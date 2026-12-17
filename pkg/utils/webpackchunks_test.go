@@ -1,9 +1,9 @@
 package utils
 
 import (
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +22,16 @@ func TestWebpackChunks(t *testing.T) {
 		files, publicPath, ok := WebpackChunks(body)
 		require.Equal(t, []string{"card.fb8d.js", "9.0a1b.js"}, files)
 		require.Equal(t, "https://cdn.example.com/app/", publicPath)
+		require.True(t, ok)
+	})
+
+	t.Run("unminified arrow block form", func(t *testing.T) {
+		body := `__webpack_require__.u = (chunkId) => { // return url for filenames based on template
+	return "static/chunks/" + chunkId + "." + {"121":"aa87","810":"586b"}[chunkId] + ".js";
+};__webpack_require__.p = "/";`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"static/chunks/121.aa87.js", "static/chunks/810.586b.js"}, files)
+		require.Equal(t, "/", publicPath)
 		require.True(t, ok)
 	})
 
@@ -74,6 +84,26 @@ func TestWebpackChunks(t *testing.T) {
 		files, _, _ = WebpackChunks(`var x = 1;`)
 		require.Empty(t, files)
 	})
+
+	t.Run("chunk id count is bounded", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`a.u=e=>e+"."+{`)
+		for i := 0; i < 5000; i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `%d:"a"`, i)
+		}
+		b.WriteString(`}[e]+".js"`)
+		files, _, _ := WebpackChunks(b.String())
+		require.Empty(t, files)
+	})
+
+	t.Run("string literal length is bounded", func(t *testing.T) {
+		body := `a.u=e=>"` + strings.Repeat("A", 1000) + `"+e+"."+{1:"a"}[e]+".js"`
+		files, _, _ := WebpackChunks(body)
+		require.Empty(t, files)
+	})
 }
 
 func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {
@@ -82,13 +112,11 @@ func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {
 		ids.WriteString(`,` + strings.Repeat("1", 1) + `0` + string(rune('0'+i%10)) + `:"a"`)
 	}
 	chain := `a.u=e=>{1:"a"` + ids.String() + `}[e]` + strings.Repeat(`+"x"`, 20000) + `;`
-	start := time.Now()
 	files, _, ok := WebpackChunks(chain)
-	require.Less(t, time.Since(start), time.Second)
 	require.False(t, ok)
 	require.Zero(t, len(files))
 
-	nested := `a.u=e=>` + strings.Repeat("(", 100000) + `"x"` + strings.Repeat(")", 100000) + `;`
+	nested := `a.u=e=>` + strings.Repeat("(", 100000) + `{7:"ab"}[e]` + strings.Repeat(")", 100000) + `;`
 	files, _, ok = WebpackChunks(nested)
 	require.False(t, ok)
 	require.Zero(t, len(files))

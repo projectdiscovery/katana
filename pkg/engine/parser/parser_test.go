@@ -586,13 +586,16 @@ func TestScriptParsers(t *testing.T) {
 
 func TestWebpackChunkParser(t *testing.T) {
 	const runtime = `r.u=e=>"static/chunks/"+e+"."+{7:"ab"}[e]+".js",r.p=%q`
-	chunks := func(scriptURL, rootHostname, publicPath string) (got []string) {
+	chunksOf := func(scriptURL, rootHostname, body string) (got []string) {
 		parsed, _ := urlutil.Parse(scriptURL)
-		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, publicPath), RootHostname: rootHostname}
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body, RootHostname: rootHostname}
 		for _, req := range webpackChunkParser(resp) {
 			got = append(got, req.URL)
 		}
 		return got
+	}
+	chunks := func(scriptURL, rootHostname, publicPath string) []string {
+		return chunksOf(scriptURL, rootHostname, fmt.Sprintf(runtime, publicPath))
 	}
 
 	require.Equal(t, []string{"https://cdn.example.net/x/static/chunks/7.ab.js"},
@@ -604,6 +607,10 @@ func TestWebpackChunkParser(t *testing.T) {
 	require.Empty(t, chunks("https://cdn.example.net/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on another host")
 	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
 		chunks("https://example.com/static/chunks/runtime.js", "example.com", "/assets/"), "a usable publicPath wins over the runtime folder")
+	require.Equal(t, []string{"https://example.com/app/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/app/static/chunks/webpack.js", "example.com", "assets/"), "a relative literal publicPath")
+	require.Equal(t, []string{"https://example.com/js/7.ab.js"},
+		chunksOf("https://example.com/js/webpack.js", "example.com", `r.u=e=>e+"."+{7:"ab"}[e]+".js";r.p=scriptUrl;`), "a chunk filename with no directory")
 
 	parsed, _ := urlutil.Parse("https://example.com/site.css")
 	require.Empty(t, webpackChunkParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, "/")}))

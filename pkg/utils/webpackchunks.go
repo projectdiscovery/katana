@@ -10,7 +10,7 @@ import (
 var (
 	// the chunk filename function webpack 5 emits as __webpack_require__.u,
 	// in its function and arrow forms
-	webpackChunkFilenameRegex = regexp.MustCompile(`([A-Za-z_$][\w$]*)\.u\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*)`)
+	webpackChunkFilenameRegex = regexp.MustCompile(`([A-Za-z_$][\w$]*)\.u\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(\{\s*(?://[^\n]*\n\s*)*return\b\s*)?)`)
 )
 
 // WebpackChunks returns the lazy chunk files a webpack 5 runtime can load,
@@ -32,7 +32,7 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	// a function body ends at ; or }, where a comma is the comma operator;
 	// an arrow body also ends at the comma of the property list around it
 	terminators := ";}"
-	if loc[4] < 0 {
+	if loc[4] < 0 && loc[8] < 0 {
 		terminators = ",;})"
 	}
 	p := &chunkExprParser{src: body[loc[1]:], param: param, terminators: terminators}
@@ -123,12 +123,18 @@ type chunkExprParser struct {
 	param       string
 	failed      bool
 	nodes       int
+	ids         int
 }
 
 // maxChunkExprNodes is far above the handful of nodes a webpack filename
 // expression has; the cap stops a hostile script from nesting ( past the stack
-// limit or growing a + chain that eval copies for every chunk id
-const maxChunkExprNodes = 64
+// limit or growing a + chain that eval copies for every chunk id.
+// Chunk ids and string literals are bounded too, as one map can hold many ids.
+const (
+	maxChunkExprNodes = 64
+	maxChunkExprIDs   = 4096
+	maxChunkStringLen = 256
+)
 
 func (p *chunkExprParser) skipSpace() {
 	for p.pos < len(p.src) && strings.ContainsRune(" \t\r\n", rune(p.src[p.pos])) {
@@ -231,7 +237,7 @@ func (p *chunkExprParser) stringLiteral() (string, bool) {
 	}
 	raw := p.src[p.pos+1 : p.pos+1+end]
 	p.pos += end + 2
-	if strings.ContainsRune(raw, '\\') {
+	if len(raw) > maxChunkStringLen || strings.ContainsRune(raw, '\\') {
 		return "", false
 	}
 	return raw, true
@@ -253,6 +259,9 @@ func (p *chunkExprParser) objectLiteral() (map[string]string, bool) {
 			return nil, false
 		}
 		key := strings.Trim(strings.TrimSpace(p.src[start:p.pos]), `"'`)
+		if len(key) > maxChunkStringLen {
+			return nil, false
+		}
 		p.pos++
 		p.skipSpace()
 		if p.pos >= len(p.src) {
@@ -279,6 +288,10 @@ func (p *chunkExprParser) objectLiteral() (map[string]string, bool) {
 			p.pos = end
 		}
 		table[key] = value
+		p.ids++
+		if p.ids > maxChunkExprIDs {
+			return nil, false
+		}
 		p.consume(",")
 	}
 }
