@@ -126,6 +126,13 @@ func nextManifestRewriteQueryHasParam(value string) bool {
 		if query[i] != ':' {
 			continue
 		}
+		// a colon inside a literal value such as site:example.com or 12:30 is not a param
+		if i > 0 {
+			prev := query[i-1]
+			if prev == '_' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') {
+				continue
+			}
+		}
 		next := query[i+1]
 		if next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
 			return true
