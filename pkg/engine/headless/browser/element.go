@@ -327,14 +327,23 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 // is rendered and visible counts: a closed drawer kept with visibility: hidden
 // or collapse still has layout boxes, but nothing in it can be clicked. The
 // control itself must be rendered and visible too, so a hidden panel inside an
-// open dialog does not move its controls to the front.
+// open dialog does not move its controls to the front. A display:contents
+// control has no box of its own, so it counts as rendered when its content
+// does.
 const inDialogJS = `(xpaths) => {
 	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden' && getComputedStyle(d).visibility !== 'collapse');
 	if (dialogs.length === 0) return [];
+	const rendered = (node) => {
+		if (node.getClientRects().length > 0) return true;
+		if (getComputedStyle(node).display !== 'contents') return false;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return range.getClientRects().length > 0;
+	};
 	return xpaths.map((xpath) => {
 		if (!xpath) return false;
 		const node = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-		if (!node || node.getClientRects().length === 0) return false;
+		if (!node || !rendered(node)) return false;
 		const visibility = getComputedStyle(node).visibility;
 		return visibility !== 'hidden' && visibility !== 'collapse' && dialogs.some((d) => d.contains(node));
 	});
