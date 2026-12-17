@@ -54,6 +54,11 @@ func TestSPARoutes(t *testing.T) {
 		require.Equal(t, []string{"admin", "admin/users", "public"}, SPARoutes(body))
 	})
 
+	t.Run("unclosed regex classes stay linear", func(t *testing.T) {
+		body := strings.Repeat("/[", 50000) + `{path:"a",component:A}`
+		require.Equal(t, []string{"a"}, SPARoutes(body))
+	})
+
 	t.Run("react router jsx and pathless layouts", func(t *testing.T) {
 		jsx := `jsxs(Routes,{children:[jsx(Route,{path:"dashboard",element:jsx(D,{})}),jsxs(Route,{path:"/admin",element:jsx(A,{}),children:[jsx(Route,{path:"users",element:jsx(U,{})})]})]})`
 		require.Equal(t, []string{"dashboard", "admin", "admin/users"}, SPARoutes(jsx))

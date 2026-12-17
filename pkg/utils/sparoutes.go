@@ -31,6 +31,10 @@ const maxSPARoutes = 500
 // memory growth on deeply nested scripts.
 const maxSPARouteLen = 2048
 
+// maxSPARegexLen bounds how far routeNester.scan looks ahead for a regex
+// literal's closing slash so unclosed character classes stay linear.
+const maxSPARegexLen = 512
+
 // SPARoutes returns the static paths of the client-side routes a JavaScript
 // bundle declares, without a leading slash so they resolve against the app
 // base. A child route is joined to its parent unless its path is absolute.
@@ -122,7 +126,7 @@ func (n *routeNester) scan(body string, from, to int) {
 				}
 				i += end
 			} else if regexAllowedAt(body, i) {
-				if end := skipRegexLiteral(body[:to], i); end > i {
+				if end := skipRegexLiteral(body[:min(to, i+maxSPARegexLen)], i); end > i {
 					i = end - 1
 				}
 			}
