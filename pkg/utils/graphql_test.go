@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,49 @@ func TestGraphQLOperations(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationsReadsDocumentSyntax(t *testing.T) {
+	t.Run("fragment defined in the same document", func(t *testing.T) {
+		operations := GraphQLOperations(`q("query Q { viewer { ...F } } fragment F on User { id }")`)
+		require.Len(t, operations, 1)
+		require.Equal(t, "query Q { viewer { ...F } } fragment F on User { id }", operations[0].Query)
+	})
+	t.Run("literal holding several fragments", func(t *testing.T) {
+		operations := GraphQLOperations(`f("fragment A on U { id } fragment B on U { name }"),q("query Q { u { ...A ...B } }")`)
+		require.Len(t, operations, 1)
+		require.Equal(t, "query Q { u { ...A ...B } }\nfragment A on U { id } fragment B on U { name }", operations[0].Query)
+	})
+	t.Run("braces and spreads inside strings", func(t *testing.T) {
+		require.Len(t, GraphQLOperations(`q('query Q { search(text: "}") { id } }')`), 1)
+		require.Len(t, GraphQLOperations(`q('query Q { search(text: "...Missing") { id } }')`), 1)
+		require.Len(t, GraphQLOperations(`q('query Q { a # ...Missing }\n }')`), 1)
+	})
+	t.Run("javascript escapes", func(t *testing.T) {
+		for script, want := range map[string]string{
+			`q('query Q { user(id: "\x31") { id } }')`:             `query Q { user(id: "1") { id } }`,
+			`q('query Q { search(text: "\u{1F600}") { id } }')`:    "query Q { search(text: \"\U0001F600\") { id } }",
+			`q('query Q { search(text: "\uD83D\uDE00") { id } }')`: "query Q { search(text: \"\U0001F600\") { id } }",
+		} {
+			operations := GraphQLOperations(script)
+			require.Len(t, operations, 1, script)
+			require.Equal(t, want, operations[0].Query, script)
+		}
+	})
+	t.Run("variables", func(t *testing.T) {
+		operations := GraphQLOperations(`q("query Q($ids: [[ID!]!]!, $filter: Filter = {active: true}, $first: Int!) { nodes(ids: $ids, filter: $filter, first: $first) { id } }")`)
+		require.Len(t, operations, 1)
+		require.Equal(t, map[string]any{"ids": []any{[]any{"1"}}, "first": 1}, operations[0].Variables)
+	})
+	t.Run("fragment expansion is bounded", func(t *testing.T) {
+		chunk := strings.Repeat("a ", 30<<10)
+		var b strings.Builder
+		for i := range 12 {
+			fmt.Fprintf(&b, "f(\"fragment F%d on U { %s ...F%d }\"),", i, chunk, i+1)
+		}
+		b.WriteString(`f("fragment F12 on U { id }"),q("query Q { ...F0 }")`)
+		require.Empty(t, GraphQLOperations(b.String()))
+	})
+}
+
 func TestGraphQLEndpoint(t *testing.T) {
 	endpoint, ok := GraphQLEndpoint(`fetch("https://api.example.com/v2/graphql",{}),u="/gql"`)
 	require.True(t, ok)
@@ -65,6 +109,11 @@ func TestGraphQLEndpoint(t *testing.T) {
 	endpoint, ok = GraphQLEndpoint(`r.uri="/api/graphql"`)
 	require.True(t, ok)
 	require.Equal(t, "/api/graphql", endpoint)
+	for _, want := range []string{"/graphql/", "/graphql?client=web", "https://api.example.com/graphql?v=2"} {
+		endpoint, ok = GraphQLEndpoint(`u="` + want + `"`)
+		require.True(t, ok, want)
+		require.Equal(t, want, endpoint)
+	}
 	_, ok = GraphQLEndpoint(`import("./graphql-utils.js"),t="graphql"`)
 	require.False(t, ok)
 }
