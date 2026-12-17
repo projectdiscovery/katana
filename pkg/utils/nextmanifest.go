@@ -21,6 +21,7 @@ var (
 	// Next adds this rewrite when a relative assetPrefix differs from basePath
 	nextManifestAssetPrefixRewriteRegex = regexp.MustCompile(`["']?source["']?\s*:\s*["']([^"']*)/_next/:path\+["']\s*,\s*["']?destination["']?\s*:\s*["']([^"']*)/_next/:path\+["']`)
 	nextManifestRewriteParamRegex       = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
+	nextManifestRewriteHasParamRegex    = regexp.MustCompile(`\(\?(?:P?<)([A-Za-z_][A-Za-z0-9_]*)>|["']?key["']?\s*:\s*["']([A-Za-z_][A-Za-z0-9_]*)["']`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -70,14 +71,24 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
 	// backreference such as $1 is a pattern in an absolute destination or when
 	// the source capturing it is a pattern, not a literal path such as /give/$5
+	hasParams := map[string]bool{}
+	for _, match := range nextManifestRewriteHasParamRegex.FindAllStringSubmatch(body, -1) {
+		for _, name := range match[1:] {
+			if name != "" {
+				hasParams[name] = true
+			}
+		}
+	}
 	var lastSource string
+	var lastSourceParams map[string]bool
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
 		value := match[2] + match[3]
 		path := nextManifestRewritePath(value)
 		if match[1] == "source" {
 			lastSource = path
+			lastSourceParams = nextManifestRewriteParamSet(path)
 		}
-		if nextManifestRewriteQueryHasParam(value, lastSource) {
+		if nextManifestRewriteQueryHasParam(value, lastSourceParams, hasParams) {
 			continue
 		}
 		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (match[1] == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
@@ -112,9 +123,10 @@ func nextManifestRewritePath(value string) string {
 }
 
 // nextManifestRewriteQueryHasParam reports whether a rewrite query string has
-// a :param placeholder named by the source pattern. A colon in an embedded URL
-// scheme, a time value or literal text such as site:example.com is literal.
-func nextManifestRewriteQueryHasParam(value, source string) bool {
+// a :param placeholder named by the source, a has condition, or a query
+// delimiter when the source is hoisted. A colon in an embedded URL scheme, a
+// time value or literal text such as site:example.com is literal.
+func nextManifestRewriteQueryHasParam(value string, sourceParams, hasParams map[string]bool) bool {
 	start := strings.IndexByte(value, '?')
 	if start < 0 {
 		return false
@@ -123,18 +135,28 @@ func nextManifestRewriteQueryHasParam(value, source string) bool {
 	if cut := strings.IndexByte(query, '#'); cut >= 0 {
 		query = query[:cut]
 	}
-	sourceParams := nextManifestRewriteParamRegex.FindAllStringSubmatch(source, -1)
-	if len(sourceParams) == 0 {
-		return false
-	}
-	for _, match := range nextManifestRewriteParamRegex.FindAllStringSubmatch(query, -1) {
-		for _, param := range sourceParams {
-			if match[1] == param[1] {
-				return true
-			}
+	for _, match := range nextManifestRewriteParamRegex.FindAllStringSubmatchIndex(query, -1) {
+		name := query[match[2]:match[3]]
+		if sourceParams[name] || hasParams[name] {
+			return true
+		}
+		if match[0] == 0 {
+			return true
+		}
+		prev := query[match[0]-1]
+		if prev != '_' && (prev < 'a' || prev > 'z') && (prev < 'A' || prev > 'Z') && (prev < '0' || prev > '9') {
+			return true
 		}
 	}
 	return false
+}
+
+func nextManifestRewriteParamSet(source string) map[string]bool {
+	params := map[string]bool{}
+	for _, match := range nextManifestRewriteParamRegex.FindAllStringSubmatch(source, -1) {
+		params[match[1]] = true
+	}
+	return params
 }
 
 // NextBuildManifestRouteBasePath returns the path page routes live under.

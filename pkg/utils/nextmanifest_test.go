@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -71,6 +73,39 @@ func TestParseNextBuildManifest(t *testing.T) {
 			"/won't",
 		}, routes)
 	})
+
+	t.Run("has condition captures filter query placeholders", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{has:[{type:"header",key:"x-authorized",value:"(?<authorized>yes|true)"}],source:"/home",destination:"/dashboard?authorized=:authorized"},{has:[{type:"query",key:"page"}],source:"/specific",destination:"/other?page=:page"},{has:[{type:"header",key:"x-authorized",value:"(?<authorized>yes|true)"}],source:"/home",destination:"/dashboard?ref=post_:authorized"},{has:[{type:"query",key:"page"}],source:"/paged",destination:"/other?ref=v2:page"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		routes, _ := ParseNextBuildManifest(body)
+		require.Equal(t, []string{"/", "/home", "/specific", "/paged"}, routes)
+	})
+
+	t.Run("hoisted rewrite source filters query placeholders", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST=function(a){return{__rewrites:{beforeFiles:[{source:a,destination:"/new?slug=:slug"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]}}("/old/:slug");`
+		routes, _ := ParseNextBuildManifest(body)
+		require.Equal(t, []string{"/"}, routes)
+	})
+}
+
+func TestParseNextBuildManifestRewriteScansSourceOnce(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("/old")
+	for i := 0; i < 500; i++ {
+		fmt.Fprintf(&source, "/:p%d", i)
+	}
+	var body strings.Builder
+	body.WriteString(`self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"`)
+	body.WriteString(source.String())
+	body.WriteString(`",destination:"/new?x=site:q"}`)
+	for i := 0; i < 100; i++ {
+		body.WriteString(`,{source:a,destination:"/new?x=site:q"}`)
+	}
+	body.WriteString(`]},"/":["static/chunks/a.js"]};`)
+	manifest := body.String()
+	allocs := testing.AllocsPerRun(5, func() {
+		ParseNextBuildManifest(manifest)
+	})
+	require.Less(t, allocs, 20000.0)
 }
 
 func TestNextBuildManifestRouteBasePath(t *testing.T) {
