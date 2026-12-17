@@ -747,6 +747,7 @@ func TestGraphQLOperationParser(t *testing.T) {
 			html.WriteString(script.String())
 			html.WriteString("</script>")
 		}
+		html.WriteString(`<script>const e="/api/graphql";const q="query AfterCap { id }";</script>`)
 		html.WriteString("</body></html>")
 		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html.String()))
 		require.NoError(t, err)
@@ -757,6 +758,7 @@ func TestGraphQLOperationParser(t *testing.T) {
 		total := 0
 		for _, req := range requests {
 			total += len(req.Body)
+			require.NotContains(t, req.Body, "AfterCap", "inline script scanning stops once the budget is hit")
 		}
 		require.LessOrEqual(t, total, maxGraphQLResponseBytes)
 	})

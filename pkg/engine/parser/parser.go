@@ -1358,6 +1358,9 @@ func graphQLOperationParser(resp *navigation.Response) (navigationRequests []*na
 }
 
 func graphQLOperationRequests(body string, resp *navigation.Response, remaining *int) (navigationRequests []*navigation.Request) {
+	if !strings.Contains(body, "query") {
+		return
+	}
 	endpoint, ok := utils.GraphQLEndpoint(body)
 	if !ok {
 		return
@@ -1374,6 +1377,7 @@ func graphQLOperationRequests(body string, resp *navigation.Response, remaining 
 		}
 		if remaining != nil {
 			if len(encoded) > *remaining {
+				*remaining = 0
 				break
 			}
 			*remaining -= len(encoded)
