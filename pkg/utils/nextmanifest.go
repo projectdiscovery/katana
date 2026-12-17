@@ -20,6 +20,7 @@ var (
 	nextManifestRewriteRegex = regexp.MustCompile(`["']?(source|destination)["']?\s*:\s*(?:"((?:https?://[^"\s]+|/[^"\s]*))"|'((?:https?://[^'\s]+|/[^'\s]*))')`)
 	// Next adds this rewrite when a relative assetPrefix differs from basePath
 	nextManifestAssetPrefixRewriteRegex = regexp.MustCompile(`["']?source["']?\s*:\s*["']([^"']*)/_next/:path\+["']\s*,\s*["']?destination["']?\s*:\s*["']([^"']*)/_next/:path\+["']`)
+	nextManifestRewriteParamRegex       = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -76,7 +77,7 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 		if match[1] == "source" {
 			lastSource = path
 		}
-		if nextManifestRewriteQueryHasParam(value) {
+		if nextManifestRewriteQueryHasParam(value, lastSource) {
 			continue
 		}
 		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (match[1] == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
@@ -111,9 +112,9 @@ func nextManifestRewritePath(value string) string {
 }
 
 // nextManifestRewriteQueryHasParam reports whether a rewrite query string has
-// a :param placeholder. A colon in an embedded URL scheme or a time value is
-// literal.
-func nextManifestRewriteQueryHasParam(value string) bool {
+// a :param placeholder named by the source pattern. A colon in an embedded URL
+// scheme, a time value or literal text such as site:example.com is literal.
+func nextManifestRewriteQueryHasParam(value, source string) bool {
 	start := strings.IndexByte(value, '?')
 	if start < 0 {
 		return false
@@ -122,20 +123,15 @@ func nextManifestRewriteQueryHasParam(value string) bool {
 	if cut := strings.IndexByte(query, '#'); cut >= 0 {
 		query = query[:cut]
 	}
-	for i := 0; i+1 < len(query); i++ {
-		if query[i] != ':' {
-			continue
-		}
-		// a colon inside a literal value such as site:example.com or 12:30 is not a param
-		if i > 0 {
-			prev := query[i-1]
-			if prev == '_' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') {
-				continue
+	sourceParams := nextManifestRewriteParamRegex.FindAllStringSubmatch(source, -1)
+	if len(sourceParams) == 0 {
+		return false
+	}
+	for _, match := range nextManifestRewriteParamRegex.FindAllStringSubmatch(query, -1) {
+		for _, param := range sourceParams {
+			if match[1] == param[1] {
+				return true
 			}
-		}
-		next := query[i+1]
-		if next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
-			return true
 		}
 	}
 	return false
