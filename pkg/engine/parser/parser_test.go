@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -730,6 +731,34 @@ func TestGraphQLOperationParser(t *testing.T) {
 		require.Len(t, requests, 1)
 		require.Equal(t, http.MethodPost, requests[0].Method)
 		require.Equal(t, "https://api.example.com/graphql?client=web", requests[0].URL)
+	})
+
+	t.Run("inline scripts share one response-wide byte budget", func(t *testing.T) {
+		frag := strings.Repeat("a ", 4<<10)
+		var script strings.Builder
+		script.WriteString(`const e="/api/graphql";var f="fragment F on Query { ` + frag + `}";`)
+		for i := range 200 {
+			fmt.Fprintf(&script, `q("query Q%d { x { ...F } }");`, i)
+		}
+		var html strings.Builder
+		html.WriteString("<html><body>")
+		for range 6 {
+			html.WriteString("<script>")
+			html.WriteString(script.String())
+			html.WriteString("</script>")
+		}
+		html.WriteString("</body></html>")
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html.String()))
+		require.NoError(t, err)
+		resp := jsResp("https://app.example/page", "text/html", "")
+		resp.Reader = doc
+		requests := graphQLOperationParser(resp)
+		require.NotEmpty(t, requests)
+		total := 0
+		for _, req := range requests {
+			total += len(req.Body)
+		}
+		require.LessOrEqual(t, total, maxGraphQLResponseBytes)
 	})
 
 	t.Run("ScrapeJSResponses registers the GraphQL parser", func(t *testing.T) {

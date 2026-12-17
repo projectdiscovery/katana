@@ -1325,6 +1325,8 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 	return
 }
 
+const maxGraphQLResponseBytes = 4 << 20
+
 // graphQLOperationParser posts the queries a script holds to the GraphQL
 // endpoint the same script names, as GraphQL over HTTP JSON bodies, so each
 // operation reaches the output with a body a fuzzer can work on. A script that
@@ -1333,41 +1335,52 @@ func graphQLOperationParser(resp *navigation.Response) (navigationRequests []*na
 	if resp.Resp == nil {
 		return
 	}
+	remaining := maxGraphQLResponseBytes
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	if strings.HasSuffix(path, ".js") || isJavaScriptContentType(resp.Resp.Header.Get("Content-Type")) {
-		return graphQLOperationRequests(resp.Body, resp)
+		return graphQLOperationRequests(resp.Body, resp, &remaining)
 	}
 	if resp.Reader == nil {
 		return
 	}
-	resp.Reader.Find("script").Each(func(i int, item *goquery.Selection) {
+	resp.Reader.Find("script").EachWithBreak(func(i int, item *goquery.Selection) bool {
+		if remaining <= 0 {
+			return false
+		}
 		text := item.Text()
 		if text == "" {
-			return
+			return true
 		}
-		navigationRequests = append(navigationRequests, graphQLOperationRequests(text, resp)...)
+		navigationRequests = append(navigationRequests, graphQLOperationRequests(text, resp, &remaining)...)
+		return remaining > 0
 	})
 	return
 }
 
-func graphQLOperationRequests(body string, resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	operations := utils.GraphQLOperations(body)
-	if len(operations) == 0 {
-		return
-	}
+func graphQLOperationRequests(body string, resp *navigation.Response, remaining *int) (navigationRequests []*navigation.Request) {
 	endpoint, ok := utils.GraphQLEndpoint(body)
 	if !ok {
 		return
 	}
+	operations := utils.GraphQLOperations(body)
+	if len(operations) == 0 {
+		return
+	}
 	source := resp.Resp.Request.URL.String()
 	for _, operation := range operations {
-		body, err := json.Marshal(graphQLRequestBody{Query: operation.Query, OperationName: operation.Name, Variables: operation.Variables})
+		encoded, err := json.Marshal(graphQLRequestBody{Query: operation.Query, OperationName: operation.Name, Variables: operation.Variables})
 		if err != nil {
 			continue
 		}
+		if remaining != nil {
+			if len(encoded) > *remaining {
+				break
+			}
+			*remaining -= len(encoded)
+		}
 		req := navigation.NewScriptNavigationRequestURL(endpoint, source, "graphql", "query", resp)
 		req.Method = http.MethodPost
-		req.Body = string(body)
+		req.Body = string(encoded)
 		req.Headers = map[string]string{"Content-Type": "application/json"}
 		navigationRequests = append(navigationRequests, req)
 	}

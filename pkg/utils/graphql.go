@@ -28,9 +28,9 @@ var (
 	// absolute endpoints include explicit http(s) URLs and protocol-relative
 	// URLs, with or without a trailing slash or query string
 	graphqlAbsoluteEndpointRegex = regexp.MustCompile("(?i)[\"'`]((?:https?:)?//(?:[\\w.-]+|\\[[0-9a-f:]+\\])(?::\\d+)?(?:/[\\w.~-]+)*/(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
-	// relative endpoints may start with a template part, then /, .., or a
-	// relative path
-	graphqlRelativeEndpointRegex = regexp.MustCompile("(?i)[\"'`](?:\\$\\{[^{}]*\\})?((?:/(?:[\\w.~-]+/)*|(?:\\.\\.?/)+(?:[\\w.~-]+/)*|(?:[\\w.~-]+/)+)(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
+	// relative endpoints start with / (optionally after a template prefix) or
+	// ../, avoiding MIME types like application/graphql and ./ module imports
+	graphqlRelativeEndpointRegex = regexp.MustCompile("(?i)[\"'`](?:\\$\\{[^{}]*\\})?((?:/(?:[\\w.~-]+/)*|(?:\\.\\./)+(?:[\\w.~-]+/)*)(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
 )
 
 // maxGraphQLDocumentLen bounds the string literal read for one document, so a
@@ -57,20 +57,25 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	type document struct{ kind, name, text string }
 	var queries []document
 	fragments := map[string]string{}
-	// matches before coveredTo lie inside a string already read, as an escaped
-	// quote or a quoted query argument does, and reading them again would let
-	// a crafted script rescan the same window once per match
+	// matches before coveredTo lie inside a valid string already read, and
+	// readTo tracks failed scans per quote so an unmatched quote cannot hide
+	// valid queries using a different quote character
 	coveredTo := 0
+	readTo := map[byte]int{}
 	for _, loc := range graphqlDocumentStartRegex.FindAllStringSubmatchIndex(body, -1) {
-		if loc[2] < coveredTo {
+		quote := body[loc[2]]
+		if loc[2] < coveredTo || loc[2] < readTo[quote] {
 			continue
 		}
 		text, stop, ok := jsStringLiteral(body, loc[2])
+		if !ok {
+			if stop > readTo[quote] {
+				readTo[quote] = stop
+			}
+			continue
+		}
 		if stop > coveredTo {
 			coveredTo = stop
-		}
-		if !ok {
-			continue
 		}
 		text = strings.TrimSpace(text)
 		syntax := graphqlSyntax(text)
@@ -80,10 +85,10 @@ func GraphQLOperations(body string) []GraphQLOperation {
 		doc := document{kind: body[loc[4]:loc[5]], name: body[loc[6]:loc[7]], text: text}
 		if doc.kind == "query" {
 			queries = append(queries, doc)
-		} else if match := graphqlQueryRegex.FindStringSubmatch(syntax); match != nil {
+		} else if name, ok := topLevelQueryName(syntax); ok {
 			// a document that defines fragments before its operation starts
 			// with fragment, but still holds the query to send
-			queries = append(queries, document{kind: "query", name: match[1], text: text})
+			queries = append(queries, document{kind: "query", name: name, text: text})
 		}
 		for _, def := range graphqlFragmentDefinitions(text, syntax) {
 			if _, seen := fragments[def.name]; !seen {
@@ -283,6 +288,27 @@ func definedFragments(text string) []string {
 }
 
 type graphqlFragmentDefinition struct{ name, text string }
+
+// topLevelQueryName returns the name of the first query operation defined at
+// top-level brace depth in syntax, ignoring fields named query inside a body.
+func topLevelQueryName(syntax string) (string, bool) {
+	depth := 0
+	pos := 0
+	for _, loc := range graphqlQueryRegex.FindAllStringSubmatchIndex(syntax, -1) {
+		for ; pos < loc[0]; pos++ {
+			switch syntax[pos] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		if depth == 0 {
+			return syntax[loc[2]:loc[3]], true
+		}
+	}
+	return "", false
+}
 
 // graphqlFragmentDefinitions lists each fragment a document defines with its
 // own definition text, so a query appends only the fragments it uses.

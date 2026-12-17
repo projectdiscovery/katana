@@ -195,6 +195,16 @@ func TestGraphQLOperationsReadsDocumentSyntax(t *testing.T) {
 		require.Len(t, content, maxGraphQLDocumentLen)
 		require.Len(t, GraphQLOperations(`q("`+content+`")`), 1)
 	})
+	t.Run("an unmatched quote does not hide queries in other quote types", func(t *testing.T) {
+		body := "// users' query helper\nconst q = \"query GetUser { user { id } }\";"
+		operations := GraphQLOperations(body)
+		require.Len(t, operations, 1)
+		require.Equal(t, "GetUser", operations[0].Name)
+	})
+	t.Run("a fragment field named query is not emitted as an operation", func(t *testing.T) {
+		body := `f("fragment SearchFields on SearchResult {\n query\n totalCount\n}")`
+		require.Empty(t, GraphQLOperations(body))
+	})
 }
 
 func TestGraphQLEndpoint(t *testing.T) {
@@ -216,7 +226,6 @@ func TestGraphQLEndpoint(t *testing.T) {
 		"https://api.example.com/graphql?v=2",
 		"/api/graphql/",
 		"/api/graphql?client=web",
-		"api/graphql",
 		"../api/graphql",
 		"//api.example.com/graphql",
 		"/api/GraphQL",
@@ -233,6 +242,13 @@ func TestGraphQLEndpoint(t *testing.T) {
 		require.True(t, ok, script)
 		require.Equal(t, want, endpoint)
 	}
-	_, ok = GraphQLEndpoint(`import("./graphql-utils.js"),t="graphql"`)
-	require.False(t, ok)
+	for _, nonEndpoint := range []string{
+		`import("./graphql-utils.js"),t="graphql"`,
+		`headers: {"Content-Type": "application/graphql"}`,
+		`import client from "./graphql"`,
+		`const client = require("./src/graphql")`,
+	} {
+		_, ok = GraphQLEndpoint(nonEndpoint)
+		require.False(t, ok, nonEndpoint)
+	}
 }

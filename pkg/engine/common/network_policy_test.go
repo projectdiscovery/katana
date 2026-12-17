@@ -32,13 +32,13 @@ func TestEnqueueSkipsExcludedHost(t *testing.T) {
 
 	shared.Enqueue(q,
 		&navigation.Request{Method: http.MethodGet, URL: "http://10.0.0.1/admin", Depth: 1},
-		&navigation.Request{Method: http.MethodGet, URL: "https://198.51.100.1/page", Depth: 1},
+		&navigation.Request{Method: http.MethodGet, URL: "https://example.com/page", Depth: 1},
 	)
 
 	require.Equal(t, 1, q.Len(), "only the host the policy allows is queued")
 	item := <-q.Pop()
 	require.NotNil(t, item)
-	require.Equal(t, "https://198.51.100.1/page", item.(*navigation.Request).URL)
+	require.Equal(t, "https://example.com/page", item.(*navigation.Request).URL)
 	require.Empty(t, writer.results, "an excluded URL is not reported as a crawl result")
 }
 
@@ -89,9 +89,10 @@ func TestEnqueueExcludeMatchesHostNotPath(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:8000/admin/panel", item.(*navigation.Request).URL)
 }
 
-// Transport defaults and resolved addresses are checked, so a policy that
-// denies port 80 or loopback ranges also covers URLs without an explicit port
-// or with a name that resolves to a denied address.
+// Transport defaults and IP-literal addresses are checked without blocking on
+// system DNS, so a policy that denies port 80 or loopback ranges covers URLs
+// without an explicit port and IP literals while still allowing hostnames
+// offline or behind a proxy.
 func TestValidateNetworkPolicyEffectivePortAndAddress(t *testing.T) {
 	portPolicy, err := networkpolicy.New(networkpolicy.Options{DenyPortList: []int{80}})
 	require.NoError(t, err)
@@ -101,8 +102,8 @@ func TestValidateNetworkPolicyEffectivePortAndAddress(t *testing.T) {
 
 	addressPolicy, err := networkpolicy.New(networkpolicy.Options{DenyList: []string{"127.0.0.0/8"}})
 	require.NoError(t, err)
-	require.False(t, ValidateNetworkPolicy(addressPolicy, "http://localhost/graphql"))
-	require.False(t, ValidateNetworkPolicy(addressPolicy, "http://does-not-resolve.invalid/graphql"), "an unresolved host fails closed")
+	require.False(t, ValidateNetworkPolicy(addressPolicy, "http://127.0.0.1:8080/graphql"))
+	require.True(t, ValidateNetworkPolicy(addressPolicy, "http://does-not-resolve.invalid/graphql"), "hostnames are not blocked on OS DNS")
 }
 
 // HTTP redirects to an excluded host must not be followed by the session client

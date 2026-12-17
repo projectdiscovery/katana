@@ -346,16 +346,6 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			if !np.ValidateAddress(ip.String()) {
 				return false
 			}
-		} else {
-			addrs, err := net.LookupHost(hostname)
-			if err != nil || len(addrs) == 0 {
-				return false
-			}
-			for _, addr := range addrs {
-				if !np.ValidateAddress(addr) {
-					return false
-				}
-			}
 		}
 	}
 	return true
