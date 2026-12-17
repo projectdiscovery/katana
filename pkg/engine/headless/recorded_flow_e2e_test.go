@@ -2,6 +2,7 @@ package headless_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,11 +20,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	sharedChromeOnce sync.Once
+	sharedChrome     *launcher.Launcher
+	sharedChromeWS   string
+	sharedChromeErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedChrome != nil {
+		sharedChrome.Kill()
+	}
+	os.Exit(code)
+}
+
 func skipIfNoBrowser(t *testing.T) {
 	t.Helper()
 	if path, found := launcher.LookPath(); !found || path == "" {
 		t.Skip("chrome/chromium not found, skipping recorded-flow crawl e2e")
 	}
+}
+
+func sharedBrowserWSURL(t *testing.T) string {
+	t.Helper()
+	skipIfNoBrowser(t)
+	sharedChromeOnce.Do(func() {
+		path, found := launcher.LookPath()
+		if !found || path == "" {
+			sharedChromeErr = errors.New("chrome/chromium not found")
+			return
+		}
+		l := launcher.New().Bin(path).Headless(true).NoSandbox(true).Leakless(true)
+		ws, err := l.Launch()
+		if err != nil {
+			l.Kill()
+			sharedChromeErr = err
+			return
+		}
+		sharedChrome = l
+		sharedChromeWS = ws
+	})
+	require.NoError(t, sharedChromeErr)
+	return sharedChromeWS
 }
 
 func writeTempFlow(t *testing.T, contents string) string {
@@ -65,6 +104,7 @@ func containsURL(urls []string, substr string) bool {
 }
 
 func TestE2E_Crawl_WithRecordedFlow_DiscoversGatedPages(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -80,17 +120,18 @@ func TestE2E_Crawl_WithRecordedFlow_DiscoversGatedPages(t *testing.T) {
 	defer cancel()
 
 	c, err := crawler.New(crawler.Options{
-		Context:         ctx,
-		MaxBrowsers:     1,
-		MaxDepth:        2,
-		PageMaxTimeout:  30 * time.Second,
-		NoSandbox:       true,
-		AuthUsername:    authlab.Username,
-		AuthPassword:    authlab.Password,
-		AuthSteps:       steps,
-		RequestCallback: collector.callback,
-		Logger:          slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:  func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           2,
+		PageMaxTimeout:     30 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       authlab.Password,
+		AuthSteps:          steps,
+		RequestCallback:    collector.callback,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -108,6 +149,7 @@ func TestE2E_Crawl_WithRecordedFlow_DiscoversGatedPages(t *testing.T) {
 }
 
 func TestE2E_Crawl_WithoutAuth_CannotReachSecret(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -121,15 +163,16 @@ func TestE2E_Crawl_WithoutAuth_CannotReachSecret(t *testing.T) {
 	defer cancel()
 
 	c, err := crawler.New(crawler.Options{
-		Context:          ctx,
-		MaxBrowsers:      1,
-		MaxDepth:         1,
-		MaxCrawlDuration: 30 * time.Second,
-		PageMaxTimeout:   15 * time.Second,
-		NoSandbox:        true,
-		RequestCallback:  collector.callback,
-		Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		MaxCrawlDuration:   30 * time.Second,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		RequestCallback:    collector.callback,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -144,6 +187,7 @@ func TestE2E_Crawl_WithoutAuth_CannotReachSecret(t *testing.T) {
 }
 
 func TestE2E_Crawl_UsernameFirstRecordedFlow(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -158,17 +202,18 @@ func TestE2E_Crawl_UsernameFirstRecordedFlow(t *testing.T) {
 	defer cancel()
 
 	c, err := crawler.New(crawler.Options{
-		Context:         ctx,
-		MaxBrowsers:     1,
-		MaxDepth:        2,
-		PageMaxTimeout:  30 * time.Second,
-		NoSandbox:       true,
-		AuthUsername:    authlab.Username,
-		AuthPassword:    authlab.Password,
-		AuthSteps:       steps,
-		RequestCallback: collector.callback,
-		Logger:          slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:  func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           2,
+		PageMaxTimeout:     30 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       authlab.Password,
+		AuthSteps:          steps,
+		RequestCallback:    collector.callback,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -181,6 +226,7 @@ func TestE2E_Crawl_UsernameFirstRecordedFlow(t *testing.T) {
 }
 
 func TestE2E_Crawl_RecordedFlowWithoutSessionFails(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -197,14 +243,15 @@ func TestE2E_Crawl_RecordedFlowWithoutSessionFails(t *testing.T) {
 	defer cancel()
 
 	c, err := crawler.New(crawler.Options{
-		Context:        ctx,
-		MaxBrowsers:    1,
-		MaxDepth:       1,
-		PageMaxTimeout: 15 * time.Second,
-		NoSandbox:      true,
-		AuthSteps:      steps,
-		Logger:         slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator: func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthSteps:          steps,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -215,6 +262,7 @@ func TestE2E_Crawl_RecordedFlowWithoutSessionFails(t *testing.T) {
 }
 
 func TestE2E_Crawl_RecordedFlowRejectsWrongCredentials(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -230,16 +278,17 @@ func TestE2E_Crawl_RecordedFlowRejectsWrongCredentials(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context:        ctx,
-		MaxBrowsers:    1,
-		MaxDepth:       1,
-		PageMaxTimeout: 15 * time.Second,
-		NoSandbox:      true,
-		AuthUsername:   authlab.Username,
-		AuthPassword:   "wrong-password",
-		AuthSteps:      steps,
-		Logger:         slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator: func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       "wrong-password",
+		AuthSteps:          steps,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -251,6 +300,7 @@ func TestE2E_Crawl_RecordedFlowRejectsWrongCredentials(t *testing.T) {
 }
 
 func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -270,18 +320,19 @@ func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
 	defer cancel()
 
 	c, err := crawler.New(crawler.Options{
-		Context:         ctx,
-		MaxBrowsers:     1,
-		MaxDepth:        2,
-		PageMaxTimeout:  15 * time.Second,
-		NoSandbox:       true,
-		AuthUsername:    authlab.Username,
-		AuthPassword:    authlab.Password,
-		AuthSteps:       steps,
-		DitClassifier:   classifier,
-		RequestCallback: collector.callback,
-		Logger:          slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:  func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           2,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       authlab.Password,
+		AuthSteps:          steps,
+		DitClassifier:      classifier,
+		RequestCallback:    collector.callback,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
@@ -293,6 +344,7 @@ func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
 }
 
 func TestE2E_Crawl_RecordedFlowRequiresNavigate(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -310,6 +362,7 @@ func TestE2E_Crawl_RecordedFlowRequiresNavigate(t *testing.T) {
 }
 
 func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	lab, err := authlab.Start()
@@ -317,7 +370,7 @@ func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
 	t.Cleanup(func() { _ = lab.Close() })
 	steps := []auth.LoginStep{
 		{Action: "navigate", Value: lab.URL + "/login"},
-		{Action: "wait", Value: "6s"},
+		{Action: "wait", Value: "2500ms"},
 		{Action: "fill", Selector: "#email", Value: "{{username}}"},
 		{Action: "fill", Selector: "#password", Value: "{{password}}"},
 		{Action: "click", Selector: "#submit"},
@@ -328,8 +381,8 @@ func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
 		Context:            ctx,
 		MaxBrowsers:        1,
 		MaxDepth:           1,
-		MaxCrawlDuration:   5 * time.Second,
-		PageMaxTimeout:     15 * time.Second,
+		MaxCrawlDuration:   2 * time.Second,
+		PageMaxTimeout:     10 * time.Second,
 		UseInstalledChrome: true,
 		NoSandbox:          true,
 		AuthUsername:       authlab.Username,
@@ -343,7 +396,7 @@ func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
 
 	require.NoError(t, c.Crawl(lab.URL+"/app/dashboard"))
 	// The login redirect accounts for the first hit, so a second one proves the
-	// crawl deadline started after the six-second auth flow.
+	// crawl deadline started after the auth flow.
 	require.GreaterOrEqual(t, lab.DashboardHits.Load(), int64(2),
-		"crawl duration must begin after the six-second auth flow")
+		"crawl duration must begin after the auth flow")
 }

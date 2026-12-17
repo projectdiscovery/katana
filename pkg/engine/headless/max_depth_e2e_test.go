@@ -21,6 +21,7 @@ import (
 // an action whose depth is past the limit, so the depth has to travel with the
 // action the page queues.
 func TestE2E_Crawl_RespectsMaxDepth(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	var mu sync.Mutex

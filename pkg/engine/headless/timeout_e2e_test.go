@@ -20,7 +20,8 @@ import (
 // answers has to be abandoned after the timeout the user set, not after a fixed
 // wait the engine chose.
 func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
-	skipIfNoBrowser(t)
+	t.Parallel()
+	wsURL := sharedBrowserWSURL(t)
 
 	// the wait is timed from the first request, not from the crawl start:
 	// launching the browser can take seconds on a slow runner, and -timeout
@@ -50,6 +51,7 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 		// long enough for a cold browser to send the request before it runs out
 		Timeout:            3,
 		BodyReadSize:       math.MaxInt,
+		ChromeWSUrl:        wsURL,
 		UseInstalledChrome: true,
 		HeadlessNoSandbox:  true,
 		Headless:           true,
