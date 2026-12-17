@@ -19,6 +19,7 @@ import (
 // another port of the seed host, which the in-scope pattern excludes. The
 // browser must not request it.
 func TestNavigationStaysInScope(t *testing.T) {
+	t.Parallel()
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
@@ -44,19 +45,20 @@ func TestNavigationStaysInScope(t *testing.T) {
 	defer site.Close()
 
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:          1,
-		FieldScope:        "fqdn",
-		BodyReadSize:      math.MaxInt,
-		Timeout:           10,
-		Concurrency:       1,
-		Parallelism:       1,
-		RateLimit:         150,
-		Strategy:          "depth-first",
-		Headless:          true,
-		HeadlessNoSandbox: true,
-		Silent:            true,
-		Scope:             []string{regexp.QuoteMeta(site.URL)},
-		OnResult:          func(output.Result) {},
+		MaxDepth:           1,
+		FieldScope:         "fqdn",
+		BodyReadSize:       math.MaxInt,
+		Timeout:            10,
+		Concurrency:        1,
+		Parallelism:        1,
+		RateLimit:          150,
+		Strategy:           "depth-first",
+		Headless:           true,
+		HeadlessNoSandbox:  true,
+		UseInstalledChrome: true,
+		Silent:             true,
+		Scope:              []string{regexp.QuoteMeta(site.URL)},
+		OnResult:           func(output.Result) {},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })

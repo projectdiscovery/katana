@@ -20,6 +20,7 @@ import (
 // its request still carries the -H values: a URL pattern decides what is
 // crawled, not whether the target's own resources get the credentials.
 func TestCustomHeadersKeepSeedOriginDespiteURLPatterns(t *testing.T) {
+	t.Parallel()
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
@@ -41,20 +42,21 @@ func TestCustomHeadersKeepSeedOriginDespiteURLPatterns(t *testing.T) {
 	defer site.Close()
 
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:          1,
-		FieldScope:        "fqdn",
-		BodyReadSize:      math.MaxInt,
-		Timeout:           10,
-		Concurrency:       1,
-		Parallelism:       1,
-		RateLimit:         150,
-		Strategy:          "depth-first",
-		Headless:          true,
-		HeadlessNoSandbox: true,
-		Silent:            true,
-		CustomHeaders:     []string{"X-Api-Key: secret"},
-		OutOfScope:        []string{`/static/`},
-		OnResult:          func(output.Result) {},
+		MaxDepth:           1,
+		FieldScope:         "fqdn",
+		BodyReadSize:       math.MaxInt,
+		Timeout:            10,
+		Concurrency:        1,
+		Parallelism:        1,
+		RateLimit:          150,
+		Strategy:           "depth-first",
+		Headless:           true,
+		HeadlessNoSandbox:  true,
+		UseInstalledChrome: true,
+		Silent:             true,
+		CustomHeaders:      []string{"X-Api-Key: secret"},
+		OutOfScope:         []string{`/static/`},
+		OnResult:           func(output.Result) {},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })
@@ -76,6 +78,7 @@ func TestCustomHeadersKeepSeedOriginDespiteURLPatterns(t *testing.T) {
 // value, which Chrome may refuse as a request override, does not leave the
 // intercepted request paused until the navigation times out.
 func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
+	t.Parallel()
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
@@ -93,7 +96,7 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 	options, err := types.NewCrawlerOptions(&types.Options{
 		MaxDepth: 1, FieldScope: "fqdn", BodyReadSize: math.MaxInt, Timeout: 8,
 		Concurrency: 1, Parallelism: 1, RateLimit: 150, Strategy: "depth-first",
-		Headless: true, HeadlessNoSandbox: true, Silent: true,
+		Headless: true, HeadlessNoSandbox: true, UseInstalledChrome: true, Silent: true,
 		CustomHeaders: []string{"Host: vhost.example", "X-Api-Key: secret"},
 		OnResult:      func(output.Result) {},
 	})
@@ -117,6 +120,7 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 // host matches, but the URL is outside the crawl scope and not on the seed's
 // origin, so the -H values must not be sent to it.
 func TestCustomHeadersSkipOtherPortOutsideScope(t *testing.T) {
+	t.Parallel()
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
@@ -142,20 +146,21 @@ func TestCustomHeadersSkipOtherPortOutsideScope(t *testing.T) {
 	defer site.Close()
 
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:          1,
-		FieldScope:        "fqdn",
-		BodyReadSize:      math.MaxInt,
-		Timeout:           10,
-		Concurrency:       1,
-		Parallelism:       1,
-		RateLimit:         150,
-		Strategy:          "depth-first",
-		Headless:          true,
-		HeadlessNoSandbox: true,
-		Silent:            true,
-		CustomHeaders:     []string{"X-Api-Key: secret"},
-		Scope:             []string{regexp.QuoteMeta(site.URL)},
-		OnResult:          func(output.Result) {},
+		MaxDepth:           1,
+		FieldScope:         "fqdn",
+		BodyReadSize:       math.MaxInt,
+		Timeout:            10,
+		Concurrency:        1,
+		Parallelism:        1,
+		RateLimit:          150,
+		Strategy:           "depth-first",
+		Headless:           true,
+		HeadlessNoSandbox:  true,
+		UseInstalledChrome: true,
+		Silent:             true,
+		CustomHeaders:      []string{"X-Api-Key: secret"},
+		Scope:              []string{regexp.QuoteMeta(site.URL)},
+		OnResult:           func(output.Result) {},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })

@@ -1373,6 +1373,63 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	return
 }
 
+// webpackChunkParser queues the lazy chunks a webpack 5 runtime can load.
+// Their names are built at run time from id maps, so no string in the
+// bundle holds a whole chunk path.
+func webpackChunkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	files, publicPath, literal := utils.WebpackChunks(resp.Body)
+	source := resp.Resp.Request.URL.String()
+	for _, file := range files {
+		if target := webpackChunkURL(resp.Resp.Request.URL, resp.RootHostname, file, publicPath, literal); target != "" {
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "webpack-chunk", resp))
+		}
+	}
+	return
+}
+
+// webpackChunkURL places a chunk file, trusting in order: an absolute
+// publicPath; a root-relative publicPath on the crawled host; the runtime
+// sitting in the chunk's own folder, as on an asset CDN, with a relative
+// literal publicPath applied under it. Anything else, such as a publicPath set
+// from a global at run time, cannot be placed.
+func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, literal bool) string {
+	origin := script.Scheme + "://" + script.Host
+	if literal && (strings.HasPrefix(publicPath, "https://") || strings.HasPrefix(publicPath, "http://")) {
+		return publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "//") {
+		return script.Scheme + ":" + publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "/") && (rootHostname == "" || strings.EqualFold(script.Hostname(), rootHostname)) {
+		return origin + publicPath + file
+	}
+	if i := strings.LastIndex(file, "/"); i >= 0 {
+		fileDir := file[:i+1]
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if strings.HasSuffix(scriptDir, "/"+fileDir) {
+			base := strings.TrimSuffix(scriptDir, fileDir)
+			if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+				base += publicPath
+			}
+			return origin + base + file
+		}
+	} else {
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+			scriptDir += publicPath
+		}
+		return origin + scriptDir + file
+	}
+	return ""
+}
+
 // scriptJSFileSourceMapParser queues the source map a script names in its
 // SourceMap header or sourceMappingURL comment. A data: map is read in place.
 func scriptJSFileSourceMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
