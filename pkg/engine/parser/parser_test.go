@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -494,6 +495,13 @@ func TestBodyParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/csp-ro", navigationRequests[0].URL)
 		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
 
+		// a target the endpoint regex also matches is queued once, as a report target
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy-Report-Only" content="report-uri /csp/report.php ; default-src 'self'">`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
+
 		//	var gotURL string
 		//	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<meta http-equiv=\"refresh\" content=\"10; url=/test/html/head/meta/content-redirect.found\">"))
 		//	resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -581,6 +589,38 @@ func TestScriptParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/script/body-content-type.do", navigationRequests[0].URL, "could not get correct url")
 
 	})
+}
+
+func TestWebpackChunkParser(t *testing.T) {
+	const runtime = `r.u=e=>"static/chunks/"+e+"."+{7:"ab"}[e]+".js",r.p=%q`
+	chunksOf := func(scriptURL, rootHostname, body string) (got []string) {
+		parsed, _ := urlutil.Parse(scriptURL)
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body, RootHostname: rootHostname}
+		for _, req := range webpackChunkParser(resp) {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+	chunks := func(scriptURL, rootHostname, publicPath string) []string {
+		return chunksOf(scriptURL, rootHostname, fmt.Sprintf(runtime, publicPath))
+	}
+
+	require.Equal(t, []string{"https://cdn.example.net/x/static/chunks/7.ab.js"},
+		chunks("https://example.com/static/chunks/webpack.js", "example.com", "https://cdn.example.net/x/"), "an absolute publicPath")
+	require.Equal(t, []string{"https://cdn.example.net/app/_next/static/chunks/7.ab.js"},
+		chunks("https://cdn.example.net/app/_next/static/chunks/webpack.js", "example.com", "/elsewhere/_next/"), "the runtime sits in the chunk folder")
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on the crawled host")
+	require.Empty(t, chunks("https://cdn.example.net/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on another host")
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/static/chunks/runtime.js", "example.com", "/assets/"), "a usable publicPath wins over the runtime folder")
+	require.Equal(t, []string{"https://example.com/app/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/app/static/chunks/webpack.js", "example.com", "assets/"), "a relative literal publicPath")
+	require.Equal(t, []string{"https://example.com/js/7.ab.js"},
+		chunksOf("https://example.com/js/webpack.js", "example.com", `r.u=e=>e+"."+{7:"ab"}[e]+".js";r.p=scriptUrl;`), "a chunk filename with no directory")
+
+	parsed, _ := urlutil.Parse("https://example.com/site.css")
+	require.Empty(t, webpackChunkParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, "/")}))
 }
 
 func TestSourceMapParsers(t *testing.T) {

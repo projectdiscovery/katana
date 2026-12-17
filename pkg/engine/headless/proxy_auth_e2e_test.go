@@ -22,6 +22,7 @@ import (
 // through a proxy that requires Basic auth: the -proxy URL credentials must
 // answer the proxy's challenge or every navigation ends at its 407.
 func TestE2E_Crawl_AuthenticatesToUpstreamProxy(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 	browserPath, found := launcher.LookPath()
 	if !found || browserPath == "" {
