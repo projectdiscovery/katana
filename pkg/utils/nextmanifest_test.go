@@ -40,7 +40,7 @@ func TestParseNextBuildManifest(t *testing.T) {
 	})
 
 	t.Run("literal rewrite paths and absolute destinations", func(t *testing.T) {
-		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"/api/proxy",destination:"/internal/proxy"},{source:"/tenant",destination:"https://api.example.com/:tenant"},{source:"/port",destination:"https://api.example.com:8443/v1?x=1"},{source:"/bare",destination:"https://bare.example.com"},{source:"/legacy",destination:"https://legacy.example.com/$1"},{source:"/query",destination:"https://api.example.com/v1?next=https://other.example"},{source:"/give",destination:"/give/$5"},{source:"/can't",destination:"/won't"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"/api/proxy",destination:"/internal/proxy"},{source:"/tenant",destination:"https://api.example.com/:tenant"},{source:"/port",destination:"https://api.example.com:8443/v1?x=1"},{source:"/bare",destination:"https://bare.example.com"},{source:"/legacy",destination:"https://legacy.example.com/$1"},{source:"/(.*)",destination:"/new/$1"},{source:"/old/:id",destination:"/new?ref=:id"},{source:"/old/:slug",destination:"/new?slug=:slug"},{source:"/query",destination:"https://api.example.com/v1?next=https://other.example"},{source:"/clock",destination:"/clock?at=12:30"},{source:"/docs",destination:"/docs#install"},{source:"/fragment",destination:"https://example.com/page?a=1#b:c"},{source:"/give",destination:"/give/$5"},{source:"/can't",destination:"/won't"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
 		routes, _ := ParseNextBuildManifest(body)
 		require.ElementsMatch(t, []string{
 			"/",
@@ -54,6 +54,12 @@ func TestParseNextBuildManifest(t *testing.T) {
 			"/legacy",
 			"/query",
 			"https://api.example.com/v1?next=https://other.example",
+			"/clock",
+			"/clock?at=12:30",
+			"/docs",
+			"/docs#install",
+			"/fragment",
+			"https://example.com/page?a=1#b:c",
 			"/give",
 			"/give/$5",
 			"/can't",

@@ -17,7 +17,7 @@ var (
 	nextManifestSortedEntryRegex = regexp.MustCompile(`^\s*(?:"(/[^"]*)"|'(/[^']*)'|[A-Za-z_$][\w$]*)\s*(,|\])`)
 	// literal rewrite paths include absolute destinations; a dynamic :param,
 	// route group or catch-all is filtered after the scheme and host are removed
-	nextManifestRewriteRegex = regexp.MustCompile(`["']?(?:source|destination)["']?\s*:\s*(?:"((?:https?://[^"\s]+|/[^"\s]*))"|'((?:https?://[^'\s]+|/[^'\s]*))')`)
+	nextManifestRewriteRegex = regexp.MustCompile(`["']?(source|destination)["']?\s*:\s*(?:"((?:https?://[^"\s]+|/[^"\s]*))"|'((?:https?://[^'\s]+|/[^'\s]*))')`)
 	// Next adds this rewrite when a relative assetPrefix differs from basePath
 	nextManifestAssetPrefixRewriteRegex = regexp.MustCompile(`["']?source["']?\s*:\s*["']([^"']*)/_next/:path\+["']\s*,\s*["']?destination["']?\s*:\s*["']([^"']*)/_next/:path\+["']`)
 )
@@ -67,11 +67,19 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 		}
 	}
 	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
-	// backreference such as $1 is a pattern only in an absolute destination
+	// backreference such as $1 is a pattern in an absolute destination or when
+	// the source capturing it is a pattern, not a literal path such as /give/$5
+	var lastSource string
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
-		value := match[1] + match[2]
+		value := match[2] + match[3]
 		path := nextManifestRewritePath(value)
-		if strings.Contains(value, "://") && strings.Contains(path, "$") {
+		if match[1] == "source" {
+			lastSource = path
+		}
+		if nextManifestRewriteQueryHasParam(value) {
+			continue
+		}
+		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (match[1] == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
 			continue
 		}
 		if !strings.ContainsAny(path, ":(*") {
@@ -100,6 +108,30 @@ func nextManifestRewritePath(value string) string {
 		return rest[slash:]
 	}
 	return "/"
+}
+
+// nextManifestRewriteQueryHasParam reports whether a rewrite query string has
+// a :param placeholder. A colon in an embedded URL scheme or a time value is
+// literal.
+func nextManifestRewriteQueryHasParam(value string) bool {
+	start := strings.IndexByte(value, '?')
+	if start < 0 {
+		return false
+	}
+	query := value[start+1:]
+	if cut := strings.IndexByte(query, '#'); cut >= 0 {
+		query = query[:cut]
+	}
+	for i := 0; i+1 < len(query); i++ {
+		if query[i] != ':' {
+			continue
+		}
+		next := query[i+1]
+		if next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') {
+			return true
+		}
+	}
+	return false
 }
 
 // NextBuildManifestRouteBasePath returns the path page routes live under.
