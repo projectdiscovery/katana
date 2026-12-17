@@ -100,10 +100,34 @@ func TestMakeRequestClosesOriginalResponseBody(t *testing.T) {
 			Request:       req,
 		}, nil
 	})
-	crawler, session := newResponseTestCrawler(t, transport, 16)
+	const bodyReadSize = 16
+	crawler, session := newResponseTestCrawler(t, transport, bodyReadSize)
 
 	_, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://shop.example/"})
 	require.NoError(t, err)
 	require.True(t, body.closed, "the transport body must be closed")
-	require.Equal(t, len(content), body.read, "the transport body must be drained")
+	require.Equal(t, bodyReadSize, body.read, "the transport body must not be read past BodyReadSize")
+}
+
+func TestMakeRequestFiltersQueriedServiceBody(t *testing.T) {
+	body := `<html><body>help page</body></html>`
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Status:        "200 OK",
+			Header:        http.Header{"Content-Type": {"text/html"}},
+			Body:          io.NopCloser(strings.NewReader(body)),
+			ContentLength: int64(len(body)),
+			Request:       req,
+		}, nil
+	})
+	crawler, session := newResponseTestCrawler(t, transport, 1<<20)
+
+	first, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://shop.example/Orders.asmx?op=Get"})
+	require.NoError(t, err)
+	require.NotNil(t, first.Resp)
+
+	second, err := crawler.makeRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://shop.example/Orders.asmx?op=List"})
+	require.NoError(t, err)
+	require.Nil(t, second.Resp)
 }

@@ -66,9 +66,6 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if resp != nil {
 		respBody := resp.Body
 		defer func() {
-			if respBody != nil && resp.StatusCode != http.StatusSwitchingProtocols {
-				_, _ = io.Copy(io.Discard, respBody)
-			}
 			if respBody != nil {
 				_ = respBody.Close()
 			}
@@ -145,9 +142,10 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	isRedirect := location != "" && resp.StatusCode >= 300 && resp.StatusCode <= 399
 
 	// Skip unique content filtering if disabled. An empty body is never
-	// filtered, and neither is a .asmx or .svc response: its ?wsdl probe reads
-	// only the URL, so a body another page already served still matters.
-	isSOAPService := resp.Request != nil && resp.Request.URL != nil && utils.IsSOAPServicePath(resp.Request.URL.Path)
+	// filtered, and neither is an unqueried .asmx or .svc response: its ?wsdl
+	// probe reads only the URL, so a body another page already served still
+	// matters.
+	isSOAPService := resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.RawQuery == "" && utils.IsSOAPServicePath(resp.Request.URL.Path)
 	if !c.Options.Options.DisableUniqueFilter && len(data) > 0 && !isSOAPService {
 		content := data
 		if isRedirect {
