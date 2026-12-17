@@ -86,6 +86,7 @@ func TestLinkedPageRowHasResponse(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = crawler.Close() })
 	require.NoError(t, crawler.Crawl(site.URL+"/"))
+	require.NoError(t, crawler.Close())
 
 	lock.Lock()
 	defer lock.Unlock()

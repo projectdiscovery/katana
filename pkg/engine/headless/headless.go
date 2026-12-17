@@ -49,6 +49,14 @@ type Headless struct {
 	mu             sync.Mutex
 	activeCrawlers map[*crawler.Crawler]struct{}
 	blockWarned    sync.Map
+
+	// fetchMu keeps recording a fetched row and dropping its held found row
+	// one step, against a concurrent flush writing the found row instead.
+	fetchMu sync.Mutex
+	// foundByScope holds the request-only rows found for each identity until
+	// the engine closes, so a fetch by any seed or late response can replace
+	// them before they are written.
+	foundByScope map[string]*foundRows
 }
 
 // New returns a new headless crawler instance
@@ -248,7 +256,8 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		return err
 	}
 
-	found := newFoundRows(func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) })
+	found := h.foundForScope(dedupScope)
+	found.reopen()
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -402,15 +411,14 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	h.activeCrawlers[headlessCrawler] = struct{}{}
 	h.mu.Unlock()
 
+	// Close before the engine flushes the held found rows, so responses the
+	// browser still reports while closing pages are handled first.
 	defer func() {
 		h.mu.Lock()
 		delete(h.activeCrawlers, headlessCrawler)
 		h.mu.Unlock()
 		headlessCrawler.Close()
 	}()
-
-	// Write the held found rows before Close, also when Crawl fails.
-	defer found.flush()
 
 	if err = headlessCrawler.Crawl(URL); err != nil {
 		return err
@@ -430,19 +438,69 @@ func (h *Headless) Close() error {
 		c.Close()
 	}
 
+	h.flushFound()
+
 	if h.debugger != nil {
 		h.debugger.Close()
 	}
 	return nil
 }
 
+// foundForScope returns the held found rows of dedupScope.
+func (h *Headless) foundForScope(dedupScope string) *foundRows {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.foundByScope == nil {
+		h.foundByScope = make(map[string]*foundRows)
+	}
+	found, ok := h.foundByScope[dedupScope]
+	if !ok {
+		found = newFoundRowsForKey(
+			func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) },
+			func(row *output.Result) string {
+				if row == nil || row.Request == nil {
+					return ""
+				}
+				return h.fetchedKey(dedupScope, row.Request.URL)
+			},
+		)
+		h.foundByScope[dedupScope] = found
+	}
+	return found
+}
+
+// flushFound writes the held found rows of every identity once all crawlers
+// have closed.
+func (h *Headless) flushFound() {
+	h.mu.Lock()
+	found := make([]*foundRows, 0, len(h.foundByScope))
+	for _, rows := range h.foundByScope {
+		found = append(found, rows)
+	}
+	h.mu.Unlock()
+
+	for _, rows := range found {
+		rows.flush()
+	}
+}
+
 // writeUnfetched writes the results in found whose URL the browser did not
 // fetch. A fetched URL already has a row that carries its response.
 func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
+	h.fetchMu.Lock()
+	defer h.fetchMu.Unlock()
+
 	for _, result := range found {
-		if h.options.UniqueFilter.HasURL(h.fetchedKey(dedupScope, result.Request.URL)) {
+		if result == nil || result.Request == nil {
 			continue
 		}
+		key := h.fetchedKey(dedupScope, result.Request.URL)
+		if h.options.UniqueFilter.HasURL(key) ||
+			h.options.UniqueFilter.HasURL(h.writtenFoundKey(key)) {
+			continue
+		}
+		h.options.UniqueFilter.UniqueURL(h.writtenFoundKey(key))
 
 		err := h.writeResult(result)
 		if err != nil {
@@ -499,12 +557,32 @@ func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
 }
 
 // registerFetched records that the browser fetched rawURL and reports whether
-// it is new within dedupScope, like isUniqueURL. The record is exact: unlike
-// the dedup key, it does not change as the similarity trie learns.
+// it gets a fetched row within dedupScope. The record is exact: a repeated
+// fetch of the same URL is not reported new when the similarity key changes as
+// the trie learns. A fetch deduplicated by the similarity key writes no row,
+// so it does not record the exact key and a held found row for it remains.
 func (h *Headless) registerFetched(dedupScope, rawURL string) bool {
-	h.options.UniqueFilter.UniqueURL(h.fetchedKey(dedupScope, rawURL))
+	h.fetchMu.Lock()
+	defer h.fetchMu.Unlock()
 
-	return h.isUniqueURL(dedupScope, rawURL)
+	key := h.fetchedKey(dedupScope, rawURL)
+	if h.options.UniqueFilter.HasURL(key) ||
+		h.options.UniqueFilter.HasURL(h.writtenFoundKey(key)) {
+		return false
+	}
+	if !h.isUniqueURL(dedupScope, rawURL) {
+		return false
+	}
+	h.options.UniqueFilter.UniqueURL(key)
+	h.foundForScope(dedupScope).remove(key)
+
+	return true
+}
+
+// writtenFoundKey is the key under which a written found row is recorded so a
+// fetch arriving after the flush does not write a second row.
+func (h *Headless) writtenFoundKey(fetchedKey string) string {
+	return "written\x00" + fetchedKey
 }
 
 // fetchedKey is the key under which registerFetched records rawURL.

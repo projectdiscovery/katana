@@ -8,6 +8,7 @@ import (
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,11 +21,13 @@ const (
 type recordingWriter struct {
 	stubWriter
 
-	urls []string
+	urls    []string
+	results []*output.Result
 }
 
 func (w *recordingWriter) Write(r *output.Result) error {
 	w.urls = append(w.urls, r.Request.URL)
+	w.results = append(w.results, r)
 
 	return nil
 }
@@ -33,6 +36,16 @@ func (w *recordingWriter) Write(r *output.Result) error {
 func foundRow(rawURL string) *output.Result {
 	//nolint:exhaustruct,exhaustruct_v5 // a found row carries only its request
 	return &output.Result{Request: &navigation.Request{URL: rawURL}}
+}
+
+// fetchedRow is the result of a browser fetch of rawURL.
+func fetchedRow(t *testing.T, rawURL string) *output.Result {
+	t.Helper()
+
+	row := pageLinking(t)
+	row.Request.URL = rawURL
+
+	return row
 }
 
 // pageLinking returns a response at siteRoot that links to the given URLs.
@@ -193,4 +206,113 @@ func TestFoundRowsWritesRowsAddedAfterFlush(t *testing.T) {
 	held.add([]*output.Result{foundRow(siteBase + "/late"), foundRow(siteBase + "/fetched")})
 
 	require.Equal(t, []string{siteBase + "/held", siteBase + "/late"}, writer.urls)
+}
+
+// A repeated fetch of the same URL under -filter-similar gets no second row
+// after the trie learns a parameter position.
+func TestRegisterFetchedRepeatedAfterTrieLearns(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, true)
+	crawl.options.Options.FilterSimilarThreshold = 2
+	crawl.pathTrie = utils.NewPathTrie(2)
+	first := fmt.Sprintf(similarURL, 1)
+
+	require.True(t, crawl.registerFetched("", first))
+
+	// Found links teach the trie without consuming their fetched rows.
+	require.NotEmpty(t, crawl.performAdditionalAnalysis(pageLinking(t, similarURLs(2, 15)...), ""))
+
+	require.False(t, crawl.registerFetched("", first), "the exact URL was already fetched")
+}
+
+// With -filter-similar, a fetch deduplicated as similar writes no fetched row,
+// so it must not remove the held found row of its URL.
+func TestSimilarFetchKeepsHeldFoundRow(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, true)
+	crawl.options.Options.FilterSimilarThreshold = 2
+	crawl.pathTrie = utils.NewPathTrie(2)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/u/x"), "")
+	require.Len(t, found, 1)
+	crawl.foundForScope("").add(found)
+
+	// Teach the trie that u/N is a parameter, then fetch a similar URL and
+	// u/x itself. The u/x fetch is deduplicated and writes no row.
+	crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/u/y", siteBase+"/u/z"), "")
+	require.True(t, crawl.registerFetched("", siteBase+"/u/q"))
+	require.False(t, crawl.registerFetched("", siteBase+"/u/x"))
+
+	require.NoError(t, crawl.Close())
+
+	require.Equal(t, []string{siteBase + "/u/x"}, writer.urls)
+}
+
+// A fetch of a held link by a later seed or a late response replaces its
+// found row with the fetched one, and the engine writes one row at Close.
+func TestCloseWritesFetchedRowInsteadOfHeldFoundRow(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/x"), "")
+	require.Len(t, found, 1)
+	crawl.foundForScope("").add(found)
+
+	require.True(t, crawl.registerFetched("", siteBase+"/x"))
+	require.NoError(t, crawl.writeResult(fetchedRow(t, siteBase+"/x")))
+	require.NoError(t, crawl.Close())
+
+	require.Equal(t, []string{siteBase + "/x"}, writer.urls)
+	require.Len(t, writer.results, 1)
+	require.NotNil(t, writer.results[0].Response)
+}
+
+// A fetch arriving after the held row was written adds no second row.
+func TestLateFetchAfterFlushWritesNoSecondRow(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	found := crawl.performAdditionalAnalysis(pageLinking(t, siteBase+"/x"), "")
+	require.Len(t, found, 1)
+	crawl.foundForScope("").add(found)
+	require.NoError(t, crawl.Close())
+	require.Equal(t, []string{siteBase + "/x"}, writer.urls)
+
+	if crawl.registerFetched("", siteBase+"/x") {
+		require.NoError(t, crawl.writeResult(fetchedRow(t, siteBase+"/x")))
+	}
+
+	require.Equal(t, []string{siteBase + "/x"}, writer.urls)
+}
+
+// Once the browser fetches a held link its row is released, so a large crawl
+// does not keep every found link's row until Close.
+func TestFetchReleasesHeldFoundRow(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+
+	found := crawl.performAdditionalAnalysis(
+		pageLinking(t, siteBase+"/fetched", siteBase+"/unfetched"),
+		"",
+	)
+	require.Len(t, found, 2)
+	held := crawl.foundForScope("")
+	held.add(found)
+	require.Len(t, held.rows, 2)
+
+	require.True(t, crawl.registerFetched("", siteBase+"/fetched"))
+
+	require.Len(t, held.rows, 1)
+	require.Equal(t, siteBase+"/unfetched", held.rows[0].Request.URL)
 }
