@@ -20,7 +20,8 @@ import (
 // connection, Chrome does not retry this GET itself, so this fails on dev and
 // succeeds only when the crawler retries the queued page load.
 func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
-	skipIfNoBrowser(t)
+	t.Parallel()
+	wsURL := sharedBrowserWSURL(t)
 
 	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -46,6 +47,7 @@ func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 		Timeout:           10,
 		Retries:           1,
 		BodyReadSize:      math.MaxInt,
+		ChromeWSUrl:       wsURL,
 		Headless:          true,
 		HeadlessNoSandbox: true,
 		FieldScope:        "rdn",
