@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -345,6 +346,21 @@ func TestBodyParsers(t *testing.T) {
 		navigationRequests = bodyLinkHrefTagParser(resp)
 		require.Equal(t, "https://security-crawl-maze.app/test/html/head/link/href.found", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("import map and speculation rules", func(t *testing.T) {
+		urls := func(requests []*navigation.Request) (got []string) {
+			for _, req := range requests {
+				got = append(got, req.URL)
+			}
+			return got
+		}
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"}},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","":""}}</script><script type="importmap">not json</script>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js", "https://security-crawl-maze.app/assets/chunk-a1b2.js"}, urls(bodyImportMapParser(resp)))
+
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing",""]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
+	})
 	t.Run("base", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<base href="/test/html/head/base/href.found">`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -494,6 +510,13 @@ func TestBodyParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/csp-ro", navigationRequests[0].URL)
 		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
 
+		// a target the endpoint regex also matches is queued once, as a report target
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<meta http-equiv="Content-Security-Policy-Report-Only" content="report-uri /csp/report.php ; default-src 'self'">`))
+		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests = bodyMetaContentTagParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "content-security-policy-report-only", navigationRequests[0].Attribute)
+
 		//	var gotURL string
 		//	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<meta http-equiv=\"refresh\" content=\"10; url=/test/html/head/meta/content-redirect.found\">"))
 		//	resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -516,6 +539,53 @@ func TestBodyParsers(t *testing.T) {
 		//	})
 		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-reading-view.found", gotURL, "could not get correct url")
 	})
+}
+
+// Browsers strip leading and trailing ASCII whitespace from a script's type
+// attribute and match importmap and speculationrules ASCII case-insensitively.
+func TestImportMapAndSpeculationRulesScriptTypes(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type=" IMPORTMAP ">{"imports":{"app":"/app.js"}}</script><script type="SpeculationRules">{"prefetch":[{"urls":["/next"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+	importMap := bodyImportMapParser(resp)
+	require.Len(t, importMap, 1)
+	require.Equal(t, "https://example.com/app.js", importMap[0].URL)
+	speculation := bodySpeculationRulesParser(resp)
+	require.Len(t, speculation, 1)
+	require.Equal(t, "https://example.com/next", speculation[0].URL)
+}
+
+// Import map addresses and speculation-rule urls are parsed with the plain URL
+// parser, so their queries go out as UTF-8 whatever the page charset.
+func TestImportMapAndSpeculationRulesWriteQueryAsUTF8(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/app/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/app.js?q=` + "é" + `"},"integrity":{"/chunk-a1b2.js?q=` + "é" + `":"sha384-abc"}}</script><script type="speculationrules">{"prefetch":[{"urls":["/next?q=` + "é" + `"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc, Charset: "windows-1252"}
+	var importMapURLs, speculationURLs []string
+	for _, req := range bodyImportMapParser(resp) {
+		importMapURLs = append(importMapURLs, req.URL)
+	}
+	require.ElementsMatch(t, []string{"https://example.com/app.js?q=%C3%A9", "https://example.com/chunk-a1b2.js?q=%C3%A9"}, importMapURLs)
+	for _, req := range bodySpeculationRulesParser(resp) {
+		speculationURLs = append(speculationURLs, req.URL)
+	}
+	require.Equal(t, []string{"https://example.com/next?q=%C3%A9"}, speculationURLs)
+}
+
+// NewResponseParser registers both body parsers.
+func TestResponseParserReadsImportMapAndSpeculationRules(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/app.js"}}</script><script type="speculationrules">{"prefetch":[{"urls":["/next"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Reader: doc}
+	got := map[string]string{}
+	for _, req := range NewResponseParser().ParseResponse(resp) {
+		got[req.Attribute] = req.URL
+	}
+	require.Equal(t, "https://example.com/app.js", got["importmap"])
+	require.Equal(t, "https://example.com/next", got["speculationrules"])
 }
 
 // The registry used to hold two byte-identical frame parsers, so every
@@ -581,6 +651,38 @@ func TestScriptParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/script/body-content-type.do", navigationRequests[0].URL, "could not get correct url")
 
 	})
+}
+
+func TestWebpackChunkParser(t *testing.T) {
+	const runtime = `r.u=e=>"static/chunks/"+e+"."+{7:"ab"}[e]+".js",r.p=%q`
+	chunksOf := func(scriptURL, rootHostname, body string) (got []string) {
+		parsed, _ := urlutil.Parse(scriptURL)
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body, RootHostname: rootHostname}
+		for _, req := range webpackChunkParser(resp) {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+	chunks := func(scriptURL, rootHostname, publicPath string) []string {
+		return chunksOf(scriptURL, rootHostname, fmt.Sprintf(runtime, publicPath))
+	}
+
+	require.Equal(t, []string{"https://cdn.example.net/x/static/chunks/7.ab.js"},
+		chunks("https://example.com/static/chunks/webpack.js", "example.com", "https://cdn.example.net/x/"), "an absolute publicPath")
+	require.Equal(t, []string{"https://cdn.example.net/app/_next/static/chunks/7.ab.js"},
+		chunks("https://cdn.example.net/app/_next/static/chunks/webpack.js", "example.com", "/elsewhere/_next/"), "the runtime sits in the chunk folder")
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on the crawled host")
+	require.Empty(t, chunks("https://cdn.example.net/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on another host")
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/static/chunks/runtime.js", "example.com", "/assets/"), "a usable publicPath wins over the runtime folder")
+	require.Equal(t, []string{"https://example.com/app/assets/static/chunks/7.ab.js"},
+		chunks("https://example.com/app/static/chunks/webpack.js", "example.com", "assets/"), "a relative literal publicPath")
+	require.Equal(t, []string{"https://example.com/js/7.ab.js"},
+		chunksOf("https://example.com/js/webpack.js", "example.com", `r.u=e=>e+"."+{7:"ab"}[e]+".js";r.p=scriptUrl;`), "a chunk filename with no directory")
+
+	parsed, _ := urlutil.Parse("https://example.com/site.css")
+	require.Empty(t, webpackChunkParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, "/")}))
 }
 
 func TestSourceMapParsers(t *testing.T) {
@@ -691,6 +793,65 @@ func TestOpenAPISpecParser(t *testing.T) {
 	t.Run("other documents are ignored", func(t *testing.T) {
 		require.Empty(t, openAPISpecParser(newResp("https://example.com/", `<html>swagger paths</html>`)))
 		require.Empty(t, openAPISpecParser(newResp("https://example.com/data.json", `{"paths":["/a"],"note":"openapi"}`)))
+	})
+}
+
+func TestWSDLParsers(t *testing.T) {
+	newResp := func(rawURL string, status int, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, StatusCode: status, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+
+	t.Run("a wsdl document queues its addresses and imports", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">` +
+			`<wsdl:types><xsd:schema><xsd:import schemaLocation="Types.xsd"/></xsd:schema></wsdl:types>` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`
+		requests := wsdlParser(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, body))
+		require.Equal(t, []string{"https://shop.example/svc/Types.xsd", "https://shop.example/svc/Orders.asmx"}, urls(requests))
+		require.Equal(t, "wsdl", requests[0].Tag)
+		require.Equal(t, "location", requests[0].Attribute)
+		require.Equal(t, "https://shop.example/svc/Orders.asmx?wsdl", requests[0].Source)
+	})
+
+	t.Run("other documents are ignored", func(t *testing.T) {
+		require.Empty(t, wsdlParser(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+		require.Empty(t, NewResponseParser().ParseResponse(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+	})
+
+	t.Run("a wsdl document is parsed through the response parser", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/Orders.asmx")
+	})
+
+	t.Run("a standalone schema document queues its imports", func(t *testing.T) {
+		body := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="common.xsd"/></xs:schema>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/types.xsd", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/common.xsd")
+	})
+
+	t.Run("an empty service response still asks for its wsdl", func(t *testing.T) {
+		requests := NewResponseParser().ParseResponse(newResp("https://billing.example/Billing.svc", 500, ""))
+		require.Contains(t, urls(requests), "https://billing.example/Billing.svc?wsdl")
+	})
+
+	t.Run("a service asks for its wsdl", func(t *testing.T) {
+		require.Equal(t, []string{"https://shop.example/svc/Orders.asmx?wsdl"}, urls(soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", 200, "help page"))))
+		require.Equal(t, []string{"https://billing.example/Billing.SVC?wsdl"}, urls(soapServiceParser(newResp("https://billing.example/Billing.SVC", 500, ""))))
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, "")), "already a wsdl request")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx/GetOrder", 200, "")), "an operation, not the service")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Missing.asmx", 404, "")), "no service there")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/index.html", 200, "")))
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
+			require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", status, "")), "a redirect is not the service")
+		}
 	})
 }
 

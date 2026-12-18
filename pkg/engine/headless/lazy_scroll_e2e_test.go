@@ -48,6 +48,7 @@ window.addEventListener('scroll', () => {
 </script></body></html>`
 
 func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	tests := []struct {
@@ -60,6 +61,7 @@ func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			var mu sync.Mutex
 			hits := map[string]int{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,15 +84,16 @@ func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
 			defer cancel()
 
 			c, err := crawler.New(crawler.Options{
-				Context:          ctx,
-				MaxBrowsers:      1,
-				MaxDepth:         3,
-				MaxCrawlDuration: 60 * time.Second,
-				PageMaxTimeout:   15 * time.Second,
-				NoSandbox:        true,
-				MaxScrollSteps:   10,
-				Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-				ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
+				Context:            ctx,
+				MaxBrowsers:        1,
+				MaxDepth:           3,
+				MaxCrawlDuration:   60 * time.Second,
+				PageMaxTimeout:     15 * time.Second,
+				UseInstalledChrome: true,
+				NoSandbox:          true,
+				MaxScrollSteps:     10,
+				Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+				ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, server.URL) },
 			})
 			require.NoError(t, err)
 			t.Cleanup(c.Close)
