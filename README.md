@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **WSDL** parsing (service addresses, imported documents and HTTP operations; `?wsdl` is requested for discovered `.asmx` and `.svc` services)
  - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
@@ -669,6 +670,8 @@ Option to enable JavaScript file parsing + crawling the endpoints discovered in 
 When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
 In a Vite bundle, the files listed in `__vite__mapDeps` resolve against the app base, not the bundle's folder.
+
+A webpack 5 runtime is read for the lazy chunks its chunk filename function can load, which no string in the bundle names in full. A chunk is queued only when its location is known: from a literal `publicPath`, or from the runtime script sitting in the chunk's own folder.
 
 ```
 katana -u https://tesla.com -jc
