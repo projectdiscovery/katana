@@ -796,6 +796,65 @@ func TestOpenAPISpecParser(t *testing.T) {
 	})
 }
 
+func TestWSDLParsers(t *testing.T) {
+	newResp := func(rawURL string, status int, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, StatusCode: status, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+
+	t.Run("a wsdl document queues its addresses and imports", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">` +
+			`<wsdl:types><xsd:schema><xsd:import schemaLocation="Types.xsd"/></xsd:schema></wsdl:types>` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`
+		requests := wsdlParser(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, body))
+		require.Equal(t, []string{"https://shop.example/svc/Types.xsd", "https://shop.example/svc/Orders.asmx"}, urls(requests))
+		require.Equal(t, "wsdl", requests[0].Tag)
+		require.Equal(t, "location", requests[0].Attribute)
+		require.Equal(t, "https://shop.example/svc/Orders.asmx?wsdl", requests[0].Source)
+	})
+
+	t.Run("other documents are ignored", func(t *testing.T) {
+		require.Empty(t, wsdlParser(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+		require.Empty(t, NewResponseParser().ParseResponse(newResp("https://shop.example/", 200, `<html><a href="/x">wsdl definitions</a></html>`)))
+	})
+
+	t.Run("a wsdl document is parsed through the response parser", func(t *testing.T) {
+		body := `<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">` +
+			`<wsdl:service name="S"><wsdl:port name="P" binding="tns:B"><soap:address location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/Orders.asmx")
+	})
+
+	t.Run("a standalone schema document queues its imports", func(t *testing.T) {
+		body := `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="common.xsd"/></xs:schema>`
+		requests := NewResponseParser().ParseResponse(newResp("https://shop.example/svc/types.xsd", 200, body))
+		require.Contains(t, urls(requests), "https://shop.example/svc/common.xsd")
+	})
+
+	t.Run("an empty service response still asks for its wsdl", func(t *testing.T) {
+		requests := NewResponseParser().ParseResponse(newResp("https://billing.example/Billing.svc", 500, ""))
+		require.Contains(t, urls(requests), "https://billing.example/Billing.svc?wsdl")
+	})
+
+	t.Run("a service asks for its wsdl", func(t *testing.T) {
+		require.Equal(t, []string{"https://shop.example/svc/Orders.asmx?wsdl"}, urls(soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", 200, "help page"))))
+		require.Equal(t, []string{"https://billing.example/Billing.SVC?wsdl"}, urls(soapServiceParser(newResp("https://billing.example/Billing.SVC", 500, ""))))
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx?wsdl", 200, "")), "already a wsdl request")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx/GetOrder", 200, "")), "an operation, not the service")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Missing.asmx", 404, "")), "no service there")
+		require.Empty(t, soapServiceParser(newResp("https://shop.example/index.html", 200, "")))
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
+			require.Empty(t, soapServiceParser(newResp("https://shop.example/svc/Orders.asmx", status, "")), "a redirect is not the service")
+		}
+	})
+}
+
 func TestRegexBodyParsers(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
 	t.Run("regexbody", func(t *testing.T) {

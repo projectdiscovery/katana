@@ -90,6 +90,9 @@ func NewResponseParser() *Parser {
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+		{contentParser, wsdlParser},
+		// reads only the URL, so it runs on a service that answers with no body
+		{headerParser, soapServiceParser},
 
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},
@@ -1541,6 +1544,43 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(endpoint, source, "openapi", "path", resp))
 	}
 	return
+}
+
+// wsdlParser queues the service addresses, imported documents and HTTP binding
+// operations a WSDL document names.
+func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || (!strings.Contains(resp.Body, "wsdl") && !strings.Contains(resp.Body, "XMLSchema")) {
+		return
+	}
+	locations, ok := utils.WSDLLocations(resp.Body)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, location := range locations {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(location, source, "wsdl", "location", resp))
+	}
+	return
+}
+
+// soapServiceParser asks an ASP.NET (.asmx) or WCF (.svc) service for its
+// WSDL. A service can turn off the help page that points to its WSDL and
+// still serve ?wsdl.
+func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound || resp.IsRedirect() {
+		return
+	}
+	serviceURL := resp.Resp.Request.URL
+	if serviceURL.RawQuery != "" {
+		return
+	}
+	if !utils.IsSOAPServicePath(serviceURL.Path) {
+		return
+	}
+	wsdlURL := *serviceURL
+	wsdlURL.RawQuery = "wsdl"
+	wsdlURL.Fragment = ""
+	return []*navigation.Request{navigation.NewNavigationRequestURLFromResponse(wsdlURL.String(), serviceURL.String(), "wsdl", "service", resp)}
 }
 
 // A WebSocket URL is a URL a script builds, and the URL standard writes the
