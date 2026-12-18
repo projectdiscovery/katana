@@ -352,11 +352,11 @@ func TestBodyParsers(t *testing.T) {
 			}
 			return got
 		}
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/"},"scopes":{"/admin/":{"x":"./admin-x.js"}}}</script><script type="importmap">not json</script>`))
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"}},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","":""}}</script><script type="importmap">not json</script>`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js"}, urls(bodyImportMapParser(resp)))
+		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js", "https://security-crawl-maze.app/assets/chunk-a1b2.js"}, urls(bodyImportMapParser(resp)))
 
-		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing"]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script>`))
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing",""]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
@@ -531,6 +531,53 @@ func TestBodyParsers(t *testing.T) {
 		//	})
 		//	require.Equal(t, "https://security-crawl-maze.app/test/html/head/meta/content-reading-view.found", gotURL, "could not get correct url")
 	})
+}
+
+// Browsers strip leading and trailing ASCII whitespace from a script's type
+// attribute and match importmap and speculationrules ASCII case-insensitively.
+func TestImportMapAndSpeculationRulesScriptTypes(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type=" IMPORTMAP ">{"imports":{"app":"/app.js"}}</script><script type="SpeculationRules">{"prefetch":[{"urls":["/next"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+	importMap := bodyImportMapParser(resp)
+	require.Len(t, importMap, 1)
+	require.Equal(t, "https://example.com/app.js", importMap[0].URL)
+	speculation := bodySpeculationRulesParser(resp)
+	require.Len(t, speculation, 1)
+	require.Equal(t, "https://example.com/next", speculation[0].URL)
+}
+
+// Import map addresses and speculation-rule urls are parsed with the plain URL
+// parser, so their queries go out as UTF-8 whatever the page charset.
+func TestImportMapAndSpeculationRulesWriteQueryAsUTF8(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/app/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/app.js?q=` + "é" + `"},"integrity":{"/chunk-a1b2.js?q=` + "é" + `":"sha384-abc"}}</script><script type="speculationrules">{"prefetch":[{"urls":["/next?q=` + "é" + `"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc, Charset: "windows-1252"}
+	var importMapURLs, speculationURLs []string
+	for _, req := range bodyImportMapParser(resp) {
+		importMapURLs = append(importMapURLs, req.URL)
+	}
+	require.ElementsMatch(t, []string{"https://example.com/app.js?q=%C3%A9", "https://example.com/chunk-a1b2.js?q=%C3%A9"}, importMapURLs)
+	for _, req := range bodySpeculationRulesParser(resp) {
+		speculationURLs = append(speculationURLs, req.URL)
+	}
+	require.Equal(t, []string{"https://example.com/next?q=%C3%A9"}, speculationURLs)
+}
+
+// NewResponseParser registers both body parsers.
+func TestResponseParserReadsImportMapAndSpeculationRules(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/")
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/app.js"}}</script><script type="speculationrules">{"prefetch":[{"urls":["/next"]}]}</script>`))
+	require.NoError(t, err)
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Reader: doc}
+	got := map[string]string{}
+	for _, req := range NewResponseParser().ParseResponse(resp) {
+		got[req.Attribute] = req.URL
+	}
+	require.Equal(t, "https://example.com/app.js", got["importmap"])
+	require.Equal(t, "https://example.com/next", got["speculationrules"])
 }
 
 // The registry used to hold two byte-identical frame parsers, so every

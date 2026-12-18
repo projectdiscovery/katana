@@ -360,10 +360,15 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 // imported by a bare name, such as import "app", is only ever fetched through
 // the map, so no link or script src on the page points to it.
 func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	resp.Reader.Find(`script[type="importmap"]`).Each(func(i int, item *goquery.Selection) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
+			return
+		}
 		var importMap struct {
-			Imports map[string]string            `json:"imports"`
-			Scopes  map[string]map[string]string `json:"scopes"`
+			Imports   map[string]string            `json:"imports"`
+			Scopes    map[string]map[string]string `json:"scopes"`
+			Integrity map[string]string            `json:"integrity"`
 		}
 		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
 			return
@@ -375,8 +380,13 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 		for _, mapping := range specifiers {
 			for _, target := range mapping {
 				if target != "" {
-					navigationRequests = append(navigationRequests, newDocumentRequest(target, "script", "importmap", resp))
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 				}
+			}
+		}
+		for target := range importMap.Integrity {
+			if target != "" {
+				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 			}
 		}
 	})
@@ -387,7 +397,11 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 // prefetch or prerender. Only list rules name URLs; document rules hold
 // patterns over the links already on the page.
 func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
-	resp.Reader.Find(`script[type="speculationrules"]`).Each(func(i int, item *goquery.Selection) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
+			return
+		}
 		type rule struct {
 			URLs []string `json:"urls"`
 		}
@@ -402,7 +416,7 @@ func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests [
 			for _, rule := range action {
 				for _, target := range rule.URLs {
 					if target != "" {
-						navigationRequests = append(navigationRequests, newDocumentRequest(target, "script", "speculationrules", resp))
+						navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
 					}
 				}
 			}
