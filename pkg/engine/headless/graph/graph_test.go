@@ -100,3 +100,41 @@ func TestPathsFromUsesTraversedEdgeAction(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"steps":[{`)
 }
+
+func TestShortestPathUsesTraversedEdgeActions(t *testing.T) {
+	t.Parallel()
+	g := NewCrawlGraph()
+	require.NoError(t, g.AddPageState(types.PageState{UniqueID: "root", URL: "about:blank"}))
+
+	homeAction := &types.Action{Type: types.ActionTypeLoadURL, Input: "https://example.com/", OriginID: "root", Depth: 1}
+	require.NoError(t, g.AddPageState(types.PageState{UniqueID: "home", OriginID: "root", URL: "https://example.com/", Depth: 1, NavigationAction: homeAction}))
+
+	click := &types.Action{Type: types.ActionTypeLeftClick, OriginID: "home", Depth: 2, Element: &types.HTMLElement{TagName: "a", ID: "next"}}
+	require.NoError(t, g.AddPageState(types.PageState{UniqueID: "next", OriginID: "home", URL: "https://example.com/next", Depth: 2, NavigationAction: click}))
+	direct := &types.Action{Type: types.ActionTypeLoadURL, Input: "https://example.com/next", OriginID: "root", Depth: 1}
+	require.NoError(t, g.AddEdge("root", "next", direct))
+
+	require.NoError(t, g.AddPageState(types.PageState{UniqueID: "page", URL: "https://example.com/page"}))
+	pageLoad := &types.Action{Type: types.ActionTypeLoadURL, Input: "https://example.com/page", OriginID: "root", Depth: 1}
+	require.NoError(t, g.AddEdge("root", "page", pageLoad))
+
+	// From "home" to "next": must not prepend "home"'s incoming action.
+	steps, err := g.ShortestPath("home", "next")
+	require.NoError(t, err)
+	require.Equal(t, []*types.Action{click}, steps)
+
+	// From "home" to "home": zero transitions needed.
+	steps, err = g.ShortestPath("home", "home")
+	require.NoError(t, err)
+	require.Empty(t, steps)
+
+	// From "root" to "next": must use the shortcut edge action, not next.NavigationAction.
+	steps, err = g.ShortestPath("root", "next")
+	require.NoError(t, err)
+	require.Equal(t, []*types.Action{direct}, steps)
+
+	// From "root" to "page": must use edge action even when page.NavigationAction is nil.
+	steps, err = g.ShortestPath("root", "page")
+	require.NoError(t, err)
+	require.Equal(t, []*types.Action{pageLoad}, steps)
+}
