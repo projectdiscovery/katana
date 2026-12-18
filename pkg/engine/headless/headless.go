@@ -413,13 +413,15 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	h.activeCrawlers[headlessCrawler] = struct{}{}
 	h.mu.Unlock()
 
-	// Close before the engine flushes the held found rows, so responses the
-	// browser still reports while closing pages are handled first.
+	// Close and wait for in-flight page event callbacks before releasing the
+	// crawl's held found rows (LIFO), so responses reported while closing pages
+	// are handled first and Crawl delivers all rows before returning.
 	defer func() {
 		h.mu.Lock()
 		delete(h.activeCrawlers, headlessCrawler)
 		h.mu.Unlock()
 		headlessCrawler.Close()
+		headlessCrawler.WaitEvents()
 	}()
 
 	if err = headlessCrawler.Crawl(URL); err != nil {
@@ -523,9 +525,9 @@ func (h *Headless) flushFound() {
 // writeUnfetched writes the results in found whose URL the browser did not
 // fetch. A fetched URL already has a row that carries its response.
 func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
-	h.fetchMu.Lock()
-	defer h.fetchMu.Unlock()
+	toWrite := make([]*output.Result, 0, len(found))
 
+	h.fetchMu.Lock()
 	for _, result := range found {
 		if result == nil || result.Request == nil {
 			continue
@@ -536,7 +538,11 @@ func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
 			continue
 		}
 		h.options.UniqueFilter.UniqueURL(h.writtenFoundKey(key))
+		toWrite = append(toWrite, result)
+	}
+	h.fetchMu.Unlock()
 
+	for _, result := range toWrite {
 		err := h.writeResult(result)
 		if err != nil {
 			h.logger.Debug("failed to write navigation result",

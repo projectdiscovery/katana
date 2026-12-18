@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -103,4 +104,66 @@ func TestLinkedPageRowHasResponse(t *testing.T) {
 	got := rows[site.URL+"/c"]
 	require.Len(t, got, 1, "/c was found but not fetched: want one row")
 	require.Nil(t, got[0].Response)
+}
+
+// TestCloseFromOnResultDoesNotHang verifies that calling Headless.Close from a
+// library Options.OnResult callback does not deadlock shutdown or panic when
+// Crawl unwinds.
+//
+//nolint:paralleltest // drives a real browser
+func TestCloseFromOnResultDoesNotHang(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+
+	var lock sync.Mutex
+	served := map[string]int{}
+	site := linkedSite(t, served, &lock)
+
+	var crawler *headless.Headless
+	var closeOnce sync.Once
+	closeDone := make(chan struct{})
+
+	//nolint:exhaustruct,exhaustruct_v5 // only the options under test matter
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:          1,
+		FieldScope:        fieldScopeFQDN,
+		BodyReadSize:      math.MaxInt,
+		Timeout:           10,
+		Concurrency:       1,
+		Parallelism:       1,
+		RateLimit:         150,
+		Strategy:          strategyDepthFirst,
+		Headless:          true,
+		HeadlessNoSandbox: true,
+		Silent:            true,
+		OnResult: func(_ output.Result) {
+			_ = crawler.Close()
+			closeOnce.Do(func() { close(closeDone) })
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err = headless.New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	crawlDone := make(chan struct{})
+	go func() {
+		defer close(crawlDone)
+		_ = crawler.Crawl(site.URL + "/")
+	}()
+
+	select {
+	case <-closeDone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Headless.Close hung when called from OnResult")
+	}
+
+	select {
+	case <-crawlDone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Headless.Crawl hung after Close was called from OnResult")
+	}
 }

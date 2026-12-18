@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -387,4 +388,36 @@ func TestConcurrentSeedsFetchRemovesHeldFoundRow(t *testing.T) {
 	require.Len(t, writer.results, 1)
 	require.NotNil(t, writer.results[0].Response)
 	require.Empty(t, crawl.foundByScope)
+}
+
+// Calling Headless.Close from OnResult during a found-row flush must not
+// deadlock on fetchMu when another active crawl also has held rows.
+func TestWriteUnfetchedOnResultCloseDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+	crawl.options.Options.OnResult = func(_ output.Result) {
+		_ = crawl.Close()
+	}
+
+	seed1 := crawl.newCrawlFound("")
+	seed2 := crawl.newCrawlFound("")
+	seed1.add([]*output.Result{foundRow(siteBase + "/one")})
+	seed2.add([]*output.Result{foundRow(siteBase + "/two")})
+
+	done := make(chan struct{})
+	go func() {
+		crawl.releaseCrawlFound("", seed1)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Headless.Close deadlocked on fetchMu when called from OnResult during flush")
+	}
+
+	require.ElementsMatch(t, []string{siteBase + "/one", siteBase + "/two"}, writer.urls)
 }

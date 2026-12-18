@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/rod/lib/launcher/flags"
 	"github.com/stretchr/testify/require"
 )
@@ -302,6 +303,7 @@ func TestCloseBrowserPageCancelsBeforeWaitingForEvents(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		bp.CloseBrowserPage()
+		bp.WaitEvents()
 		close(done)
 	}()
 
@@ -309,8 +311,51 @@ func TestCloseBrowserPageCancelsBeforeWaitingForEvents(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		cancel()
-		t.Fatal("CloseBrowserPage deadlocked waiting for events without cancelling page context")
+		t.Fatal("CloseBrowserPage and WaitEvents deadlocked without cancelling page context")
 	}
 
-	require.True(t, finished.Load(), "CloseBrowserPage returned before in-flight event handler finished")
+	require.True(t, finished.Load(), "WaitEvents returned before in-flight event handler finished")
+}
+
+func TestCloseFromCallbackDoesNotDeadlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var l *Launcher
+	var err error
+	l, err = NewLauncher(LauncherOptions{
+		MaxBrowsers: 1,
+		RequestCallback: func(_ *output.Result) {
+			l.Close()
+		},
+	})
+	require.NoError(t, err)
+
+	bp := &BrowserPage{launcher: l, cancel: cancel}
+	l.mu.Lock()
+	l.pages[bp] = struct{}{}
+	l.mu.Unlock()
+
+	done := make(chan struct{})
+	bp.events.Add(1)
+	l.events.Add(1)
+	go func() {
+		defer func() {
+			bp.events.Done()
+			l.events.Done()
+			close(done)
+		}()
+		l.opts.RequestCallback(&output.Result{})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Launcher.Close deadlocked when called from RequestCallback")
+	}
+
+	require.Error(t, ctx.Err(), "Close should cancel the page context")
+	require.NotPanics(t, func() { l.Close() }, "a second Close must not panic")
+	require.NotPanics(t, func() { l.putPool(nil) }, "returning a slot after Close must not panic")
+	l.WaitEvents()
 }

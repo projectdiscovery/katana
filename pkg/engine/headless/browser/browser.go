@@ -46,9 +46,12 @@ type Launcher struct {
 
 	opts LauncherOptions
 
-	mu       sync.Mutex
-	pages    map[*BrowserPage]struct{}
-	tempDirs map[string]struct{}
+	mu        sync.Mutex
+	closeOnce sync.Once
+	closed    bool
+	events    sync.WaitGroup
+	pages     map[*BrowserPage]struct{}
+	tempDirs  map[string]struct{}
 }
 
 // LauncherOptions contains options for the launcher
@@ -299,42 +302,64 @@ func (l *Launcher) launchBrowserWithDataDir(userDataDir string) (*rod.Browser, *
 
 // Close closes the launcher
 func (l *Launcher) Close() {
-	l.mu.Lock()
-	allPages := make([]*BrowserPage, 0, len(l.pages))
-	for p := range l.pages {
-		allPages = append(allPages, p)
-	}
-	l.mu.Unlock()
-
-	for _, b := range allPages {
-		b.cancel()
-		b.CloseBrowserPage()
-	}
-
-	l.browserPool.Cleanup(func(b *BrowserPage) {
-		b.cancel()
-		b.CloseBrowserPage()
-	})
-	close(l.browserPool)
-
-	l.mu.Lock()
-	dirs := make([]string, 0, len(l.tempDirs))
-	for d := range l.tempDirs {
-		dirs = append(dirs, d)
-	}
-	l.mu.Unlock()
-
-	for _, d := range dirs {
-		if !l.shouldPreserveUserDataDir(d) {
-			removeDirWithRetry(d, 3*time.Second)
+	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		l.closed = true
+		allPages := make([]*BrowserPage, 0, len(l.pages))
+		for p := range l.pages {
+			allPages = append(allPages, p)
 		}
+		l.mu.Unlock()
+
+		for _, b := range allPages {
+			b.cancel()
+			b.CloseBrowserPage()
+		}
+
+		l.browserPool.Cleanup(func(b *BrowserPage) {
+			b.cancel()
+			b.CloseBrowserPage()
+		})
+		l.mu.Lock()
+		close(l.browserPool)
+		l.mu.Unlock()
+
+		l.mu.Lock()
+		dirs := make([]string, 0, len(l.tempDirs))
+		for d := range l.tempDirs {
+			dirs = append(dirs, d)
+		}
+		l.mu.Unlock()
+
+		for _, d := range dirs {
+			if !l.shouldPreserveUserDataDir(d) {
+				removeDirWithRetry(d, 3*time.Second)
+			}
+		}
+	})
+}
+
+// WaitEvents waits for page event goroutines started by this launcher to exit.
+// Call it after Close from outside any page event callback so callbacks that
+// invoke Close do not wait on themselves.
+func (l *Launcher) WaitEvents() {
+	l.events.Wait()
+}
+
+func (l *Launcher) putPool(b *BrowserPage) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
 	}
+	l.browserPool.Put(b)
 }
 
 // BrowserPage is a combination of a browser and a page
 type BrowserPage struct {
 	*rod.Page
 	pageMu         sync.RWMutex
+	closeOnce      sync.Once
 	events         sync.WaitGroup
 	Browser        *rod.Browser
 	cancel         context.CancelFunc
@@ -516,6 +541,13 @@ func (p *BrowserPage) WaitNewStable(d time.Duration) error {
 }
 
 func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	if closed {
+		return nil, errors.New("launcher closed")
+	}
+
 	// When using ChromeWSUrl, we don't need temp directories
 	// since we're connecting to an existing browser
 	var tempDir string
@@ -637,6 +669,11 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 	// Success - cancel any deferred cleanup
 	successfulPageCreation = true
 	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		browserPage.CloseBrowserPage()
+		return nil, errors.New("launcher closed")
+	}
 	l.pages[browserPage] = struct{}{}
 	l.mu.Unlock()
 	return browserPage, nil
@@ -644,11 +681,17 @@ func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
 
 // GetPageFromPool returns a page from the pool
 func (l *Launcher) GetPageFromPool() (*BrowserPage, error) {
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	if closed {
+		return nil, errors.New("launcher closed")
+	}
 	browserPage, err := l.browserPool.Get(l.createBrowserPageFunc)
 	if err != nil {
 		// Pool.Get takes the slot before create runs. A failed launch must
 		// put it back, or the next caller blocks until the pool is closed.
-		l.browserPool.Put(nil)
+		l.putPool(nil)
 		return nil, err
 	}
 	// TODO: should we check if the browser is alive because sometimes it
@@ -823,8 +866,16 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 		},
 	)
 	b.events.Add(1)
+	if b.launcher != nil {
+		b.launcher.events.Add(1)
+	}
 	go func() {
-		defer b.events.Done()
+		defer func() {
+			b.events.Done()
+			if b.launcher != nil {
+				b.launcher.events.Done()
+			}
+		}()
 		wait()
 	}()
 	return nil
@@ -991,7 +1042,7 @@ func (l *Launcher) PutBrowserToPool(browser *BrowserPage) {
 	// With an external browser the user's tabs or a noopener popup can still
 	// be in front after cleanup.
 	_ = proto.PageBringToFront{}.Call(browser.Page)
-	l.browserPool.Put(browser)
+	l.putPool(browser)
 }
 
 // strayPageIDs returns the pages to close before reusing ownPage. An
@@ -1026,7 +1077,7 @@ func strayPageIDs(targets []*proto.TargetTargetInfo, ownPage proto.TargetTargetI
 func (l *Launcher) discardBrowserPage(browser *BrowserPage) {
 	browser.cancel()
 	browser.CloseBrowserPage()
-	l.browserPool.Put(nil)
+	l.putPool(nil)
 }
 
 func isBrowserConnected(browser *rod.Browser) bool {
@@ -1040,50 +1091,55 @@ func isBrowserConnected(browser *rod.Browser) bool {
 	return true
 }
 
+// WaitEvents waits for event goroutines started on this page to exit.
+func (b *BrowserPage) WaitEvents() {
+	if b == nil {
+		return
+	}
+	b.events.Wait()
+}
+
 func (b *BrowserPage) CloseBrowserPage() {
 	if b == nil {
 		return
 	}
-	if b.cancel != nil {
-		b.cancel()
-	}
-	if b.Page != nil {
-		_ = b.Close() // Close the page/tab
-	}
-
-	// Only close the browser if we launched it ourselves (not connecting via ChromeWSUrl)
-	// If ChromeWSUrl was used, we should leave the browser running
-	if b.launcher != nil && b.launcher.opts.ChromeWSUrl == "" && b.Browser != nil {
-		_ = b.Browser.Close()
-		if b.chromeLauncher != nil {
-			b.chromeLauncher.Kill()
+	b.closeOnce.Do(func() {
+		if b.cancel != nil {
+			b.cancel()
 		}
-	} else if b.Browser != nil && b.Browser.BrowserContextID != "" {
-		// A remote browser stays up, but the proxy browser context this page
-		// used belongs to the crawl and must not accumulate on it. With a
-		// BrowserContextID set, rod's Close disposes only the context.
-		_ = b.Browser.Close()
-	}
+		if b.Page != nil {
+			_ = b.Close() // Close the page/tab
+		}
 
-	// Responses already in their callbacks must finish before the crawl
-	// flushes its held found rows. Waiting after cancelling and closing the
-	// browser ensures a stuck tab or CDP call cannot deadlock shutdown.
-	b.events.Wait()
+		// Only close the browser if we launched it ourselves (not connecting via ChromeWSUrl)
+		// If ChromeWSUrl was used, we should leave the browser running
+		if b.launcher != nil && b.launcher.opts.ChromeWSUrl == "" && b.Browser != nil {
+			_ = b.Browser.Close()
+			if b.chromeLauncher != nil {
+				b.chromeLauncher.Kill()
+			}
+		} else if b.Browser != nil && b.Browser.BrowserContextID != "" {
+			// A remote browser stays up, but the proxy browser context this page
+			// used belongs to the crawl and must not accumulate on it. With a
+			// BrowserContextID set, rod's Close disposes only the context.
+			_ = b.Browser.Close()
+		}
 
-	if b.launcher != nil {
-		b.launcher.mu.Lock()
-		delete(b.launcher.pages, b)
-		b.launcher.mu.Unlock()
-	}
+		if b.launcher != nil {
+			b.launcher.mu.Lock()
+			delete(b.launcher.pages, b)
+			b.launcher.mu.Unlock()
+		}
 
-	// Only cleanup temp data dir if we created it (not user-provided)
-	if b.userDataDir != "" && b.launcher != nil && !b.launcher.shouldPreserveUserDataDir(b.userDataDir) {
-		removeDirWithRetry(b.userDataDir, 3*time.Second)
-		b.launcher.mu.Lock()
-		delete(b.launcher.tempDirs, b.userDataDir)
-		b.launcher.mu.Unlock()
-	}
-	b.userDataDir = ""
+		// Only cleanup temp data dir if we created it (not user-provided)
+		if b.userDataDir != "" && b.launcher != nil && !b.launcher.shouldPreserveUserDataDir(b.userDataDir) {
+			removeDirWithRetry(b.userDataDir, 3*time.Second)
+			b.launcher.mu.Lock()
+			delete(b.launcher.tempDirs, b.userDataDir)
+			b.launcher.mu.Unlock()
+		}
+		b.userDataDir = ""
+	})
 }
 
 func removeDirWithRetry(dir string, timeout time.Duration) {
