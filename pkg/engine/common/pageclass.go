@@ -1,0 +1,87 @@
+package common
+
+import (
+	"strings"
+	"sync"
+
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/common/classify"
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/utils"
+)
+
+// PageVerdict classifies a response: whether it is a page to crawl, an error
+// document, a bot-protection interstitial or a sign-in wall. A response that
+// carries no body or no status is a page, because nothing is known against it.
+func (s *Shared) PageVerdict(req *navigation.Request, resp *navigation.Response) classify.Verdict {
+	if s.pageClassifier == nil || req == nil || resp == nil {
+		return classify.Verdict{Kind: classify.KindPage}
+	}
+	url := req.URL
+	if resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil {
+		url = resp.Resp.Request.URL.String()
+	}
+	return s.pageClassifier.Classify(classify.Input{
+		URL:         url,
+		StatusCode:  resp.StatusCode,
+		ContentType: resp.Headers["content-type"],
+		Header:      responseHeader(resp),
+		Body:        resp.Body,
+	})
+}
+
+// SkipPageParse reports whether the body of resp is an error document or a
+// challenge page, whose links belong to the error template rather than to the
+// site. The response is still reported: the URL was requested, it just has
+// nothing to hand the crawl.
+func (s *Shared) SkipPageParse(req *navigation.Request, resp *navigation.Response) bool {
+	// An unqueried .asmx or .svc answer is probed for its ?wsdl whatever the
+	// status: the probe is built from the URL, not from the body, so an error
+	// document there still has one request to hand the crawl.
+	if resp != nil && resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil &&
+		resp.Resp.Request.URL.RawQuery == "" && utils.IsSOAPServicePath(resp.Resp.Request.URL.Path) {
+		return false
+	}
+	verdict := s.PageVerdict(req, resp)
+	if !verdict.SkipParse() {
+		return false
+	}
+	s.warnPageVerdict(RespondingHost(resp.Resp, req.URL), verdict)
+	return true
+}
+
+// warnPageVerdict tells the user once per host and kind that the host's pages
+// are not being parsed, so a crawl that stops growing has a stated reason.
+func (s *Shared) warnPageVerdict(host string, verdict classify.Verdict) {
+	if s.pageWarned == nil {
+		return
+	}
+	key := host + "\x00" + verdict.Kind.String()
+	if _, seen := s.pageWarned.LoadOrStore(key, struct{}{}); seen {
+		return
+	}
+	gologger.Info().Msgf("%s answers with %s (%s): its pages are reported, their links are not followed", host, verdict.Kind, verdict.Reason)
+}
+
+// responseHeader rebuilds the header of a response. The engines hand the header
+// over as a flattened map, and the hybrid engine keeps the names as the browser
+// reports them, so the classifier gets a real http.Header back.
+func responseHeader(resp *navigation.Response) map[string][]string {
+	if resp.Resp != nil && len(resp.Resp.Header) > 0 {
+		return resp.Resp.Header
+	}
+	header := make(map[string][]string, len(resp.Headers))
+	for name, value := range resp.Headers {
+		if value == "" {
+			continue
+		}
+		header[name] = strings.Split(value, ", ")
+	}
+	return header
+}
+
+// pageWarnedOnce is the map a Shared keeps its page warnings in, created with
+// the classifier so a crawler that classifies nothing keeps no map.
+func newPageWarningMap() *sync.Map {
+	return &sync.Map{}
+}
