@@ -23,6 +23,9 @@ func (p *Parser) InitWithOptions(options *Options) {
 	if options.AutomaticFormFill {
 		*p = append(*p, responseParser{bodyParser, bodyFormTagParser(options.FormDecider, options.AllowDestructiveActions)})
 	}
+	if options.ScrapeJSLuiceResponses && !options.ScrapeJSResponses {
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
+	}
 	if options.ScrapeJSResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileSourceMapParser})
