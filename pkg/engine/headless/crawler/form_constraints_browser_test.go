@@ -37,7 +37,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 			postedValues[r.URL.Path] = vals
 			mu.Unlock()
 		}
-		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
 			<form id="length" action="/length" method="post">
 				<input type="text" name="code" minlength="10" required>
