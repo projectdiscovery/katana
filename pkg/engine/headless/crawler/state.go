@@ -255,11 +255,10 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 }
 
 func (c *Crawler) tryFormNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string, originPageState *types.PageState) (string, error) {
-	forms, err := page.GetAllForms()
+	form, err := liveForm(page, action.Form)
 	if err != nil {
 		return "", err
 	}
-	form := matchingForm(forms, action.Form)
 	if form == nil {
 		return "", nil
 	}
@@ -270,11 +269,23 @@ func (c *Crawler) tryFormNavigation(page *browser.BrowserPage, action *types.Act
 	_, stateErr := c.crawlGraph.GetPageState(currentPageHash)
 	shortcutStateID := elementShortcutStateID(info.URL, currentPageHash, originPageState, stateErr == nil)
 	if shortcutStateID != "" {
-		// The live form carries the XPaths of the drifted page for its fields.
-		action.Form = form
 		c.logger.Debug("Found target form on current page, proceeding without navigation")
 	}
 	return shortcutStateID, nil
+}
+
+// liveForm returns the form on the current page matching target by identity,
+// with the XPaths of that page. The action keeps the form it was recorded with
+// so replayed paths stay compatible with the state they were saved under.
+func liveForm(page *browser.BrowserPage, target *types.HTMLForm) (*types.HTMLForm, error) {
+	if target == nil {
+		return nil, nil
+	}
+	forms, err := page.GetAllForms()
+	if err != nil {
+		return nil, err
+	}
+	return matchingForm(forms, target), nil
 }
 
 func matchingForm(forms []*types.HTMLForm, target *types.HTMLForm) *types.HTMLForm {

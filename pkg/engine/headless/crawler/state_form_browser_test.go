@@ -90,12 +90,25 @@ func TestShortestPathNavigationAcceptsFormOnChangedPage(t *testing.T) {
 	newPageHash, err := c.tryShortestPathNavigation(context.Background(), action, page, emptyPageHash)
 	require.NoError(t, err, "replay accepts the changed page when the recorded form is still there")
 	require.Equal(t, origin.UniqueID, newPageHash)
-	require.NotEqual(t, recorded.XPath, action.Form.XPath, "the action uses the live form and its field paths")
+	require.Equal(t, recorded.XPath, action.Form.XPath, "the action keeps the form locators of its saved state")
 
-	require.NoError(t, c.processForm(context.Background(), page, action.Form))
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, page, true))
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return hits["/submitted"] > 0
 	}, 5*time.Second, 50*time.Millisecond, "the form still submits on the changed page")
+
+	// The saved locators still work when the origin page is served again.
+	mu.Lock()
+	closed = false
+	mu.Unlock()
+	require.NoError(t, page.Navigate(server.URL+"/"))
+	require.NoError(t, page.WaitLoad())
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, page, true))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits["/submitted"] > 1
+	}, 5*time.Second, 50*time.Millisecond, "the saved form submits again from the origin page")
 }

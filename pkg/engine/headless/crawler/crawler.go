@@ -770,7 +770,13 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return err
 		}
 	case types.ActionTypeFillForm:
-		if err := c.processForm(ctx, page, action.Form); err != nil {
+		form := action.Form
+		if c.options.AutomaticFormFill && page != nil {
+			if live, err := liveForm(page, form); err == nil && live != nil {
+				form = live
+			}
+		}
+		if err := c.processForm(ctx, page, form); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
