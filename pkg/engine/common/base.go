@@ -1171,6 +1171,15 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				s.RecordSuccess(respHost)
 			}
 
+			// Classify before the result is written: a sign-in page's form is
+			// not part of what the crawl found, so it never reaches the output.
+			var verdict classify.Verdict
+			if resp != nil {
+				verdict = s.PageVerdict(req, resp)
+				if verdict.SkipForms() {
+					resp.Forms = nil
+				}
+			}
 			if inScope {
 				s.Output(req, resp, err)
 			}
@@ -1203,24 +1212,45 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}
 			// An error document, a soft 404 and a challenge page carry links of
 			// their own template, not of the site: the page is reported, its
-			// links are not followed. A sign-in page keeps its links and loses
-			// the form, which is the one thing on it that is not a URL.
-			verdict := s.PageVerdict(req, resp)
-			if verdict.SkipForms() {
-				resp.Forms = nil
+			// links are not followed.
+			skip, wsdlOnly := s.PageParsePlan(req, resp, verdict)
+			if skip {
+				s.warnPageVerdict(RespondingHost(resp.Resp, req.URL), verdict)
 			}
-			if s.skipVerdict(req, resp, verdict) {
+			if skip && !wsdlOnly {
 				s.ObservePage(crawlSession, nil)
 				return
 			}
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
+			if wsdlOnly {
+				navigationRequests = wsdlProbes(navigationRequests)
+			}
 			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
 		}()
 	}
 	wg.Wait()
 	return crawlSession.Err()
+}
+
+// wsdlProbes keeps the requests that ask a service for its WSDL, which is the
+// only request an error document of a .asmx or .svc URL still carries.
+func wsdlProbes(requests []*navigation.Request) []*navigation.Request {
+	kept := make([]*navigation.Request, 0, len(requests))
+	for _, nr := range requests {
+		if nr == nil {
+			continue
+		}
+		parsed, err := url.Parse(nr.URL)
+		if err != nil {
+			continue
+		}
+		if _, ok := parsed.Query()["wsdl"]; ok {
+			kept = append(kept, nr)
+		}
+	}
+	return kept
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

@@ -40,18 +40,33 @@ func (s *Shared) SkipPageParse(req *navigation.Request, resp *navigation.Respons
 
 // skipVerdict is SkipPageParse for a caller that already holds the verdict.
 func (s *Shared) skipVerdict(req *navigation.Request, resp *navigation.Response, verdict classify.Verdict) bool {
-	// An unqueried .asmx or .svc answer is probed for its ?wsdl whatever the
-	// status: the probe is built from the URL, not from the body, so an error
-	// document there still has one request to hand the crawl.
-	if resp != nil && resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil &&
-		resp.Resp.Request.URL.RawQuery == "" && utils.IsSOAPServicePath(resp.Resp.Request.URL.Path) {
-		return false
-	}
+	skip, wsdlOnly := s.PageParsePlan(req, resp, verdict)
+	return skip && !wsdlOnly
+}
+
+// PageParsePlan says how much of resp is left to parse. An error document, a
+// soft 404 and a challenge page have no links of their own, so nothing of them
+// is parsed. The one exception is an unqueried .asmx or .svc answer: its ?wsdl
+// probe is built from the URL rather than from the body, so that request
+// survives whatever the status, and only that request does.
+func (s *Shared) PageParsePlan(req *navigation.Request, resp *navigation.Response, verdict classify.Verdict) (skip, wsdlOnly bool) {
 	if !verdict.SkipParse() {
+		return false, false
+	}
+	if isUnqueriedService(resp) {
+		return true, true
+	}
+	return true, false
+}
+
+// isUnqueriedService reports whether resp answered a .asmx or .svc URL that has
+// not been asked for its WSDL yet.
+func isUnqueriedService(resp *navigation.Response) bool {
+	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Resp.Request.URL == nil {
 		return false
 	}
-	s.warnPageVerdict(RespondingHost(resp.Resp, req.URL), verdict)
-	return true
+	requestURL := resp.Resp.Request.URL
+	return requestURL.RawQuery == "" && utils.IsSOAPServicePath(requestURL.Path)
 }
 
 // warnPageVerdict tells the user once per host and kind that the host's pages
