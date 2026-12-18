@@ -54,6 +54,7 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
+	closeOnce         sync.Once
 	// autoLogins counts sign-in attempts, so a login form that keeps coming
 	// back, or credentials the app rejects, cannot hold up the crawl
 	autoLogins atomic.Int32
@@ -248,12 +249,21 @@ func New(opts Options) (*Crawler, error) {
 }
 
 func (c *Crawler) Close() {
-	c.launcher.Close()
-	if c.diagnostics != nil {
-		if err := c.diagnostics.Close(); err != nil {
-			c.logger.Warn("Failed to close diagnostics", slog.String("error", err.Error()))
+	c.closeOnce.Do(func() {
+		c.launcher.Close()
+		if c.diagnostics != nil {
+			if err := c.diagnostics.Close(); err != nil {
+				c.logger.Warn("Failed to close diagnostics", slog.String("error", err.Error()))
+			}
 		}
-	}
+	})
+}
+
+// WaitEvents waits for page event callbacks started by this crawler to finish.
+// Call it after Close from outside any callback so callbacks calling Close do
+// not deadlock waiting on themselves.
+func (c *Crawler) WaitEvents() {
+	c.launcher.WaitEvents()
 }
 
 func (c *Crawler) GetCrawlGraph() *graph.CrawlGraph {

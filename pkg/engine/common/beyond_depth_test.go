@@ -168,3 +168,45 @@ func TestOutOfScopeKeepsDistinctPutEndpointsApart(t *testing.T) {
 		t.Fatalf("distinct out-of-scope PUT/PATCH endpoints reported %d times, want 2", len(writer.results))
 	}
 }
+
+func TestBeyondDepthAndOutOfScopeSeparateMethodsOnSameURL(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPost, URL: "https://example.com/item", Depth: 2})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/item", Depth: 2})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPatch, URL: "https://example.com/item", Depth: 2})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodDelete, URL: "https://example.com/item", Depth: 2})
+	if len(writer.results) != 4 {
+		t.Fatalf("expected 4 beyond-depth reports for POST/PUT/PATCH/DELETE on same URL, got %d", len(writer.results))
+	}
+
+	// Out-of-scope reporting must also keep methods on the same URL distinct.
+	oosShared, oosWriter := newTestShared(1, func(o *types.Options) { o.DisplayOutScope = true })
+	sm, _ := scope.NewManager(nil, nil, "rdn", false)
+	oosShared.Options.ScopeManager = sm
+	oosQ, _ := queue.New("depth-first")
+	oosShared.Enqueue(oosQ, &navigation.Request{Method: http.MethodPost, URL: "https://other.org/item", Depth: 1, RootHostname: "example.com"})
+	oosShared.Enqueue(oosQ, &navigation.Request{Method: http.MethodPut, URL: "https://other.org/item", Depth: 1, RootHostname: "example.com"})
+	if len(oosWriter.results) != 2 {
+		t.Fatalf("expected 2 out-of-scope reports for POST and PUT on same URL, got %d", len(oosWriter.results))
+	}
+}
+
+func TestBeyondDepthHasURLMatchesMethodAwareKey(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+
+	// Already queued PUT at valid depth must suppress a duplicate beyond-depth PUT.
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/item", Depth: 1})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPut, URL: "https://example.com/item", Depth: 2})
+	if len(writer.results) != 0 {
+		t.Fatalf("already-queued PUT was wrongly reported at depth 2: got %d results", len(writer.results))
+	}
+
+	// Valid-depth POST must not suppress an unvisited beyond-depth DELETE on the same URL.
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodPost, URL: "https://example.com/other", Depth: 1})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodDelete, URL: "https://example.com/other", Depth: 2})
+	if len(writer.results) != 1 || writer.results[0].Request.Method != http.MethodDelete {
+		t.Fatalf("unvisited beyond-depth DELETE was suppressed by POST: got %d results", len(writer.results))
+	}
+}

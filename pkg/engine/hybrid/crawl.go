@@ -1293,6 +1293,8 @@ var subresourceParseHeaders = []string{"Content-Location", "Content-Type", "Link
 // and subresourceParseHeaders, so a shared script is not parsed on every
 // page. The same bytes at another URL, or with different headers, are parsed
 // again. An empty body is always parsed, so redirect headers still apply.
+// Unqueried .asmx and .svc responses skip content filtering, since their
+// ?wsdl probe reads only the URL.
 func (c *Crawler) shouldParse(isMainDoc bool, reqURL string, headers map[string][]string, body []byte) bool {
 	if !isMainDoc {
 		if c.Options.Options.DisableUniqueFilter || len(body) == 0 {
@@ -1300,7 +1302,10 @@ func (c *Crawler) shouldParse(isMainDoc bool, reqURL string, headers map[string]
 		}
 		return c.Options.UniqueFilter.UniqueContent(subresourceIdentity(reqURL, headers, body))
 	}
-	if !c.Options.Options.DisableUniqueFilter && !c.Options.UniqueFilter.UniqueContent(body) {
+	if parsed, err := url.Parse(reqURL); err == nil && parsed.RawQuery == "" && utils.IsSOAPServicePath(parsed.Path) {
+		return true
+	}
+	if !c.Options.Options.DisableUniqueFilter && len(body) > 0 && !c.Options.UniqueFilter.UniqueContent(body) {
 		return false
 	}
 	return c.Options.ContentSimilarity == nil || c.Options.ContentSimilarity.Accept(body)

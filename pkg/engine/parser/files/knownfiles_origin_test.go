@@ -13,19 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// robots.txt and .git/index live at the root of the origin, whatever path or query the seed
+// robots.txt, .git/index and .DS_Store live at the root of the origin, whatever path or query the seed
 // URL has. sitemap.xml is requested at the root and, when the seed has a path,
 // under that path too.
 func TestKnownFilesAreRequestedAtTheOriginRoot(t *testing.T) {
 	cases := map[string][]string{
-		// robots.txt, .git/index and the well-known files are only at the
-		// root; sitemap.xml is also tried under the seed path, without the
-		// query or fragment
-		"/app/":          {"/robots.txt", "/.git/index", "/sitemap.xml", "/app/sitemap.xml"},
-		"/app/page.html": {"/robots.txt", "/.git/index", "/sitemap.xml", "/app/page.html/sitemap.xml"},
-		"/?a=1":          {"/robots.txt", "/.git/index", "/sitemap.xml"},
-		"":               {"/robots.txt", "/.git/index", "/sitemap.xml"},
-		"/app?x=1#top":   {"/robots.txt", "/.git/index", "/sitemap.xml", "/app/sitemap.xml"},
+		// robots.txt, .git/index, .DS_Store and the well-known files are only
+		// at the root; sitemap.xml is also tried under the seed path, without
+		// the query or fragment
+		"/app/":          {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/sitemap.xml"},
+		"/app/page.html": {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/page.html/sitemap.xml"},
+		"/?a=1":          {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml"},
+		"":               {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml"},
+		"/app?x=1#top":   {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/sitemap.xml"},
 	}
 	for _, name := range wellKnownFiles {
 		for seedPath := range cases {
