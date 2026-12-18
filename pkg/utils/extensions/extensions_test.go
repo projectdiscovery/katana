@@ -153,3 +153,27 @@ func TestValidatorCrawlPath(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatorExplicitFilterTakesPrecedenceOverMatch(t *testing.T) {
+	v := NewValidator([]string{"js"}, []string{"min.js"}, false)
+	require.False(t, v.ValidatePath("https://example.com/app.min.js"))
+	require.False(t, v.ValidateCrawlPath("https://example.com/app.min.js"))
+	require.True(t, v.ValidatePath("https://example.com/app.js"))
+	require.True(t, v.ValidateCrawlPath("https://example.com/app.js"))
+	require.True(t, v.ValidateCrawlPath("https://example.com/page.html"))
+
+	v2 := NewValidator([]string{"gz"}, []string{"tar.gz"}, true)
+	require.False(t, v2.ValidatePath("https://example.com/archive.tar.gz"))
+	require.False(t, v2.ValidateCrawlPath("https://example.com/archive.tar.gz"))
+	require.True(t, v2.ValidatePath("https://example.com/archive.gz"))
+
+	v3 := NewValidator([]string{"js", "css"}, []string{"css"}, false)
+	require.False(t, v3.ValidatePath("https://example.com/style.css"))
+	require.False(t, v3.ValidateCrawlPath("https://example.com/style.css"))
+	require.True(t, v3.ValidatePath("https://example.com/app.js"))
+
+	// -em still overrides the default filter when -ef is not set.
+	v4 := NewValidator([]string{"png"}, nil, false)
+	require.True(t, v4.ValidatePath("https://example.com/logo.png"))
+	require.True(t, v4.ValidateCrawlPath("https://example.com/logo.png"))
+}

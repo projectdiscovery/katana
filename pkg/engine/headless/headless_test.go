@@ -203,6 +203,29 @@ func TestPerformAdditionalAnalysisHonorsParserOptions(t *testing.T) {
 	require.True(t, found["https://example.com/redirected"], "Location header not extracted, got %v", found)
 }
 
+func TestPerformAdditionalAnalysisNextBuildManifest(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+	p := parser.NewResponseParser()
+	p.InitWithOptions(&parser.Options{ScrapeJSResponses: true})
+	h.options.Parser = p
+
+	manifestURL := "https://cdn.example.net/_next/static/b1d/_buildManifest.js"
+	body := `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]};`
+	resp := makeResponse(t, manifestURL, body)
+	resp.RootHostname = "example.com"
+	results := h.performAdditionalAnalysis(&output.Result{
+		Request:  &navigation.Request{URL: manifestURL},
+		Response: resp,
+	}, "")
+
+	found := map[string]bool{}
+	for _, r := range results {
+		found[r.Request.URL] = true
+	}
+	require.True(t, found["https://cdn.example.net/_next/static/chunks/pages/admin-2.js"], "chunk should use the manifest host, got %v", found)
+	require.False(t, found["https://cdn.example.net/admin"], "CDN manifest should not queue its routes on the CDN, got %v", found)
+}
+
 func TestIsUniqueURLSimilarityPerAgent(t *testing.T) {
 	h := newTestHeadless(t, false, true)
 	h.options.Options.FilterSimilarThreshold = 2
