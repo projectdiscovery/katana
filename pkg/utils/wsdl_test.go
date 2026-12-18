@@ -273,6 +273,23 @@ func TestWSDLLocations(t *testing.T) {
 		require.Len(t, locations, 2)
 	})
 
+	t.Run("repeated encoding declarations do not reread the body", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 1000; i++ {
+			b.WriteString(`<?xml encoding="ISO-8859-1"?>`)
+		}
+		b.WriteString(`<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"><wsdl:service name="S"><wsdl:port name="P"><soap:address xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" location="https://shop.example/svc/Orders.asmx"/></wsdl:port></wsdl:service></wsdl:definitions>`)
+		body := b.String()
+		var locations []string
+		var ok bool
+		allocs := testing.AllocsPerRun(1, func() {
+			locations, ok = WSDLLocations(body)
+		})
+		require.True(t, ok)
+		require.Equal(t, []string{"https://shop.example/svc/Orders.asmx"}, locations)
+		require.Less(t, allocs, 5000.0)
+	})
+
 	t.Run("other xml is not wsdl", func(t *testing.T) {
 		_, ok := WSDLLocations(`<?xml version="1.0"?><definitions><address location="/x"/></definitions>`)
 		require.False(t, ok)

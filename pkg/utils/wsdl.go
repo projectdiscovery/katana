@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"bytes"
 	"encoding/xml"
 	"io"
 	"net/url"
@@ -65,21 +64,20 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 	httpOperations := map[string][]string{}
 	var binding, portBinding string
 
+	// The engine decodes textual responses to UTF-8 before parsing them, so
+	// a declaration that still names its original charset must not decode
+	// the body again. Raw non-UTF-8 bytes are not valid UTF-8 and decode as
+	// declared.
+	utf8Body := utf8.ValidString(body)
+	decoded := false
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	decoder.Strict = false
 	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		data, err := io.ReadAll(input)
-		if err != nil {
-			return nil, err
+		if utf8Body || decoded {
+			return input, nil
 		}
-		// The engine decodes textual responses to UTF-8 before parsing them, so
-		// a declaration that still names its original charset must not decode
-		// the body again. Raw non-UTF-8 bytes are not valid UTF-8 and decode as
-		// declared.
-		if utf8.Valid(data) {
-			return bytes.NewReader(data), nil
-		}
-		return charset.NewReaderLabel(label, bytes.NewReader(data))
+		decoded = true
+		return charset.NewReaderLabel(label, input)
 	}
 	root := true
 	for {
