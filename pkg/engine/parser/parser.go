@@ -1398,9 +1398,52 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		return
 	}
 
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
+
 	endpointsItems := utils.ExtractRelativeEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
+	}
+	return
+}
+
+// nextBuildManifestParser queues the page routes and chunk files a Next.js
+// _buildManifest.js lists. Chunks of pages no link points to are only named
+// here, and their paths resolve against /_next/, not the manifest URL.
+func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	manifestURL := resp.Resp.Request.URL
+	if !utils.IsNextBuildManifest(manifestURL.Path) {
+		return
+	}
+	// the manifest path includes the asset prefix; routes use the basePath,
+	// which differs from it for a relative assetPrefix
+	manifestPrefix := manifestURL.Path[:strings.Index(manifestURL.Path, "/_next/static/")]
+	root := manifestURL.Scheme + "://" + manifestURL.Host
+	assetRoot := root + manifestPrefix
+	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
+	source := manifestURL.String()
+	routes, assets := utils.ParseNextBuildManifest(resp.Body)
+	// a manifest on another host, such as an assetPrefix CDN, does not tell
+	// which origin serves the pages, so only its chunks are queued; the www
+	// host a seed redirects to is the same app
+	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
+	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
+		for _, route := range routes {
+			routeURL := routeRoot + route
+			if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
+				routeURL = route
+			}
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(routeURL, source, "js", "next-build-manifest", resp))
+		}
+	}
+	for _, asset := range assets {
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
 	}
 	return
 }
@@ -1734,6 +1777,10 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 	// A response with no declared type is sniffed, not skipped -- see
 	// isTextualResponse.
 	if !isTextualResponse(resp) {
+		return
+	}
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
 		return
 	}
 

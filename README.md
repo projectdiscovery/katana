@@ -671,6 +671,8 @@ When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` 
 
 In a Vite bundle, the files listed in `__vite__mapDeps` resolve against the app base, not the bundle's folder.
 
+A Next.js `_buildManifest.js` is read for the page routes and chunk files it lists, which pages often load only on navigation. Its chunk paths resolve against `/_next/`. Dynamic routes such as `/post/[id]` are left out, and so are the routes of a manifest served from another host, such as an asset CDN.
+
 A webpack 5 runtime is read for the lazy chunks its chunk filename function can load, which no string in the bundle names in full. A chunk is queued only when its location is known: from a literal `publicPath`, or from the runtime script sitting in the chunk's own folder.
 
 ```
