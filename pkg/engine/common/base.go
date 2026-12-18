@@ -231,7 +231,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
@@ -257,17 +257,20 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 	}
 }
 
-// uniqueKey is the key a request is deduplicated by, after the query and
-// similarity options are applied.
+// uniqueKey is the key a request is deduplicated by, after the query,
+// similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
 	reqUrl := nr.RequestURL()
+	if reqUrl == "" {
+		return ""
+	}
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
 	if s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
 	}
-	return reqUrl
+	return nr.RequestKeyFor(reqUrl)
 }
 
 // enqueueParents queues the parent paths of nr when path climbing is on.
@@ -1228,10 +1231,10 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	return ctx.Err()
 }
 
-// depthIdentity keys the beyond-depth report dedupe. RequestURL is empty for
-// methods other than GET/POST, so PUT, PATCH and friends fall back to a
-// method-aware identity; otherwise every one of them would share one entry
-// and suppress each other.
+// depthIdentity keys the beyond-depth and out-of-scope report dedupe.
+// reqUrl already carries the HTTP method for PUT/PATCH/DELETE via uniqueKey,
+// and falls back to a method-aware identity when RequestURL is empty (for
+// example HEAD or OPTIONS).
 func depthIdentity(nr *navigation.Request, reqUrl string) string {
 	if reqUrl != "" {
 		return reqUrl

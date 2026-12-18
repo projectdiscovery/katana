@@ -125,7 +125,7 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 		Response: makeResponse(t, pageURL, html),
 	}
 
-	// Register the real request URL first (matching the reordered callback flow).
+	// Register the real request URL first, as RequestCallback does.
 	h.isUniqueURL("", rr.Request.URL)
 
 	results := h.performAdditionalAnalysis(rr, "")
@@ -145,9 +145,9 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {
 	h := newTestHeadless(t, false, false)
 
-	// Simulate page A discovering URL B via additional analysis.
+	// Simulate the browser fetching pages A and B.
 	h.isUniqueURL("", "https://example.com/a")
-	h.isUniqueURL("", "https://example.com/b") // as if discovered from A's analysis
+	h.isUniqueURL("", "https://example.com/b")
 
 	// Now the browser visits B. B is a duplicate, but its response body
 	// contains a new URL C that we should still discover.

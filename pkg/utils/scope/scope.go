@@ -126,9 +126,7 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	parsed := net.ParseIP(hostname)
 	if m.fieldScope == customDNSScopeField {
 		// If we have a custom regex, we need to match it against the full hostname
-		if m.fieldScopePattern.MatchString(originalHostname) {
-			return true, nil
-		}
+		return m.fieldScopePattern.MatchString(originalHostname), nil
 	}
 	if m.fieldScope == fqdnDNSScopeField || parsed != nil {
 		matched := strings.EqualFold(hostname, rootHostname)
