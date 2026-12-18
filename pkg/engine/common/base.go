@@ -167,22 +167,30 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A custom-fields carrier exists only to deliver the fields the parser
+		// extracted from a fetched page, at that page's own URL and the child
+		// depth. It is not a request: the page it belongs to was already
+		// visited in scope, so the carrier is reported here, before the depth
+		// and scope checks a request goes through, and it is never queued. It
+		// dedupes on its own key so repeated discoveries of the same fields
+		// still report once.
+		if len(nr.CustomFields) > 0 {
+			if !s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+				continue
+			}
+			if nr.Depth > s.Options.Options.MaxDepth {
+				s.Output(nr, nil, ErrMaxDepthReached)
+			} else {
+				s.Output(nr, nil, nil)
+			}
+			continue
+		}
+
 		// When maximum depth is exceeded, output discovered URLs without enqueuing
 		// them for visiting. Uniqueness is intentionally not consumed on the raw URL
 		// here (namespaced keys are stored in the disk-backed unique filter instead)
 		// so that URLs can still be visited if later discovered at a valid depth.
 		if nr.Depth > s.Options.Options.MaxDepth {
-			// A custom-fields carrier exists only to deliver the fields the
-			// parser extracted from a fetched page, at that page's own URL and
-			// the child depth. It is never queued, so the visit of that URL
-			// must not swallow it; it dedupes on its own key so repeated
-			// discoveries of the same fields still report once.
-			if len(nr.CustomFields) > 0 {
-				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
-					s.Output(nr, nil, ErrMaxDepthReached)
-				}
-				continue
-			}
 			// a URL already accepted for a visit gets its real result, so it
 			// needs no beyond-depth line; the unique filter is consumed only
 			// on acceptance, making it the one dedupe path for visited URLs
