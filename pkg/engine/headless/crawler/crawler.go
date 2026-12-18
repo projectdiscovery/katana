@@ -55,9 +55,6 @@ type Crawler struct {
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
 	closeOnce         sync.Once
-	// autoLogins counts sign-in attempts, so a login form that keeps coming
-	// back, or credentials the app rejects, cannot hold up the crawl
-	autoLogins atomic.Int32
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
 }
@@ -588,7 +585,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 
-	if c.options.AuthUsername != "" && c.options.DitClassifier != nil && c.autoLogins.Load() < maxAutoLogins {
+	if c.options.AuthUsername != "" && c.options.DitClassifier != nil {
 		if info, err := page.Info(); err == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
 			// once signed in, a password field in scope means the session
 			// ended: the app sent a request without one to its login page
@@ -834,6 +831,18 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return c.followHiddenLink(page, action.Element, element, queued)
 		}
 
+		// a page can rewrite a link's href after it was queued, so a recovery
+		// reload after the click lands on a login form uses the live target
+		if action.Element != nil && strings.EqualFold(action.Element.TagName, "A") {
+			if href, err := element.Property("href"); err == nil {
+				if target, ok := resolveHTTPLink(href.Str(), ""); ok {
+					action.Element.Href = target
+				} else {
+					action.Element.Href = ""
+				}
+			}
+		}
+
 		if err := element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err
 		}
@@ -950,6 +959,7 @@ func (c *Crawler) followHiddenLink(page *browser.BrowserPage, element *types.HTM
 		)
 		return nil
 	}
+	element.Href = target
 	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err != nil {
 		return err
 	}
@@ -1098,13 +1108,11 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	return errors.New("recorded auth flow did not establish authenticated browser state")
 }
 
-// maxAutoLogins bounds the sign-in attempts of one crawl.
-const maxAutoLogins = 10
-
 // signIn fills and submits the login form on page, and counts the crawl as
-// signed in only when the session state changed, as a rejected login leaves it
-// as it was. The page the action was loading sent the crawler here, so it is
-// loaded again once signed in, when the action names its URL.
+// signed in when the session state changed or the login form is gone, as a
+// rejected login leaves the form in place. The page the action was loading sent
+// the crawler here, so it is loaded again once signed in, when the action names
+// its URL.
 func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageURL string) {
 	html, err := page.HTML()
 	if err != nil {
@@ -1114,10 +1122,10 @@ func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageUR
 	if !c.tryAutoLogin(page, html) {
 		return
 	}
-	c.autoLogins.Add(1)
 	_ = page.WaitPageLoadHeurisitics()
 	after, afterErr := auth.CaptureSessionState(page.Page)
-	if beforeErr != nil || afterErr != nil || !auth.SessionStateChanged(before, after) {
+	established := beforeErr == nil && afterErr == nil && auth.SessionStateChanged(before, after)
+	if beforeErr != nil || afterErr != nil || (!established && hasPasswordField(page)) {
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		return
 	}
@@ -1127,7 +1135,7 @@ func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageUR
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
 	}
 	c.loggedIn = true
-	target := actionTarget(action)
+	target := c.actionTarget(action)
 	if target == "" || target == pageURL || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
 		return
 	}
@@ -1136,14 +1144,13 @@ func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageUR
 	}
 }
 
-// actionTarget is the URL an action loads: the URL of a page load, or the
-// href of a clicked link, which the page reports resolved.
-func actionTarget(action *types.Action) string {
-	if action.Type == types.ActionTypeLoadURL {
-		return action.Input
-	}
-	if action.Element != nil && (strings.HasPrefix(action.Element.Href, "http://") || strings.HasPrefix(action.Element.Href, "https://")) {
-		return action.Element.Href
+// actionTarget is the URL an action loads: the URL of a page load, the href of
+// a clicked link, which the page reports resolved, or the target of a form
+// fill. An action that names no HTTP(S) target has none to reload.
+func (c *Crawler) actionTarget(action *types.Action) string {
+	target := c.navigationTarget(action)
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		return target
 	}
 	return ""
 }
@@ -1158,9 +1165,14 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 	if err != nil || pageResult == nil {
 		return false
 	}
+	forms, formsErr := page.GetAllForms()
+	if formsErr != nil {
+		c.logger.Debug("Could not collect forms for auto-login", slog.String("error", formsErr.Error()))
+		return false
+	}
 
-	for _, form := range pageResult.Forms {
-		if form.Type != "login" {
+	for index, form := range pageResult.Forms {
+		if form.Type != "login" || index >= len(forms) {
 			continue
 		}
 
@@ -1172,6 +1184,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 			slog.String("url", pageURL),
 		)
 
+		htmlForm := forms[index]
 		filled := false
 		for fieldName, fieldType := range form.Fields {
 			var value string
@@ -1182,9 +1195,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 				value = c.options.AuthUsername
 			}
 
-			escapedName := strings.ReplaceAll(fieldName, `\`, `\\`)
-			escapedName = strings.ReplaceAll(escapedName, `'`, `\'`)
-			el, err := page.Element("input[name='" + escapedName + "']")
+			el, err := loginField(page, htmlForm, fieldName)
 			if err != nil {
 				c.logger.Debug("Could not find login field", slog.String("field", fieldName))
 				continue
@@ -1200,7 +1211,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 			continue
 		}
 
-		if submitted := c.submitLoginForm(page); submitted {
+		if submitted := c.submitLoginForm(page, htmlForm); submitted {
 			c.logger.Debug("Auto-login form submitted")
 			return true
 		}
@@ -1208,20 +1219,41 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 	return false
 }
 
-func (c *Crawler) submitLoginForm(page *browser.BrowserPage) bool {
-	selectors := []string{
-		"form button[type='submit']",
-		"form input[type='submit']",
-		"form button:not([type])",
-	}
-	for _, sel := range selectors {
-		if el, err := page.Element(sel); err == nil {
-			if err := el.Click(proto.InputMouseButtonLeft, 1); err == nil {
-				return true
-			}
+// loginField returns the input fieldName in form, so a page with another form
+// above the login form does not fill the wrong field.
+func loginField(page *browser.BrowserPage, form *types.HTMLForm, fieldName string) (*rod.Element, error) {
+	for _, field := range form.Elements {
+		if field == nil || field.XPath == "" || !strings.EqualFold(field.TagName, "INPUT") || field.Attributes["name"] != fieldName {
+			continue
 		}
+		return page.ElementX(field.XPath)
 	}
-	return false
+	return nil, errors.New("login field not found")
+}
+
+// submitLoginForm submits the form whose fields were filled, unless the
+// destructive guard refuses it or its live target.
+func (c *Crawler) submitLoginForm(page *browser.BrowserPage, form *types.HTMLForm) bool {
+	submitter := firstSubmitControl(form)
+	if submitter == nil {
+		return false
+	}
+	if !c.options.AllowDestructiveActions && isDestructiveForm(form, submitter) {
+		c.logger.Debug("Skipping login form that looks destructive", slog.String("xpath", form.XPath))
+		return false
+	}
+	el, err := page.ElementX(submitter.XPath)
+	if err != nil {
+		return false
+	}
+	if !c.options.AllowDestructiveActions && isDestructiveSubmitTarget(el) {
+		c.logger.Debug("Skipping login form whose submit target looks destructive", slog.String("xpath", form.XPath))
+		return false
+	}
+	if err := el.Click(proto.InputMouseButtonLeft, 1); err != nil {
+		return false
+	}
+	return true
 }
 
 var logoutPattern = regexp.MustCompile(`(?i)(log[\s-]?out|sign[\s-]?out|signout|deconnexion|cerrar[\s-]?sesion|sair|abmelden|uitloggen|ausloggen|exit|disconnect|terminate|end[\s-]?session|salir|desconectar|afmelden|wyloguj|logout|sign[\s-]?off)`)

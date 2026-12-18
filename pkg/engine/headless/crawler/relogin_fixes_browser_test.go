@@ -1,0 +1,486 @@
+package crawler
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/happyhackingspace/dit"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
+	"github.com/projectdiscovery/rod/lib/launcher"
+	"github.com/stretchr/testify/require"
+)
+
+const reloginFixLoginForm = `<form method="post" action="/login">
+	<label>Email <input type="email" name="email" autocomplete="username"></label>
+	<label>Password <input type="password" name="password" autocomplete="current-password"></label>
+	<button type="submit">Sign in</button>
+</form>`
+
+const reloginFixLoginPage = `<!doctype html><html><head><title>Sign in</title></head><body>
+<h1>Sign in to your account</h1>` + reloginFixLoginForm + `</body></html>`
+
+// reloginFixModel classifies every form as a login form and tells password
+// fields from username fields by input type, so the tests need neither the
+// downloaded model nor the shared model cache.
+const reloginFixModel = `{
+  "form_model": {
+    "classes": ["login"],
+    "coef": [[]],
+    "intercept": [0],
+    "pipelines": [
+      {"name":"elements","extractor_type":"elements","vec_type":"dict","dict_vec":{}},
+      {"name":"submit","extractor_type":"submit","vec_type":"dict","dict_vec":{}},
+      {"name":"links","extractor_type":"links","vec_type":"dict","dict_vec":{}},
+      {"name":"labels","extractor_type":"labels","vec_type":"dict","dict_vec":{}},
+      {"name":"url","extractor_type":"url","vec_type":"dict","dict_vec":{}},
+      {"name":"css","extractor_type":"css","vec_type":"dict","dict_vec":{}},
+      {"name":"input-css","extractor_type":"input-css","vec_type":"dict","dict_vec":{}},
+      {"name":"input-names","extractor_type":"input-names","vec_type":"dict","dict_vec":{}},
+      {"name":"input-title","extractor_type":"input-title","vec_type":"dict","dict_vec":{}},
+      {"name":"extra","extractor_type":"extra","vec_type":"dict","dict_vec":{}}
+    ]
+  },
+  "field_model": {
+    "labels": {"to_id": {"username": 0, "password": 1}, "to_str": ["username", "password"]},
+    "attributes": {"to_id": {"input-type=password": 0, "input-type=email": 1}, "to_str": ["input-type=password", "input-type=email"]},
+    "weights": [0, 10, 10, 0, 0, 0, 0, 0],
+    "num_labels": 2
+  },
+  "page_model": {
+    "classes": ["login"],
+    "coef": [[]],
+    "intercept": [0],
+    "pipelines": [
+      {"name":"structure","extractor_type":"structure","vec_type":"dict","dict_vec":{}},
+      {"name":"title","extractor_type":"title","vec_type":"dict","dict_vec":{}},
+      {"name":"desc","extractor_type":"desc","vec_type":"dict","dict_vec":{}},
+      {"name":"headings","extractor_type":"headings","vec_type":"dict","dict_vec":{}},
+      {"name":"h1","extractor_type":"h1","vec_type":"dict","dict_vec":{}},
+      {"name":"css","extractor_type":"css","vec_type":"dict","dict_vec":{}},
+      {"name":"nav","extractor_type":"nav","vec_type":"dict","dict_vec":{}},
+      {"name":"forms","extractor_type":"forms","vec_type":"dict","dict_vec":{}},
+      {"name":"url","extractor_type":"url","vec_type":"dict","dict_vec":{}},
+      {"name":"extra","extractor_type":"extra","vec_type":"dict","dict_vec":{}}
+    ]
+  }
+}`
+
+func reloginFixClassifier(t *testing.T) *dit.Classifier {
+	t.Helper()
+	modelPath := filepath.Join(t.TempDir(), "model.json")
+	require.NoError(t, os.WriteFile(modelPath, []byte(reloginFixModel), 0o600))
+	classifier, err := dit.Load(modelPath)
+	require.NoError(t, err)
+	return classifier
+}
+
+func reloginFixPage(t *testing.T, pageURL string) *browser.BrowserPage {
+	t.Helper()
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	t.Cleanup(func() { l.PutBrowserToPool(page) })
+	require.NoError(t, page.Navigate(pageURL))
+	require.NoError(t, page.WaitLoad())
+	return page
+}
+
+func reloginFixCrawler(t *testing.T, classifier *dit.Classifier, options Options) *Crawler {
+	t.Helper()
+	if options.Logger == nil {
+		options.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if options.PageMaxTimeout == 0 {
+		options.PageMaxTimeout = 10 * time.Second
+	}
+	if options.AuthUsername == "" {
+		options.AuthUsername = "alice@example.com"
+	}
+	if options.AuthPassword == "" {
+		options.AuthPassword = "correct horse"
+	}
+	options.DitClassifier = classifier
+	return &Crawler{logger: options.Logger, options: options}
+}
+
+// A login accepted without changing cookies or web storage still counts as
+// signed in, and the page the action was opening is loaded again.
+func TestSignInAcceptsSameCookieLogin(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	authenticated := false
+	loginPosts := 0
+	dashboardLoads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+				return
+			}
+			mu.Lock()
+			authenticated = true
+			loginPosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+		case r.URL.Path == "/login":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "anonymous", Path: "/"})
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		case r.URL.Path == "/dashboard":
+			cookie, err := r.Cookie("sid")
+			mu.Lock()
+			ok := authenticated && err == nil && cookie.Value == "anonymous"
+			if ok {
+				dashboardLoads++
+			}
+			mu.Unlock()
+			if !ok {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/dashboard"}
+
+	c.signIn(page, action, server.URL+"/login")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn, "the accepted same-cookie login is signed in")
+	require.Equal(t, 1, loginPosts)
+	require.Equal(t, 1, dashboardLoads, "the interrupted page is loaded again after sign-in")
+}
+
+// A fill-form action that landed on the login form is reloaded at its submit
+// target after sign-in, like a page load or a link click.
+func TestSignInRecoversToFillFormTarget(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	targetLoads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/home", http.StatusFound)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		case r.URL.Path == "/home":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Home</h1></body></html>`)
+		case r.URL.Path == "/target":
+			mu.Lock()
+			if cookie, err := r.Cookie("sid"); err == nil && cookie.Value == "live" {
+				targetLoads++
+			}
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Target</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{AutomaticFormFill: true})
+	form := &types.HTMLForm{
+		Action: server.URL + "/target",
+		Elements: []*types.HTMLElement{
+			{TagName: "BUTTON", Type: "submit", XPath: "//button", Attributes: map[string]string{}},
+		},
+	}
+	action := &types.Action{Type: types.ActionTypeFillForm, Form: form}
+
+	c.signIn(page, action, server.URL+"/login")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn)
+	require.Equal(t, 1, targetLoads, "the fill form target is loaded again after sign-in")
+}
+
+// A page can rewrite a queued link's href before the click. When the click
+// lands on the login form, sign-in reloads the live target, not the stale one
+// collected when the action was queued.
+func TestSignInRecoversToLiveLinkTarget(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	oldHits := 0
+	freshLoads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/start":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><a id="next" href="/fresh">Open report</a></body></html>`)
+		case r.URL.Path == "/fresh":
+			cookie, err := r.Cookie("sid")
+			if err != nil || cookie.Value != "live" {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			mu.Lock()
+			freshLoads++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Fresh</h1></body></html>`)
+		case r.URL.Path == "/old":
+			mu.Lock()
+			oldHits++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Expired</h1></body></html>`)
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/fresh", http.StatusFound)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/start")
+	c := reloginFixCrawler(t, classifier, Options{})
+	action := &types.Action{
+		Type: types.ActionTypeLeftClick,
+		Element: &types.HTMLElement{
+			TagName:     "A",
+			XPath:       `//*[@id="next"]`,
+			Href:        server.URL + "/old",
+			Attributes:  map[string]string{"href": "/old"},
+			TextContent: "Open report",
+		},
+	}
+
+	require.NoError(t, c.dispatchCrawlAction(context.Background(), action, page, false))
+	require.Equal(t, server.URL+"/fresh", action.Element.Href, "the click carries the live href")
+	info, err := page.Info()
+	require.NoError(t, err)
+	c.signIn(page, action, info.URL)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn)
+	require.Zero(t, oldHits, "the stale collected href is not reloaded")
+	require.NotZero(t, freshLoads, "the live target is loaded after sign-in")
+}
+
+// Auto-login submits the login form it filled, not an earlier form's submit
+// button that happens to come first in the document.
+func TestSignInSubmitsLoginFormNotEarlierForm(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	deletePosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siteURL := "http://" + r.Host
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				_, _ = fmt.Fprint(w, `<form method="post" action="/login"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>`)
+				return
+			}
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		case r.URL.Path == "/account/delete":
+			mu.Lock()
+			deletePosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body>Deleted</body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
+				<form method="post" action="%s/account/delete">
+					<button type="submit">Delete account</button>
+				</form>
+				%s
+			</body></html>`, siteURL, reloginFixLoginForm)
+		case r.URL.Path == "/dashboard":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{AllowDestructiveActions: false})
+	c.signIn(page, nil, server.URL+"/login")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn, "the login form was submitted")
+	require.Equal(t, 1, loginPosts)
+	require.Zero(t, deletePosts, "the earlier form must not be submitted")
+}
+
+// A login form whose submit looks destructive is skipped while destructive
+// actions are off, just as automatic form fill skips one.
+func TestSignInSkipsDestructiveLoginForm(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	posts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			posts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body>Deleted</body></html>`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<form method="post" action="/account/delete">
+				<label>Email <input type="email" name="email"></label>
+				<label>Password <input type="password" name="password"></label>
+				<button type="submit">Delete account</button>
+			</form>
+		</body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{AllowDestructiveActions: false})
+	c.signIn(page, nil, server.URL+"/login")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.False(t, c.loggedIn)
+	require.Zero(t, posts, "the destructive login form is not submitted")
+}
+
+type reloginCapSite struct {
+	mu       sync.Mutex
+	next     int
+	sessions map[string]bool
+	logins   int
+	reached  map[string]bool
+}
+
+func (s *reloginCapSite) hasSession(r *http.Request) (string, bool) {
+	cookie, err := r.Cookie("sid")
+	if err != nil {
+		return "", false
+	}
+	return cookie.Value, s.sessions[cookie.Value]
+}
+
+func (s *reloginCapSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w.Header().Set("Content-Type", "text/html")
+	switch {
+	case r.URL.Path == "/login" && r.Method == http.MethodPost:
+		_ = r.ParseForm()
+		if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+			return
+		}
+		s.logins++
+		s.next++
+		sid := fmt.Sprintf("s%d", s.next)
+		s.sessions[sid] = true
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: sid, Path: "/"})
+		http.Redirect(w, r, "/", http.StatusFound)
+	case r.URL.Path == "/login":
+		_, _ = fmt.Fprint(w, reloginFixLoginPage)
+	case r.URL.Path == "/":
+		if _, ok := s.hasSession(r); !ok {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		var links strings.Builder
+		for i := 1; i <= reloginCapPages; i++ {
+			fmt.Fprintf(&links, `<li><a href="/app/report-%d">Report %d</a></li>`, i, i)
+		}
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body><h1>Dashboard</h1><ul>%s</ul></body></html>`, links.String())
+	case strings.HasPrefix(r.URL.Path, "/app/"):
+		sid, ok := s.hasSession(r)
+		if !ok {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		delete(s.sessions, sid)
+		s.reached[r.URL.Path] = true
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body><h1>%[1]s</h1></body></html>`, r.URL.Path)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+const reloginCapPages = 11
+
+// A crawl whose session expires on every page signs in again each time,
+// beyond the old fixed cap of ten attempts.
+func TestCrawlSignsInMoreThanTenTimes(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+	classifier := reloginFixClassifier(t)
+	site := &reloginCapSite{sessions: map[string]bool{}, reached: map[string]bool{}}
+	server := httptest.NewServer(site)
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	c, err := New(Options{
+		Context:          ctx,
+		MaxBrowsers:      1,
+		MaxDepth:         3,
+		MaxFailureCount:  20,
+		MaxCrawlDuration: 2 * time.Minute,
+		PageMaxTimeout:   10 * time.Second,
+		NoSandbox:        true,
+		AuthUsername:     "alice@example.com",
+		AuthPassword:     "correct horse",
+		DitClassifier:    classifier,
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	require.NoError(t, c.Crawl(server.URL+"/"))
+
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	t.Logf("logins=%d reached=%d", site.logins, len(site.reached))
+	require.Len(t, site.reached, reloginCapPages, "every page is reached signed in")
+	require.Greater(t, site.logins, 10, "the crawl signs in again beyond ten attempts")
+}

@@ -850,7 +850,7 @@ In pure headless mode, katana can detect a login form and submit credentials aut
 katana -hl -u https://app.example.com -al 'user:password'
 ```
 
-The login counts only when it changes a cookie or web storage value. If the session ends during the crawl and the app shows its login form again, katana signs in again and reloads the page it was opening.
+The login counts when a cookie or web storage value changes, or when the login form is gone. If the session ends during the crawl and the app shows its login form again, katana signs in again and reloads the page it was opening.
 
 This is best for simple username/password forms. For multi-step, SPA, or SSO logins prefer a recorded flow.
 

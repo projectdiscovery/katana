@@ -124,8 +124,16 @@ func TestLinkBase_FilterOffSkipsEval(t *testing.T) {
 }
 
 func TestActionTarget(t *testing.T) {
-	require.Equal(t, "https://app.example/a", actionTarget(&types.Action{Type: types.ActionTypeLoadURL, Input: "https://app.example/a"}))
-	require.Equal(t, "https://app.example/b", actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "https://app.example/b"}}))
-	require.Empty(t, actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "javascript:void(0)"}}), "a click that names no page has no target")
-	require.Empty(t, actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "button"}}))
+	c := &Crawler{options: Options{AutomaticFormFill: true}}
+	require.Equal(t, "https://app.example/a", c.actionTarget(&types.Action{Type: types.ActionTypeLoadURL, Input: "https://app.example/a"}))
+	require.Equal(t, "https://app.example/b", c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "https://app.example/b"}}))
+	require.Empty(t, c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "javascript:void(0)"}}), "a click that names no page has no target")
+	require.Empty(t, c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "button"}}))
+	form := &types.HTMLForm{
+		Action: "https://app.example/form",
+		Elements: []*types.HTMLElement{
+			{TagName: "BUTTON", Type: "submit", XPath: "//button", Attributes: map[string]string{"formaction": "https://app.example/next"}},
+		},
+	}
+	require.Equal(t, "https://app.example/next", c.actionTarget(&types.Action{Type: types.ActionTypeFillForm, Form: form}), "a fill form recovers to its submit target")
 }
