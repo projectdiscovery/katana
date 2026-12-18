@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -51,6 +52,8 @@ func NewResponseParser() *Parser {
 		// Body based parsers
 		{bodyParser, bodyATagParser},
 		{bodyParser, bodyLinkHrefTagParser},
+		{bodyParser, bodyImportMapParser},
+		{bodyParser, bodySpeculationRulesParser},
 		{bodyParser, bodyBackgroundTagParser},
 		{bodyParser, bodyAudioTagParser},
 		{bodyParser, bodyAppletTagParser},
@@ -347,6 +350,75 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 		if imageSrcSet, ok := item.Attr("imagesrcset"); ok && imageSrcSet != "" {
 			for _, value := range utils.ParseSRCSetTag(imageSrcSet) {
 				navigationRequests = append(navigationRequests, newDocumentRequest(value, "link", "imagesrcset", resp))
+			}
+		}
+	})
+	return
+}
+
+// bodyImportMapParser reads the module URLs an import map names. A module
+// imported by a bare name, such as import "app", is only ever fetched through
+// the map, so no link or script src on the page points to it.
+func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
+			return
+		}
+		var importMap struct {
+			Imports   map[string]string            `json:"imports"`
+			Scopes    map[string]map[string]string `json:"scopes"`
+			Integrity map[string]string            `json:"integrity"`
+		}
+		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
+			return
+		}
+		specifiers := []map[string]string{importMap.Imports}
+		for _, scope := range importMap.Scopes {
+			specifiers = append(specifiers, scope)
+		}
+		for _, mapping := range specifiers {
+			for _, target := range mapping {
+				if target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+				}
+			}
+		}
+		for target := range importMap.Integrity {
+			if target != "" {
+				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+			}
+		}
+	})
+	return
+}
+
+// bodySpeculationRulesParser reads the URLs a page asks the browser to
+// prefetch or prerender. Only list rules name URLs; document rules hold
+// patterns over the links already on the page.
+func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
+			return
+		}
+		type rule struct {
+			URLs []string `json:"urls"`
+		}
+		var rules struct {
+			Prefetch  []rule `json:"prefetch"`
+			Prerender []rule `json:"prerender"`
+		}
+		if json.Unmarshal([]byte(item.Text()), &rules) != nil {
+			return
+		}
+		for _, action := range [][]rule{rules.Prefetch, rules.Prerender} {
+			for _, rule := range action {
+				for _, target := range rule.URLs {
+					if target != "" {
+						navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
+					}
+				}
 			}
 		}
 	})
