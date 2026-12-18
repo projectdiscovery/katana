@@ -11,6 +11,9 @@ var (
 	// the chunk filename function webpack 5 emits as __webpack_require__.u,
 	// in its function and arrow forms
 	webpackChunkFilenameRegex = regexp.MustCompile(`([A-Za-z_$][\w$]*)\.u\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(\{\s*(?://[^\n]*\n\s*)*return\b\s*)?)`)
+	// the whole right-hand side of <runtime>.p = ... must be one literal, not "x"+window.prefix;
+	// a line break alone does not end it, as the next line may go on with +
+	webpackPublicPathLiteralRegex = regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})]|$)`)
 )
 
 // WebpackChunks returns the lazy chunk files a webpack 5 runtime can load,
@@ -18,55 +21,78 @@ var (
 // against. ok is false when the runtime sets no publicPath or computes it
 // at run time, so only the files themselves can be trusted.
 func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
-	loc := webpackChunkFilenameRegex.FindStringSubmatchIndex(body)
-	if loc == nil {
+	locs := webpackChunkFilenameRegex.FindAllStringSubmatchIndex(body, -1)
+	if len(locs) == 0 {
 		return nil, "", false
 	}
-	runtime := body[loc[2]:loc[3]]
-	var param string
-	if loc[4] >= 0 {
-		param = body[loc[4]:loc[5]]
-	} else {
-		param = body[loc[6]:loc[7]]
-	}
-	// a function body ends at ; or }, where a comma is the comma operator;
-	// an arrow body also ends at the comma of the property list around it
-	terminators := ";}"
-	if loc[4] < 0 && loc[8] < 0 {
-		terminators = ",;})"
-	}
-	p := &chunkExprParser{src: body[loc[1]:], param: param, terminators: terminators}
-	expr := p.or()
-	// a prefix of a longer expression, such as a ternary, is not the filename
-	if p.failed || expr == nil || !p.atEnd() {
-		return nil, "", false
-	}
-	ids := map[string]bool{}
-	expr.collectIDs(ids)
-	sorted := make([]string, 0, len(ids))
-	for id := range ids {
-		sorted = append(sorted, id)
-	}
-	sort.Strings(sorted)
-	for _, id := range sorted {
-		if name, ok := expr.eval(id); ok && name != "" {
-			files = append(files, name)
+
+	var fallbackPath string
+	var fallbackOK bool
+	totalNodes := 0
+	const maxTotalNodes = maxChunkExprNodes * 16
+
+	for _, loc := range locs {
+		if totalNodes >= maxTotalNodes {
+			break
+		}
+		runtime := body[loc[2]:loc[3]]
+		var param string
+		if loc[4] >= 0 {
+			param = body[loc[4]:loc[5]]
+		} else {
+			param = body[loc[6]:loc[7]]
+		}
+		// a function body ends at ; or }, where a comma is the comma operator;
+		// an arrow body also ends at the comma of the property list around it
+		terminators := ";}"
+		if loc[4] < 0 && loc[8] < 0 {
+			terminators = ",;})"
+		}
+		p := &chunkExprParser{src: body[loc[1]:], param: param, terminators: terminators}
+		expr := p.or()
+		totalNodes += p.nodes
+		// a prefix of a longer expression, such as a ternary, is not the filename
+		if p.failed || expr == nil || !p.atEnd() {
+			continue
+		}
+		ids := map[string]bool{}
+		expr.collectIDs(ids)
+		sorted := make([]string, 0, len(ids))
+		for id := range ids {
+			sorted = append(sorted, id)
+		}
+		sort.Strings(sorted)
+		var candFiles []string
+		for _, id := range sorted {
+			if name, valid := expr.eval(id); valid && name != "" {
+				candFiles = append(candFiles, name)
+			}
+		}
+		candPath, candOK := webpackPublicPath(body, runtime)
+		if len(candFiles) > 0 {
+			return candFiles, candPath, candOK
+		}
+		if candOK && !fallbackOK {
+			fallbackPath = candPath
+			fallbackOK = true
 		}
 	}
+	return nil, fallbackPath, fallbackOK
+}
+
+func webpackPublicPath(body, runtime string) (string, bool) {
 	// any assignment that is not a plain string, such as one read from a
 	// global at run time, makes the literal unreliable
 	assignments := regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(runtime)+`\.p\s*=([^=])`).FindAllStringSubmatchIndex(body, -1)
-	// the whole right-hand side must be one literal, not "x"+window.prefix
-	// a line break alone does not end it, as the next line may go on with +
-	literal := regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})]|$)`)
+	var publicPath string
 	for _, a := range assignments {
-		match := literal.FindStringSubmatch(body[a[2]:])
+		match := webpackPublicPathLiteralRegex.FindStringSubmatch(body[a[2]:])
 		if match == nil {
-			return files, "", false
+			return "", false
 		}
 		publicPath = match[1] + match[2]
 	}
-	return files, publicPath, len(assignments) > 0
+	return publicPath, len(assignments) > 0
 }
 
 // chunkExpr is one node of the filename expression: a string literal, the

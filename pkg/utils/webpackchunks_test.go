@@ -104,6 +104,22 @@ func TestWebpackChunks(t *testing.T) {
 		files, _, _ := WebpackChunks(body)
 		require.Empty(t, files)
 	})
+
+	t.Run("unrelated .u function before webpack runtime is skipped", func(t *testing.T) {
+		body := `a.u=function(t){return t.toUpperCase()};r.p="/_next/",r.u=e=>"static/chunks/"+({121:"aa87",810:"586b"})[e]+".js"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"static/chunks/aa87.js", "static/chunks/586b.js"}, files)
+		require.Equal(t, "/_next/", publicPath)
+		require.True(t, ok)
+	})
+
+	t.Run("trivial identity .u arrow before webpack runtime does not shadow chunk map", func(t *testing.T) {
+		body := `a.u=e=>e;r.p="/_next/",r.u=e=>"static/chunks/"+({121:"aa87"})[e]+".js"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"static/chunks/aa87.js"}, files)
+		require.Equal(t, "/_next/", publicPath)
+		require.True(t, ok)
+	})
 }
 
 func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {
