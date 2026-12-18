@@ -119,6 +119,29 @@ func TestGetDomainRDNandDN(t *testing.T) {
 	require.Equal(t, "projectdiscovery", dn, "could not get correct dn")
 }
 
+func TestValidateCustomFieldScopeRejectsNonMatchingHost(t *testing.T) {
+	manager, err := NewManager(nil, nil, `^api\.example\.com$`, false)
+	require.NoError(t, err)
+
+	cases := []struct {
+		url  string
+		root string
+		want bool
+	}{
+		{"https://api.example.com/", "127.0.0.1", true},
+		{"http://127.0.0.1/admin", "127.0.0.1", false},
+		{"http://[::1]/admin", "::1", false},
+		{"https://other.com/", "bad..root", false},
+	}
+	for _, tc := range cases {
+		parsed, err := urlutil.Parse(tc.url)
+		require.NoError(t, err)
+		got, err := manager.Validate(parsed.URL, tc.root)
+		require.NoError(t, err, tc.url)
+		require.Equal(t, tc.want, got, tc.url)
+	}
+}
+
 // TestNoScopeWithOutOfScope verifies that when noScope is enabled, host-based
 // DNS validation is bypassed while URL pattern matching (inScope/outOfScope rules)
 // continues to function correctly. It tests scenarios with only outOfScope patterns
