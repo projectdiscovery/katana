@@ -1203,8 +1203,13 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			}
 			// An error document, a soft 404 and a challenge page carry links of
 			// their own template, not of the site: the page is reported, its
-			// links are not followed.
-			if s.SkipPageParse(req, resp) {
+			// links are not followed. A sign-in page keeps its links and loses
+			// the form, which is the one thing on it that is not a URL.
+			verdict := s.PageVerdict(req, resp)
+			if verdict.SkipForms() {
+				resp.Forms = nil
+			}
+			if s.skipVerdict(req, resp, verdict) {
 				s.ObservePage(crawlSession, nil)
 				return
 			}

@@ -35,6 +35,11 @@ func (s *Shared) PageVerdict(req *navigation.Request, resp *navigation.Response)
 // site. The response is still reported: the URL was requested, it just has
 // nothing to hand the crawl.
 func (s *Shared) SkipPageParse(req *navigation.Request, resp *navigation.Response) bool {
+	return s.skipVerdict(req, resp, s.PageVerdict(req, resp))
+}
+
+// skipVerdict is SkipPageParse for a caller that already holds the verdict.
+func (s *Shared) skipVerdict(req *navigation.Request, resp *navigation.Response, verdict classify.Verdict) bool {
 	// An unqueried .asmx or .svc answer is probed for its ?wsdl whatever the
 	// status: the probe is built from the URL, not from the body, so an error
 	// document there still has one request to hand the crawl.
@@ -42,7 +47,6 @@ func (s *Shared) SkipPageParse(req *navigation.Request, resp *navigation.Respons
 		resp.Resp.Request.URL.RawQuery == "" && utils.IsSOAPServicePath(resp.Resp.Request.URL.Path) {
 		return false
 	}
-	verdict := s.PageVerdict(req, resp)
 	if !verdict.SkipParse() {
 		return false
 	}
