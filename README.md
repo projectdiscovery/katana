@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **WSDL** parsing (service addresses, imported documents and HTTP operations; `?wsdl` is requested for discovered `.asmx` and `.svc` services)
  - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
@@ -667,6 +668,10 @@ katana -u https://tesla.com -d 5
 Option to enable JavaScript file parsing + crawling the endpoints discovered in JavaScript files, disabled as default.
 
 When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
+
+A Next.js `_buildManifest.js` is read for the page routes and chunk files it lists, which pages often load only on navigation. Its chunk paths resolve against `/_next/`. Dynamic routes such as `/post/[id]` are left out, and so are the routes of a manifest served from another host, such as an asset CDN.
+
+A webpack 5 runtime is read for the lazy chunks its chunk filename function can load, which no string in the bundle names in full. A chunk is queued only when its location is known: from a literal `publicPath`, or from the runtime script sitting in the chunk's own folder.
 
 ```
 katana -u https://tesla.com -jc

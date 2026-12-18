@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -51,6 +52,8 @@ func NewResponseParser() *Parser {
 		// Body based parsers
 		{bodyParser, bodyATagParser},
 		{bodyParser, bodyLinkHrefTagParser},
+		{bodyParser, bodyImportMapParser},
+		{bodyParser, bodySpeculationRulesParser},
 		{bodyParser, bodyBackgroundTagParser},
 		{bodyParser, bodyAudioTagParser},
 		{bodyParser, bodyAppletTagParser},
@@ -87,6 +90,9 @@ func NewResponseParser() *Parser {
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+		{contentParser, wsdlParser},
+		// reads only the URL, so it runs on a service that answers with no body
+		{headerParser, soapServiceParser},
 
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},
@@ -347,6 +353,75 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 		if imageSrcSet, ok := item.Attr("imagesrcset"); ok && imageSrcSet != "" {
 			for _, value := range utils.ParseSRCSetTag(imageSrcSet) {
 				navigationRequests = append(navigationRequests, newDocumentRequest(value, "link", "imagesrcset", resp))
+			}
+		}
+	})
+	return
+}
+
+// bodyImportMapParser reads the module URLs an import map names. A module
+// imported by a bare name, such as import "app", is only ever fetched through
+// the map, so no link or script src on the page points to it.
+func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
+			return
+		}
+		var importMap struct {
+			Imports   map[string]string            `json:"imports"`
+			Scopes    map[string]map[string]string `json:"scopes"`
+			Integrity map[string]string            `json:"integrity"`
+		}
+		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
+			return
+		}
+		specifiers := []map[string]string{importMap.Imports}
+		for _, scope := range importMap.Scopes {
+			specifiers = append(specifiers, scope)
+		}
+		for _, mapping := range specifiers {
+			for _, target := range mapping {
+				if target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+				}
+			}
+		}
+		for target := range importMap.Integrity {
+			if target != "" {
+				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+			}
+		}
+	})
+	return
+}
+
+// bodySpeculationRulesParser reads the URLs a page asks the browser to
+// prefetch or prerender. Only list rules name URLs; document rules hold
+// patterns over the links already on the page.
+func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
+			return
+		}
+		type rule struct {
+			URLs []string `json:"urls"`
+		}
+		var rules struct {
+			Prefetch  []rule `json:"prefetch"`
+			Prerender []rule `json:"prerender"`
+		}
+		if json.Unmarshal([]byte(item.Text()), &rules) != nil {
+			return
+		}
+		for _, action := range [][]rule{rules.Prefetch, rules.Prerender} {
+			for _, rule := range action {
+				for _, target := range rule.URLs {
+					if target != "" {
+						navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
+					}
+				}
 			}
 		}
 	})
@@ -1244,13 +1319,19 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		// browsers ignore report-uri in a meta policy, but the server-side
 		// endpoint it names is real
+		reported := map[string]bool{}
 		if strings.EqualFold(equiv, "content-security-policy") || strings.EqualFold(equiv, "content-security-policy-report-only") {
 			for _, target := range utils.ParseCSPReportURIs(header) {
+				reported[target] = true
 				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", strings.ToLower(equiv), resp))
 			}
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
+			// a report target is already queued above, with its own attribute
+			if reported[item] {
+				continue
+			}
 			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
 		}
 	})
@@ -1317,11 +1398,111 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		return
 	}
 
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
+
 	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
+}
+
+// nextBuildManifestParser queues the page routes and chunk files a Next.js
+// _buildManifest.js lists. Chunks of pages no link points to are only named
+// here, and their paths resolve against /_next/, not the manifest URL.
+func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	manifestURL := resp.Resp.Request.URL
+	if !utils.IsNextBuildManifest(manifestURL.Path) {
+		return
+	}
+	// the manifest path includes the asset prefix; routes use the basePath,
+	// which differs from it for a relative assetPrefix
+	manifestPrefix := manifestURL.Path[:strings.Index(manifestURL.Path, "/_next/static/")]
+	root := manifestURL.Scheme + "://" + manifestURL.Host
+	assetRoot := root + manifestPrefix
+	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
+	source := manifestURL.String()
+	routes, assets := utils.ParseNextBuildManifest(resp.Body)
+	// a manifest on another host, such as an assetPrefix CDN, does not tell
+	// which origin serves the pages, so only its chunks are queued; the www
+	// host a seed redirects to is the same app
+	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
+	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
+		for _, route := range routes {
+			routeURL := routeRoot + route
+			if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
+				routeURL = route
+			}
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(routeURL, source, "js", "next-build-manifest", resp))
+		}
+	}
+	for _, asset := range assets {
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
+	}
+	return
+}
+
+// webpackChunkParser queues the lazy chunks a webpack 5 runtime can load.
+// Their names are built at run time from id maps, so no string in the
+// bundle holds a whole chunk path.
+func webpackChunkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	files, publicPath, literal := utils.WebpackChunks(resp.Body)
+	source := resp.Resp.Request.URL.String()
+	for _, file := range files {
+		if target := webpackChunkURL(resp.Resp.Request.URL, resp.RootHostname, file, publicPath, literal); target != "" {
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "webpack-chunk", resp))
+		}
+	}
+	return
+}
+
+// webpackChunkURL places a chunk file, trusting in order: an absolute
+// publicPath; a root-relative publicPath on the crawled host; the runtime
+// sitting in the chunk's own folder, as on an asset CDN, with a relative
+// literal publicPath applied under it. Anything else, such as a publicPath set
+// from a global at run time, cannot be placed.
+func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, literal bool) string {
+	origin := script.Scheme + "://" + script.Host
+	if literal && (strings.HasPrefix(publicPath, "https://") || strings.HasPrefix(publicPath, "http://")) {
+		return publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "//") {
+		return script.Scheme + ":" + publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "/") && (rootHostname == "" || strings.EqualFold(script.Hostname(), rootHostname)) {
+		return origin + publicPath + file
+	}
+	if i := strings.LastIndex(file, "/"); i >= 0 {
+		fileDir := file[:i+1]
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if strings.HasSuffix(scriptDir, "/"+fileDir) {
+			base := strings.TrimSuffix(scriptDir, fileDir)
+			if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+				base += publicPath
+			}
+			return origin + base + file
+		}
+	} else {
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+			scriptDir += publicPath
+		}
+		return origin + scriptDir + file
+	}
+	return ""
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its
@@ -1408,6 +1589,43 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+// wsdlParser queues the service addresses, imported documents and HTTP binding
+// operations a WSDL document names.
+func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || (!strings.Contains(resp.Body, "wsdl") && !strings.Contains(resp.Body, "XMLSchema")) {
+		return
+	}
+	locations, ok := utils.WSDLLocations(resp.Body)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, location := range locations {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(location, source, "wsdl", "location", resp))
+	}
+	return
+}
+
+// soapServiceParser asks an ASP.NET (.asmx) or WCF (.svc) service for its
+// WSDL. A service can turn off the help page that points to its WSDL and
+// still serve ?wsdl.
+func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound || resp.IsRedirect() {
+		return
+	}
+	serviceURL := resp.Resp.Request.URL
+	if serviceURL.RawQuery != "" {
+		return
+	}
+	if !utils.IsSOAPServicePath(serviceURL.Path) {
+		return
+	}
+	wsdlURL := *serviceURL
+	wsdlURL.RawQuery = "wsdl"
+	wsdlURL.Fragment = ""
+	return []*navigation.Request{navigation.NewNavigationRequestURLFromResponse(wsdlURL.String(), serviceURL.String(), "wsdl", "service", resp)}
+}
+
 // A WebSocket URL is a URL a script builds, and the URL standard writes the
 // query of one as UTF-8 whatever charset the page that carried the script was
 // served in, so it takes the script path and not the document one.
@@ -1462,6 +1680,10 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 	// A response with no declared type is sniffed, not skipped -- see
 	// isTextualResponse.
 	if !isTextualResponse(resp) {
+		return
+	}
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
 		return
 	}
 
