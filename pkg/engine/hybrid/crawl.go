@@ -362,7 +362,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 			response = resp
 		}
 
-		if parse && !c.StopForBlock(httpresp, e.Request.URL) {
+		if parse && !c.StopForBlock(httpresp, e.Request.URL) && !c.SkipPageParse(request, resp) {
 			navigationRequests := c.Options.Parser.ParseResponse(resp)
 			if !matchOriginalURL {
 				// the main document is observed once the visit is over
@@ -678,7 +678,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		responseCopy.Body = bodyBuilder.String()
 
 		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(htmlBuilder.String()))
-		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) {
+		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) && !c.SkipPageParse(request, &responseCopy) {
 			navigationRequests := c.Options.Parser.ParseResponse(&responseCopy)
 			enqueue(navigationRequests...)
 		}

@@ -1,0 +1,278 @@
+// Package classify decides what a response is: a page the crawl should parse,
+// or a document that only looks like one. An error template, a soft 404 and a
+// bot-protection challenge are all served as ordinary responses, and every
+// link they carry belongs to the error document rather than to the site, so
+// parsing them hands the crawl URLs nobody linked to.
+package classify
+
+import (
+	"net/http"
+	"strings"
+	"sync"
+)
+
+// Kind is what a response turned out to be.
+type Kind int
+
+const (
+	// KindPage is a document to crawl.
+	KindPage Kind = iota
+	// KindSoftNotFound is an error document served with a 2xx status, whose
+	// links belong to the error template.
+	KindSoftNotFound
+	// KindError is an error document served with an error status.
+	KindError
+	// KindChallenge is a bot-protection interstitial, not the page that was
+	// asked for.
+	KindChallenge
+	// KindLoginWall is a sign-in page: its links are the site's, its form is
+	// not something to submit.
+	KindLoginWall
+)
+
+func (k Kind) String() string {
+	switch k {
+	case KindPage:
+		return "page"
+	case KindSoftNotFound:
+		return "soft-404"
+	case KindError:
+		return "error"
+	case KindChallenge:
+		return "challenge"
+	case KindLoginWall:
+		return "login-wall"
+	}
+	return "unknown"
+}
+
+// Verdict is the classification of one response.
+type Verdict struct {
+	Kind Kind
+	// Reason names the evidence, such as "404" or "not found template of /x".
+	Reason string
+}
+
+// SkipParse reports whether the body of the response is an error document or a
+// challenge page whose links are not part of the site.
+func (v Verdict) SkipParse() bool {
+	switch v.Kind {
+	case KindSoftNotFound, KindError, KindChallenge:
+		return true
+	}
+	return false
+}
+
+// SkipForms reports whether the response is a sign-in page whose form should
+// not be submitted by the crawl.
+func (v Verdict) SkipForms() bool {
+	return v.Kind == KindLoginWall
+}
+
+// Input is the part of a response the classifier reads.
+type Input struct {
+	// URL is the URL that was requested, used to take the request out of the
+	// body before it is compared with an error template.
+	URL string
+	// StatusCode is the status the server answered with.
+	StatusCode int
+	// ContentType is the response Content-Type header.
+	ContentType string
+	// Header holds the response headers.
+	Header http.Header
+	// Body is the response body as text.
+	Body string
+}
+
+// Options configures a Classifier.
+type Options struct {
+	// MaxHosts is how many hosts keep a template set; the least recently seen
+	// host is dropped first. Zero uses DefaultMaxHosts.
+	MaxHosts int
+	// MaxTemplates is how many error templates one host keeps. Zero uses
+	// DefaultMaxTemplates.
+	MaxTemplates int
+	// HammingDistance is how far a body may sit from a stored template and
+	// still be one. Zero uses DefaultHammingDistance.
+	HammingDistance int
+	// MinTemplateTokens is the smallest normalized template, in tokens, that
+	// is worth remembering: a body shorter than this is too little to tell a
+	// template from a page. Zero uses DefaultMinTemplateTokens.
+	MinTemplateTokens int
+	// ScanLimit bounds the part of a body that is read for markers, in bytes.
+	// Zero uses DefaultScanLimit.
+	ScanLimit int
+}
+
+// Defaults for Options.
+const (
+	DefaultMaxHosts          = 2048
+	DefaultMaxTemplates      = 4
+	DefaultHammingDistance   = 8
+	DefaultMinTemplateTokens = 24
+	DefaultScanLimit         = 64 << 10
+)
+
+// Classifier classifies responses and learns the error templates of each host.
+// It is safe for concurrent use.
+type Classifier struct {
+	opts Options
+
+	mu    sync.Mutex
+	hosts map[string]*hostTemplates
+	order []string
+}
+
+// New returns a classifier configured by opts.
+func New(opts Options) *Classifier {
+	if opts.MaxHosts <= 0 {
+		opts.MaxHosts = DefaultMaxHosts
+	}
+	if opts.MaxTemplates <= 0 {
+		opts.MaxTemplates = DefaultMaxTemplates
+	}
+	if opts.HammingDistance <= 0 {
+		opts.HammingDistance = DefaultHammingDistance
+	}
+	if opts.MinTemplateTokens <= 0 {
+		opts.MinTemplateTokens = DefaultMinTemplateTokens
+	}
+	if opts.ScanLimit <= 0 {
+		opts.ScanLimit = DefaultScanLimit
+	}
+	return &Classifier{
+		opts:  opts,
+		hosts: make(map[string]*hostTemplates),
+	}
+}
+
+// Classify returns what in is. The evidence is read in the order that is
+// cheapest to trust: a bot-protection marker, then the status, then the body.
+func (c *Classifier) Classify(in Input) Verdict {
+	body := in.Body
+	if len(body) > c.opts.ScanLimit {
+		body = body[:c.opts.ScanLimit]
+	}
+	host := hostOf(in.URL)
+
+	if protection := challengeProtection(in, body); protection != "" {
+		return Verdict{Kind: KindChallenge, Reason: protection}
+	}
+
+	switch {
+	case in.StatusCode == http.StatusNotFound || in.StatusCode == http.StatusGone:
+		c.learn(host, in, body, KindError)
+		return Verdict{Kind: KindError, Reason: http.StatusText(in.StatusCode)}
+	case in.StatusCode >= 500 && in.StatusCode <= 599:
+		c.learn(host, in, body, KindError)
+		return Verdict{Kind: KindError, Reason: http.StatusText(in.StatusCode)}
+	case in.StatusCode == http.StatusUnauthorized:
+		return Verdict{Kind: KindLoginWall, Reason: "401"}
+	}
+
+	// A page whose own title says it is not there is a soft 404 even the first
+	// time it is seen; remembering it lets the next one be recognised from its
+	// shape rather than its words.
+	if phrase := notFoundPhrase(body); phrase != "" {
+		c.learn(host, in, body, KindSoftNotFound)
+		return Verdict{Kind: KindSoftNotFound, Reason: "not found page: " + phrase}
+	}
+	if phrase := errorPhrase(body); phrase != "" {
+		c.learn(host, in, body, KindError)
+		return Verdict{Kind: KindError, Reason: "error page: " + phrase}
+	}
+	if sample, ok := c.matchesTemplate(host, in, body); ok {
+		return Verdict{Kind: KindSoftNotFound, Reason: "error template of " + sample}
+	}
+	if loginWall(body) {
+		return Verdict{Kind: KindLoginWall, Reason: "sign-in form"}
+	}
+	return Verdict{Kind: KindPage}
+}
+
+// learn remembers the body of an error document for its host, so a later
+// response that carries the same document under a 2xx status is recognised
+// even when its words do not name the error.
+func (c *Classifier) learn(host string, in Input, body string, kind Kind) {
+	fp, tokens := fingerprint(in.URL, body)
+	if tokens < c.opts.MinTemplateTokens {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	templates := c.templatesLocked(host)
+	for i := range templates.items {
+		if templates.items[i].fp == fp {
+			return
+		}
+	}
+	if len(templates.items) >= c.opts.MaxTemplates {
+		templates.items = templates.items[1:]
+	}
+	templates.items = append(templates.items, template{fp: fp, sample: in.URL, kind: kind})
+}
+
+// matchesTemplate reports whether body carries a document the host already
+// served as an error.
+func (c *Classifier) matchesTemplate(host string, in Input, body string) (string, bool) {
+	fp, tokens := fingerprint(in.URL, body)
+	if tokens < c.opts.MinTemplateTokens {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	templates, ok := c.hosts[host]
+	if !ok {
+		return "", false
+	}
+	for i := range templates.items {
+		if hammingDistance(fp, templates.items[i].fp) <= c.opts.HammingDistance {
+			return templates.items[i].sample, true
+		}
+	}
+	return "", false
+}
+
+// templatesLocked returns the template set of host, making room for a new host
+// when the cache is full. The caller holds c.mu.
+func (c *Classifier) templatesLocked(host string) *hostTemplates {
+	if templates, ok := c.hosts[host]; ok {
+		return templates
+	}
+	if len(c.hosts) >= c.opts.MaxHosts {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.hosts, oldest)
+	}
+	templates := &hostTemplates{}
+	c.hosts[host] = templates
+	c.order = append(c.order, host)
+	return templates
+}
+
+// hostTemplates is what one host has taught the classifier.
+type hostTemplates struct {
+	items []template
+}
+
+// template is one error document of a host.
+type template struct {
+	fp     uint64
+	sample string
+	kind   Kind
+}
+
+// hostOf returns the host a URL belongs to, or the URL itself when it cannot be
+// parsed, so two unparseable URLs are never treated as one host.
+func hostOf(raw string) string {
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			rest = rest[:j]
+		}
+		if rest != "" {
+			return strings.ToLower(rest)
+		}
+	}
+	return raw
+}

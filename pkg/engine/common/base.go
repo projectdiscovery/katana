@@ -18,6 +18,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/common/classify"
 	"github.com/projectdiscovery/katana/pkg/engine/parser/files"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -68,6 +69,10 @@ type Shared struct {
 	hostBackoffs      *lru.Cache[string, *hostBackoff]
 	hostRateLimitInit sync.Map
 	blockWarned       sync.Map
+	// pageClassifier decides whether a response is a page to parse or an error
+	// document, and pageWarned holds the hosts it has already reported.
+	pageClassifier *classify.Classifier
+	pageWarned     *sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
 	// checkpoint records the crawl sessions for resuming, nil unless the
@@ -93,6 +98,8 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
+	shared.pageClassifier = classify.New(classify.Options{})
+	shared.pageWarned = newPageWarningMap()
 	if options.Options.KnownFiles != "" {
 		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
@@ -1192,6 +1199,13 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				return
 			}
 			if s.Options.Options.DisableRedirects && resp.IsRedirect() {
+				return
+			}
+			// An error document, a soft 404 and a challenge page carry links of
+			// their own template, not of the site: the page is reported, its
+			// links are not followed.
+			if s.SkipPageParse(req, resp) {
+				s.ObservePage(crawlSession, nil)
 				return
 			}
 
