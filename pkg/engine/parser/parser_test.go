@@ -783,6 +783,20 @@ func TestNextBuildManifestParser(t *testing.T) {
 		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
 	})
 
+	t.Run("basePath rewrites already carry it", func(t *testing.T) {
+		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
+		parsed, _ := urlutil.Parse("https://example.com/docs/_next/static/b1d/_buildManifest.js")
+		got := urls(nextBuildManifestParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: rewriteBody}))
+		require.Subset(t, got, []string{
+			"https://example.com/docs/about",
+			"https://example.com/docs/alias",
+			"https://example.com/docs/target",
+			"https://example.com/outside",
+			"https://example.com/plain",
+		}, "a basePath: false rewrite is outside the basePath")
+		require.NotContains(t, got, "https://example.com/docs/docs/alias")
+	})
+
 	t.Run("relative assetPrefix keeps routes at the root", func(t *testing.T) {
 		const assetBody = `self.__BUILD_MANIFEST=function(c){return{__rewrites:{afterFiles:[],beforeFiles:[{has:void 0,source:"/assets/_next/:path+",destination:"/_next/:path+"}],fallback:[]},"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]}}(c);`
 		parsed, _ := urlutil.Parse("https://example.com/assets/_next/static/b1d/_buildManifest.js")
