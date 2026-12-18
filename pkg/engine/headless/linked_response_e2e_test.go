@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,7 +122,10 @@ func TestCloseFromOnResultDoesNotHang(t *testing.T) {
 	site := linkedSite(t, served, &lock)
 
 	var crawler *headless.Headless
+	var callbackMu sync.Mutex
 	var closeOnce sync.Once
+	var inCallback atomic.Int32
+	var maxDepth atomic.Int32
 	closeDone := make(chan struct{})
 
 	//nolint:exhaustruct,exhaustruct_v5 // only the options under test matter
@@ -138,8 +142,19 @@ func TestCloseFromOnResultDoesNotHang(t *testing.T) {
 		HeadlessNoSandbox: true,
 		Silent:            true,
 		OnResult: func(_ output.Result) {
-			_ = crawler.Close()
-			closeOnce.Do(func() { close(closeDone) })
+			depth := inCallback.Add(1)
+			if depth > maxDepth.Load() {
+				maxDepth.Store(depth)
+			}
+			defer inCallback.Add(-1)
+
+			callbackMu.Lock()
+			defer callbackMu.Unlock()
+
+			closeOnce.Do(func() {
+				_ = crawler.Close()
+				close(closeDone)
+			})
 		},
 	})
 	require.NoError(t, err)
@@ -166,4 +181,6 @@ func TestCloseFromOnResultDoesNotHang(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("Headless.Crawl hung after Close was called from OnResult")
 	}
+
+	require.Equal(t, int32(1), maxDepth.Load(), "Close from OnResult must not re-enter OnResult")
 }

@@ -337,6 +337,7 @@ func TestCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 	l.mu.Unlock()
 
 	done := make(chan struct{})
+	var insideCallback atomic.Bool
 	bp.events.Add(1)
 	l.events.Add(1)
 	go func() {
@@ -345,7 +346,10 @@ func TestCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 			l.events.Done()
 			close(done)
 		}()
-		l.opts.RequestCallback(&output.Result{})
+		runEventLoop(func() {
+			insideCallback.Store(InCallback())
+			l.opts.RequestCallback(&output.Result{})
+		})
 	}()
 
 	select {
@@ -354,8 +358,52 @@ func TestCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 		t.Fatal("Launcher.Close deadlocked when called from RequestCallback")
 	}
 
+	require.True(t, insideCallback.Load(), "InCallback must be true inside runEventLoop")
+	require.False(t, InCallback(), "InCallback must be false outside runEventLoop")
 	require.Error(t, ctx.Err(), "Close should cancel the page context")
 	require.NotPanics(t, func() { l.Close() }, "a second Close must not panic")
 	require.NotPanics(t, func() { l.putPool(nil) }, "returning a slot after Close must not panic")
 	l.WaitEvents()
+}
+
+func TestLauncherCloseCancelsTrackedEventPages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	l, err := NewLauncher(LauncherOptions{MaxBrowsers: 1})
+	require.NoError(t, err)
+
+	// An event page (such as an adopted popup or a page mid-setup) is tracked
+	// in eventPages even when not in l.pages.
+	popup := &BrowserPage{launcher: l, cancel: cancel}
+	l.mu.Lock()
+	l.eventPages[popup] = struct{}{}
+	l.events.Add(1)
+	l.mu.Unlock()
+
+	go func() {
+		defer func() {
+			l.mu.Lock()
+			delete(l.eventPages, popup)
+			l.mu.Unlock()
+			l.events.Done()
+		}()
+		runEventLoop(func() { <-ctx.Done() })
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		l.Close()
+		l.WaitEvents()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("Launcher.Close and WaitEvents hung on tracked event page")
+	}
+
+	require.Error(t, ctx.Err(), "Close must cancel tracked event page context")
 }

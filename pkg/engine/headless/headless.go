@@ -9,8 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lmittmann/tint"
@@ -26,6 +28,11 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 )
+
+type activeCrawler interface {
+	Close()
+	WaitEvents()
+}
 
 type Headless struct {
 	logger  *slog.Logger
@@ -47,7 +54,7 @@ type Headless struct {
 	hooks Hooks
 
 	mu             sync.Mutex
-	activeCrawlers map[*crawler.Crawler]struct{}
+	activeCrawlers map[activeCrawler]struct{}
 	blockWarned    sync.Map
 
 	// fetchMu keeps recording a fetched row and dropping its held found row
@@ -65,7 +72,7 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 	headless := &Headless{
 		logger:         logger,
 		options:        options,
-		activeCrawlers: make(map[*crawler.Crawler]struct{}),
+		activeCrawlers: make(map[activeCrawler]struct{}),
 		domainPages:    &sync.Map{},
 	}
 	if options.Options.FilterSimilar {
@@ -91,9 +98,51 @@ func (h *Headless) writeResult(result *output.Result) error {
 		return err
 	}
 	if h.options.Options.OnResult != nil {
-		h.options.Options.OnResult(*result)
+		callOnResult(h.options.Options.OnResult, *result)
 	}
 	return nil
+}
+
+var resultCallbackEntry atomic.Uintptr
+
+//go:noinline
+func callOnResult(fn types.OnResultCallback, result output.Result) {
+	if resultCallbackEntry.Load() == 0 {
+		var pcs [1]uintptr
+		if n := runtime.Callers(1, pcs[:]); n > 0 {
+			frame, _ := runtime.CallersFrames(pcs[:n]).Next()
+			if frame.Entry != 0 {
+				resultCallbackEntry.Store(frame.Entry)
+			}
+		}
+	}
+	fn(result)
+}
+
+func inResultCallback() bool {
+	target := resultCallbackEntry.Load()
+	if target == 0 {
+		return false
+	}
+	pcs := make([]uintptr, 64)
+	for {
+		n := runtime.Callers(2, pcs)
+		if n < len(pcs) {
+			pcs = pcs[:n]
+			break
+		}
+		pcs = make([]uintptr, len(pcs)*2)
+	}
+	frames := runtime.CallersFrames(pcs)
+	for {
+		frame, more := frames.Next()
+		if frame.Entry == target {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // dropCustomHeaders removes the -H values Chrome sent from the recorded
@@ -408,7 +457,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	}
 	h.mu.Lock()
 	if h.activeCrawlers == nil {
-		h.activeCrawlers = make(map[*crawler.Crawler]struct{})
+		h.activeCrawlers = make(map[activeCrawler]struct{})
 	}
 	h.activeCrawlers[headlessCrawler] = struct{}{}
 	h.mu.Unlock()
@@ -417,11 +466,11 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	// crawl's held found rows (LIFO), so responses reported while closing pages
 	// are handled first and Crawl delivers all rows before returning.
 	defer func() {
+		headlessCrawler.Close()
+		headlessCrawler.WaitEvents()
 		h.mu.Lock()
 		delete(h.activeCrawlers, headlessCrawler)
 		h.mu.Unlock()
-		headlessCrawler.Close()
-		headlessCrawler.WaitEvents()
 	}()
 
 	if err = headlessCrawler.Crawl(URL); err != nil {
@@ -432,7 +481,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 
 func (h *Headless) Close() error {
 	h.mu.Lock()
-	crawlers := make([]*crawler.Crawler, 0, len(h.activeCrawlers))
+	crawlers := make([]activeCrawler, 0, len(h.activeCrawlers))
 	for c := range h.activeCrawlers {
 		crawlers = append(crawlers, c)
 	}
@@ -442,11 +491,24 @@ func (h *Headless) Close() error {
 		c.Close()
 	}
 
-	h.flushFound()
-
 	if h.debugger != nil {
 		h.debugger.Close()
 	}
+
+	// When Close is called from OnResult or a browser event callback, skip
+	// waiting on callbacks and flushing held rows here: waiting would deadlock
+	// on the calling callback, and flushing would re-enter OnResult while the
+	// caller holds a lock or sync.Once. Crawl unwinds after Close and flushes
+	// held rows in releaseCrawlFound once the callback returns.
+	if browser.InCallback() || inResultCallback() {
+		return nil
+	}
+
+	for _, c := range crawlers {
+		c.WaitEvents()
+	}
+
+	h.flushFound()
 	return nil
 }
 

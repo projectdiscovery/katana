@@ -17,11 +17,12 @@ import (
 // The browser can report a response after the crawl ends, until its pages are
 // closed. Rows added after flush are written at once, so none is lost.
 type foundRows struct {
-	mu      sync.Mutex
-	rows    []*output.Result
-	keys    []string
-	index   map[string]int
-	flushed bool
+	mu        sync.Mutex
+	rows      []*output.Result
+	keys      []string
+	index     map[string]int
+	flushed   bool
+	flushDone chan struct{}
 	// write writes the rows whose URL the browser did not fetch.
 	write func(rows []*output.Result)
 	// key identifies the row for removal when the URL is fetched.
@@ -99,21 +100,29 @@ func (f *foundRows) remove(key string) {
 	delete(f.index, key)
 }
 
-// flush writes the held rows and makes later adds write at once.
+// flush writes the held rows and makes later adds write at once. A concurrent
+// caller waits until the first write finishes before returning.
 func (f *foundRows) flush() {
 	f.mu.Lock()
 	if f.flushed {
+		done := f.flushDone
 		f.mu.Unlock()
+		if done != nil {
+			<-done
+		}
 
 		return
 	}
 	f.flushed = true
+	done := make(chan struct{})
+	f.flushDone = done
 	rows := f.rows
 	f.rows = nil
 	f.keys = nil
 	f.index = nil
 	f.mu.Unlock()
 
+	defer close(done)
 	if len(rows) > 0 {
 		f.write(rows)
 	}

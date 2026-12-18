@@ -4,6 +4,8 @@ package headless
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -390,15 +392,27 @@ func TestConcurrentSeedsFetchRemovesHeldFoundRow(t *testing.T) {
 	require.Empty(t, crawl.foundByScope)
 }
 
-// Calling Headless.Close from OnResult during a found-row flush must not
-// deadlock on fetchMu when another active crawl also has held rows.
+// Calling Headless.Close from a lock-guarded OnResult during a found-row flush
+// must not deadlock or re-enter OnResult when another active crawl has held rows.
 func TestWriteUnfetchedOnResultCloseDoesNotDeadlock(t *testing.T) {
 	t.Parallel()
 
 	crawl := newTestHeadless(t, false, false)
 	writer := new(recordingWriter)
 	crawl.options.OutputWriter = writer
+
+	var mu sync.Mutex
+	var inCallback atomic.Int32
+	var maxDepth atomic.Int32
 	crawl.options.Options.OnResult = func(_ output.Result) {
+		depth := inCallback.Add(1)
+		if depth > maxDepth.Load() {
+			maxDepth.Store(depth)
+		}
+		defer inCallback.Add(-1)
+
+		mu.Lock()
+		defer mu.Unlock()
 		_ = crawl.Close()
 	}
 
@@ -416,8 +430,167 @@ func TestWriteUnfetchedOnResultCloseDoesNotDeadlock(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("Headless.Close deadlocked on fetchMu when called from OnResult during flush")
+		t.Fatal("Headless.Close deadlocked when called from lock-guarded OnResult during flush")
 	}
 
-	require.ElementsMatch(t, []string{siteBase + "/one", siteBase + "/two"}, writer.urls)
+	require.Equal(t, int32(1), maxDepth.Load(), "Close from OnResult must not re-enter OnResult")
+	require.Equal(t, []string{siteBase + "/one"}, writer.urls)
+
+	// Releasing seed2 delivers its held row after the outer OnResult returned.
+	crawl.releaseCrawlFound("", seed2)
+	require.Equal(t, []string{siteBase + "/one", siteBase + "/two"}, writer.urls)
+}
+
+// Calling Headless.Close from OnResult guarded by sync.Once (or a mutex) when
+// held found rows exist must not re-enter OnResult or hang.
+func TestCloseFromOnResultWithOnceDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	var stopOnce sync.Once
+	var inCallback atomic.Int32
+	var maxDepth atomic.Int32
+	crawl.options.Options.OnResult = func(_ output.Result) {
+		depth := inCallback.Add(1)
+		if depth > maxDepth.Load() {
+			maxDepth.Store(depth)
+		}
+		defer inCallback.Add(-1)
+
+		stopOnce.Do(func() {
+			_ = crawl.Close()
+		})
+	}
+
+	held := crawl.newCrawlFound("")
+	held.add([]*output.Result{foundRow(siteBase + "/held")})
+
+	done := make(chan struct{})
+	go func() {
+		require.NoError(t, crawl.writeResult(fetchedRow(t, siteBase+"/fetched")))
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Headless.Close deadlocked when called from sync.Once-guarded OnResult")
+	}
+
+	require.Equal(t, int32(1), maxDepth.Load(), "Close from OnResult must not re-enter OnResult")
+	require.Equal(t, []string{siteBase + "/fetched"}, writer.urls)
+
+	// Unwinding Crawl flushes held rows cleanly after OnResult returns.
+	crawl.releaseCrawlFound("", held)
+	require.Equal(t, []string{siteBase + "/fetched", siteBase + "/held"}, writer.urls)
+}
+
+type stubActiveCrawler struct {
+	closed    chan struct{}
+	events    sync.WaitGroup
+	closeOnce sync.Once
+}
+
+func (s *stubActiveCrawler) Close() {
+	s.closeOnce.Do(func() { close(s.closed) })
+}
+
+func (s *stubActiveCrawler) WaitEvents() {
+	s.events.Wait()
+}
+
+// External Headless.Close (such as Ctrl+C) must wait for in-flight page event
+// callbacks to finish before flushing held found rows and returning.
+func TestExternalCloseWaitsForInFlightCallbackBeforeFlushing(t *testing.T) {
+	t.Parallel()
+
+	crawl := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	crawl.options.OutputWriter = writer
+
+	held := crawl.newCrawlFound("")
+	held.add([]*output.Result{foundRow(siteBase + "/in-flight"), foundRow(siteBase + "/unfetched")})
+
+	stub := &stubActiveCrawler{closed: make(chan struct{})}
+	stub.events.Add(1)
+	crawl.mu.Lock()
+	crawl.activeCrawlers = map[activeCrawler]struct{}{stub: {}}
+	crawl.mu.Unlock()
+
+	callbackDone := make(chan struct{})
+	go func() {
+		defer stub.events.Done()
+		defer close(callbackDone)
+		<-stub.closed
+		// Simulate a response callback finishing registerFetched + writeResult
+		// right as Close cancels the page.
+		time.Sleep(20 * time.Millisecond)
+		if crawl.registerFetched("", siteBase+"/in-flight") {
+			_ = crawl.writeResult(fetchedRow(t, siteBase+"/in-flight"))
+		}
+	}()
+
+	require.NoError(t, crawl.Close())
+
+	select {
+	case <-callbackDone:
+	default:
+		t.Fatal("external Headless.Close returned before in-flight callback finished")
+	}
+
+	require.ElementsMatch(t, []string{siteBase + "/in-flight", siteBase + "/unfetched"}, writer.urls)
+	for _, r := range writer.results {
+		if r.Request.URL == siteBase+"/in-flight" {
+			require.NotNil(t, r.Response, "in-flight fetched URL must keep its response")
+		}
+	}
+}
+
+// A second flush must wait until the first flush's write finishes before
+// returning, so external Close does not return while output is still writing.
+func TestConcurrentFlushWaitsForFirstWriteToFinish(t *testing.T) {
+	t.Parallel()
+
+	inWrite := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	var writeFinished atomic.Bool
+
+	held := newFoundRows(func(_ []*output.Result) {
+		close(inWrite)
+		<-releaseWrite
+		writeFinished.Store(true)
+	})
+	held.add([]*output.Result{foundRow(siteBase + "/one")})
+
+	firstDone := make(chan struct{})
+	go func() {
+		held.flush()
+		close(firstDone)
+	}()
+	<-inWrite
+
+	secondDone := make(chan struct{})
+	go func() {
+		held.flush()
+		close(secondDone)
+	}()
+
+	select {
+	case <-secondDone:
+		t.Fatal("second flush returned while first write was still in progress")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseWrite)
+	<-firstDone
+
+	select {
+	case <-secondDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second flush did not return after first write finished")
+	}
+	require.True(t, writeFinished.Load())
 }
