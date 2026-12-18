@@ -2,6 +2,7 @@ package common
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -103,4 +104,29 @@ func TestReleaseCheckpointKeepsTheURLsOfFinishedSeeds(t *testing.T) {
 
 	require.Equal(t, []string{"https://a.example/seen"}, s.FinishedVisited(),
 		"what a finished seed saw is still seen; a seed that stopped early is not finished")
+}
+
+func TestCheckpointPreservesMethodScopedVisitedKeys(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+	q := newTestQueue(t)
+	shared.trackSession("https://example.com", q)
+	shared.sessionReady(q)
+
+	putReq := &navigation.Request{Method: http.MethodPut, URL: "https://example.com/item", Depth: 1}
+	shared.Enqueue(q, putReq)
+
+	states := shared.Checkpoint()
+	saved := states["https://example.com"]
+	require.NotNil(t, saved)
+	require.Contains(t, saved.Visited, "PUT https://example.com/item:")
+
+	// After restoring into a fresh Shared, PUT must be marked visited while POST remains unvisited.
+	resumed, _ := newTestShared(2)
+	resumed.EnableCheckpoint()
+	resumedQ := newTestQueue(t)
+	resumed.restoreSeed(resumedQ, saved)
+	require.True(t, resumed.Options.UniqueFilter.HasURL(resumed.uniqueKey(putReq)))
+	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/item", Depth: 1}
+	require.False(t, resumed.Options.UniqueFilter.HasURL(resumed.uniqueKey(postReq)))
 }
