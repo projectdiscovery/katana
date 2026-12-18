@@ -21,7 +21,7 @@ var (
 	// Next adds this rewrite when a relative assetPrefix differs from basePath
 	nextManifestAssetPrefixRewriteRegex = regexp.MustCompile(`["']?source["']?\s*:\s*["']([^"']*)/_next/:path\+["']\s*,\s*["']?destination["']?\s*:\s*["']([^"']*)/_next/:path\+["']`)
 	nextManifestRewriteParamRegex       = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
-	nextManifestRewriteHasParamRegex    = regexp.MustCompile(`\(\?(?:P?<)([A-Za-z_][A-Za-z0-9_]*)>|["']?key["']?\s*:\s*["']([A-Za-z_][A-Za-z0-9_]*)["']`)
+	nextManifestRewriteHasParamRegex    = regexp.MustCompile(`\(\?(?:P?(?:<|\\+u003[cC]))([A-Za-z_][A-Za-z0-9_]*)(?:>|\\+u003[eE])|["']?key["']?\s*:\s*["']([A-Za-z_][A-Za-z0-9_]*)["']`)
 )
 
 // nextInternalPages are Next.js page wrappers, not routes a server answers.
@@ -71,27 +71,32 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
 	// backreference such as $1 is a pattern in an absolute destination or when
 	// the source capturing it is a pattern, not a literal path such as /give/$5
-	hasParams := map[string]bool{}
-	for _, match := range nextManifestRewriteHasParamRegex.FindAllStringSubmatch(body, -1) {
-		for _, name := range match[1:] {
-			if name != "" {
-				hasParams[name] = true
-			}
-		}
-	}
 	var lastSource string
 	var lastSourceParams map[string]bool
-	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatch(body, -1) {
-		value := match[2] + match[3]
+	var hasParams map[string]bool
+	var rewriteEnd int
+	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1) {
+		if match[0] >= rewriteEnd {
+			rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, match[0])
+			lastSource = ""
+			lastSourceParams = nil
+		}
+		key := body[match[2]:match[3]]
+		value := ""
+		if match[4] >= 0 {
+			value = body[match[4]:match[5]]
+		} else if match[6] >= 0 {
+			value = body[match[6]:match[7]]
+		}
 		path := nextManifestRewritePath(value)
-		if match[1] == "source" {
+		if key == "source" {
 			lastSource = path
 			lastSourceParams = nextManifestRewriteParamSet(path)
 		}
-		if nextManifestRewriteQueryHasParam(value, lastSourceParams, hasParams) {
+		if nextManifestRewriteQueryHasParam(value, lastSource != "", lastSourceParams, hasParams) {
 			continue
 		}
-		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (match[1] == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
+		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
 			continue
 		}
 		if !strings.ContainsAny(path, ":(*") {
@@ -105,6 +110,75 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 		}
 	}
 	return routes, assets
+}
+
+// nextManifestRewriteObject returns the end of the rewrite object containing
+// pos and the has condition names in that object. searchFrom is just after the
+// previous rewrite object, so each object is scanned once.
+func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[string]bool) {
+	var stack []int
+	i := searchFrom
+	for ; i < pos && i < len(body); i++ {
+		switch body[i] {
+		case '"', '\'', '`':
+			i = nextManifestStringEnd(body, i) - 1
+		case '{':
+			stack = append(stack, i)
+		case '}':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	if len(stack) == 0 {
+		return pos, nil
+	}
+	start := stack[len(stack)-1]
+	depth := len(stack)
+	for ; i < len(body); i++ {
+		switch body[i] {
+		case '"', '\'', '`':
+			i = nextManifestStringEnd(body, i) - 1
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth < len(stack) {
+				end := i + 1
+				return end, nextManifestRewriteHasParams(body[start:end])
+			}
+		}
+	}
+	return len(body), nextManifestRewriteHasParams(body[start:])
+}
+
+func nextManifestStringEnd(body string, start int) int {
+	quote := body[start]
+	for i := start + 1; i < len(body); i++ {
+		if body[i] == '\\' {
+			i++
+			continue
+		}
+		if body[i] == quote {
+			return i + 1
+		}
+	}
+	return len(body)
+}
+
+func nextManifestRewriteHasParams(body string) map[string]bool {
+	var params map[string]bool
+	for _, match := range nextManifestRewriteHasParamRegex.FindAllStringSubmatch(body, -1) {
+		for _, name := range match[1:] {
+			if name != "" {
+				if params == nil {
+					params = map[string]bool{}
+				}
+				params[name] = true
+			}
+		}
+	}
+	return params
 }
 
 func nextManifestRewritePath(value string) string {
@@ -123,10 +197,11 @@ func nextManifestRewritePath(value string) string {
 }
 
 // nextManifestRewriteQueryHasParam reports whether a rewrite query string has
-// a :param placeholder named by the source, a has condition, or a query
-// delimiter when the source is hoisted. A colon in an embedded URL scheme, a
-// time value or literal text such as site:example.com is literal.
-func nextManifestRewriteQueryHasParam(value string, sourceParams, hasParams map[string]bool) bool {
+// a :param placeholder named by the source or a has condition. For a hoisted
+// source whose pattern is unknown, a colon at a query delimiter or after
+// punctuation is treated as a placeholder. A colon in an embedded URL scheme,
+// a time value or literal text such as site:example.com is literal.
+func nextManifestRewriteQueryHasParam(value string, sourceKnown bool, sourceParams, hasParams map[string]bool) bool {
 	start := strings.IndexByte(value, '?')
 	if start < 0 {
 		return false
@@ -139,6 +214,9 @@ func nextManifestRewriteQueryHasParam(value string, sourceParams, hasParams map[
 		name := query[match[2]:match[3]]
 		if sourceParams[name] || hasParams[name] {
 			return true
+		}
+		if sourceKnown {
+			continue
 		}
 		if match[0] == 0 {
 			return true

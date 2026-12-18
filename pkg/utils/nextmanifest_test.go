@@ -80,6 +80,24 @@ func TestParseNextBuildManifest(t *testing.T) {
 		require.Equal(t, []string{"/", "/home", "/specific", "/paged"}, routes)
 	})
 
+	t.Run("has conditions stay scoped to their rewrite", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{has:[{type:"query",key:"page"}],source:"/blog",destination:"/blog?page=:page"},{has:[{type:"header",key:"x-authorized",value:"(?<authorized>yes|true)"}],source:"/home",destination:"/dashboard?ref=post_:authorized"},{source:"/lookup",destination:"https://example.com/lookup?filter=type:page"},{source:"/posts",destination:"https://example.com/posts?ref=post:authorized"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		routes, _ := ParseNextBuildManifest(body)
+		require.ElementsMatch(t, []string{"/", "/blog", "/home", "/lookup", "https://example.com/lookup?filter=type:page", "/posts", "https://example.com/posts?ref=post:authorized"}, routes)
+	})
+
+	t.Run("escaped has captures filter query placeholders", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{has:[{type:"header",key:"x-authorized",value:"(?\u003Cauthorized\u003Eyes|true)"}],source:"/home",destination:"/dashboard?ref=post_:authorized"},{has:[{type:"header",key:"x-lower",value:"(?\u003clower\u003eyes|true)"}],source:"/lower",destination:"/lower?ref=post_:lower"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		routes, _ := ParseNextBuildManifest(body)
+		require.Equal(t, []string{"/", "/home", "/lower"}, routes)
+	})
+
+	t.Run("literal query colons stay in known routes", func(t *testing.T) {
+		body := `self.__BUILD_MANIFEST={__rewrites:{beforeFiles:[{source:"/dns",destination:"/dns?host=fe80::cafe"},{source:"/old/:id",destination:"/v6?host=fe80::cafe"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]};`
+		routes, _ := ParseNextBuildManifest(body)
+		require.ElementsMatch(t, []string{"/", "/dns", "/dns?host=fe80::cafe", "/v6?host=fe80::cafe"}, routes)
+	})
+
 	t.Run("hoisted rewrite source filters query placeholders", func(t *testing.T) {
 		body := `self.__BUILD_MANIFEST=function(a){return{__rewrites:{beforeFiles:[{source:a,destination:"/new?slug=:slug"}],afterFiles:[],fallback:[]},"/":["static/chunks/a.js"]}}("/old/:slug");`
 		routes, _ := ParseNextBuildManifest(body)
