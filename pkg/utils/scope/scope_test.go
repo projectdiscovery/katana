@@ -265,3 +265,30 @@ func TestValidateRootWithoutDomainName(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateCustomFieldScopeNoFallthrough(t *testing.T) {
+	tests := []struct {
+		name       string
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"ip seed non-matching regex", `^example\.com$`, "http://127.0.0.1/", "127.0.0.1", false},
+		{"ip seed matching regex", `^127\.0\.0\.1$`, "http://127.0.0.1/", "127.0.0.1", true},
+		{"malformed root non-matching regex", `^example\.com$`, "https://other.com/", "", false},
+		{"domain non-matching regex", `^api\.example\.com$`, "https://example.com/", "example.com", false},
+		{"domain matching regex", `^api\.example\.com$`, "https://api.example.com/", "example.com", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, err := url.Parse(tt.target)
+			require.NoError(t, err)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}
