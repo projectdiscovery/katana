@@ -18,6 +18,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/common/classify"
 	"github.com/projectdiscovery/katana/pkg/engine/parser/files"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -68,6 +69,10 @@ type Shared struct {
 	hostBackoffs      *lru.Cache[string, *hostBackoff]
 	hostRateLimitInit sync.Map
 	blockWarned       sync.Map
+	// pageClassifier decides whether a response is a page to parse or an error
+	// document, and pageWarned holds the hosts it has already reported.
+	pageClassifier *classify.Classifier
+	pageWarned     *sync.Map
 	// knownFilesClient is the http client used for robots.txt and sitemap.xml
 	knownFilesClient *retryablehttp.Client
 	// checkpoint records the crawl sessions for resuming, nil unless the
@@ -93,6 +98,8 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
+	shared.pageClassifier = classify.New(classify.Options{})
+	shared.pageWarned = newPageWarningMap()
 	if options.Options.KnownFiles != "" {
 		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
@@ -1164,6 +1171,15 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				s.RecordSuccess(respHost)
 			}
 
+			// Classify before the result is written: a sign-in page's form is
+			// not part of what the crawl found, so it never reaches the output.
+			var verdict classify.Verdict
+			if resp != nil {
+				verdict = s.PageVerdict(req, resp)
+				if verdict.SkipForms() {
+					resp.Forms = nil
+				}
+			}
 			if inScope {
 				s.Output(req, resp, err)
 			}
@@ -1194,14 +1210,47 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 			if s.Options.Options.DisableRedirects && resp.IsRedirect() {
 				return
 			}
+			// An error document, a soft 404 and a challenge page carry links of
+			// their own template, not of the site: the page is reported, its
+			// links are not followed.
+			skip, wsdlOnly := s.PageParsePlan(req, resp, verdict)
+			if skip {
+				s.warnPageVerdict(RespondingHost(resp.Resp, req.URL), verdict)
+			}
+			if skip && !wsdlOnly {
+				s.ObservePage(crawlSession, nil)
+				return
+			}
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
+			if wsdlOnly {
+				navigationRequests = wsdlProbes(navigationRequests)
+			}
 			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
 		}()
 	}
 	wg.Wait()
 	return crawlSession.Err()
+}
+
+// wsdlProbes keeps the requests that ask a service for its WSDL, which is the
+// only request an error document of a .asmx or .svc URL still carries.
+func wsdlProbes(requests []*navigation.Request) []*navigation.Request {
+	kept := make([]*navigation.Request, 0, len(requests))
+	for _, nr := range requests {
+		if nr == nil {
+			continue
+		}
+		parsed, err := url.Parse(nr.URL)
+		if err != nil {
+			continue
+		}
+		if _, ok := parsed.Query()["wsdl"]; ok {
+			kept = append(kept, nr)
+		}
+	}
+	return kept
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

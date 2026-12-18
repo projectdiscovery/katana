@@ -1,0 +1,107 @@
+package standard
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"testing"
+
+	"github.com/projectdiscovery/katana/pkg/output"
+	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// crawlFetched crawls srv from its root with a small depth and returns the
+// request URIs the server was asked for, in the order they were requested.
+func crawlFetched(t *testing.T, srv *httptest.Server, depth int) {
+	t.Helper()
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:     depth,
+		FieldScope:   "rdn",
+		BodyReadSize: math.MaxInt,
+		Timeout:      5,
+		Retries:      1,
+		Concurrency:  1,
+		Parallelism:  1,
+		RateLimit:    150,
+		Strategy:     "breadth-first",
+		Silent:       true,
+		OnResult:     func(r output.Result) {},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	require.NoError(t, crawler.Crawl(srv.URL))
+}
+
+// A site that answers an unknown path with 200 and a "not found" template that
+// carries the requested path links back into the crawler: the template names a
+// search URL built from the path that was asked for, so every template page
+// parsed hands the crawl a URL nobody linked to. The page that was requested is
+// still reported, its template's links are not followed.
+func TestCrawlDoesNotFollowTheLinksOfASoftNotFoundTemplate(t *testing.T) {
+	const template = `<html><head><title>Page not found</title></head><body>` +
+		`<h1>Page not found</h1><p>Nothing here: %s</p><a href="/search?q=%s">Search</a></body></html>`
+
+	var mu sync.Mutex
+	var fetched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/":
+			_, _ = fmt.Fprint(w, `<html><body><a href="/a">a</a><a href="/gone">gone</a></body></html>`)
+		case "/a":
+			_, _ = fmt.Fprint(w, `<html><body><h1>a</h1></body></html>`)
+		default:
+			_, _ = fmt.Fprintf(w, template, r.URL.Path, url.QueryEscape(r.URL.Path))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	crawlFetched(t, srv, 3)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/", "/a", "/gone"}, fetched,
+		"the unknown path is requested and reported, the search URL its template names is not")
+}
+
+// A page that answers 404 is an error document. Its links belong to the error
+// template, not to the site, so a crawl that reports the missing URL does not
+// go on to request what the error page links to.
+func TestCrawlDoesNotFollowTheLinksOfANotFoundPage(t *testing.T) {
+	var mu sync.Mutex
+	var fetched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/":
+			_, _ = fmt.Fprint(w, `<html><body><a href="/missing">missing</a></body></html>`)
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `<html><body><h1>Not Found</h1><a href="/from-error-page">help</a></body></html>`)
+		default:
+			_, _ = fmt.Fprint(w, `<html><body>real page</body></html>`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	crawlFetched(t, srv, 3)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/", "/missing"}, fetched,
+		"the missing URL is requested and reported, what its error document links to is not")
+}
