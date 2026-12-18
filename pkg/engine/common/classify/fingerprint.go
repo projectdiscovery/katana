@@ -33,16 +33,44 @@ func fingerprint(requestURL, body string) (uint64, int) {
 	return similarity.SimHash64(features), len(tokens)
 }
 
+// tokenPunctuation is what a token may carry around a path it echoes.
+const tokenPunctuation = ".,;:!?\"'()[]{}<>`"
+
+// minInlineRequest is the shortest spelling of the request that is taken out
+// wherever it appears rather than only as a whole token.
+const minInlineRequest = 4
+
 // templateText is the body as a template: lower cased, with the URL that was
 // requested taken out wherever the document repeats it, and with runs of
 // whitespace collapsed so indentation does not change the fingerprint.
 func templateText(requestURL, body string) string {
 	text := strings.ToLower(body)
+	short := make(map[string]struct{})
 	for _, needle := range requestForms(requestURL) {
 		if needle == "" {
 			continue
 		}
-		text = strings.ReplaceAll(text, strings.ToLower(needle), " ")
+		needle = strings.ToLower(needle)
+		// a long spelling is taken out wherever it appears, which is how a path
+		// echoed inside an attribute or a sentence goes; a short one, such as a
+		// one-letter path, is a substring of half the document, so it is taken
+		// out only as a token of its own
+		if len(needle) >= minInlineRequest {
+			text = strings.ReplaceAll(text, needle, " ")
+			continue
+		}
+		short[needle] = struct{}{}
+	}
+	if len(short) > 0 {
+		fields := strings.Fields(text)
+		for i, field := range fields {
+			// a path echoed inside a sentence carries the punctuation around
+			// it, which is not part of the path
+			if _, ok := short[strings.Trim(field, tokenPunctuation)]; ok {
+				fields[i] = ""
+			}
+		}
+		text = strings.Join(fields, " ")
 	}
 	return collapseSpaces(text)
 }
@@ -55,23 +83,20 @@ func requestForms(requestURL string) []string {
 	if err != nil || parsed.Path == "" {
 		return []string{requestURL}
 	}
-	forms := []string{requestURL, parsed.Path, parsed.RequestURI(), parsed.EscapedPath()}
+	forms := []string{
+		requestURL,
+		parsed.Path,
+		parsed.RequestURI(),
+		parsed.EscapedPath(),
+		// an error page that echoes the request puts it in a link, where the
+		// path is percent-encoded whether or not the request carried a query
+		url.QueryEscape(parsed.Path),
+		url.QueryEscape(parsed.RequestURI()),
+	}
 	if parsed.RawQuery != "" {
-		forms = append(forms, "?"+parsed.RawQuery, url.QueryEscape(parsed.RequestURI()), url.QueryEscape(parsed.Path))
+		forms = append(forms, "?"+parsed.RawQuery)
 	}
-	// the path is what a template echoes, and a short path such as "/a" is a
-	// substring of half the document; the form is only used when it is long
-	// enough to be the request rather than a letter.
-	kept := forms[:0]
-	for _, form := range forms {
-		if len(form) >= 4 {
-			kept = append(kept, form)
-		}
-	}
-	if len(kept) == 0 {
-		return []string{requestURL}
-	}
-	return kept
+	return forms
 }
 
 // collapseSpaces replaces every run of whitespace with a single space.

@@ -461,6 +461,11 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		return
 	}
 
+	if c.SkipPageParse(req, resp) {
+		c.ObservePage(crawlSession, nil)
+		return
+	}
+
 	navigationRequests := c.Options.Parser.ParseResponse(resp)
 	c.ObservePage(crawlSession, navigationRequests)
 	c.Enqueue(crawlSession.Queue, navigationRequests...)

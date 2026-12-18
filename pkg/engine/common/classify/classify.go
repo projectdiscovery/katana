@@ -7,6 +7,7 @@ package classify
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -160,14 +161,11 @@ func (c *Classifier) Classify(in Input) Verdict {
 	}
 
 	switch {
-	case in.StatusCode == http.StatusNotFound || in.StatusCode == http.StatusGone:
-		c.learn(host, in, body, KindError)
-		return Verdict{Kind: KindError, Reason: http.StatusText(in.StatusCode)}
-	case in.StatusCode >= 500 && in.StatusCode <= 599:
-		c.learn(host, in, body, KindError)
-		return Verdict{Kind: KindError, Reason: http.StatusText(in.StatusCode)}
 	case in.StatusCode == http.StatusUnauthorized:
 		return Verdict{Kind: KindLoginWall, Reason: "401"}
+	case isErrorStatus(in.StatusCode):
+		c.learn(host, in, body, KindError)
+		return Verdict{Kind: KindError, Reason: statusReason(in.StatusCode)}
 	}
 
 	// A page whose own title says it is not there is a soft 404 even the first
@@ -188,6 +186,24 @@ func (c *Classifier) Classify(in Input) Verdict {
 		return Verdict{Kind: KindLoginWall, Reason: "sign-in form"}
 	}
 	return Verdict{Kind: KindPage}
+}
+
+// isErrorStatus reports whether the status itself says the response is an error
+// document rather than the page that was asked for. 401 is a sign-in wall and
+// 429 is throttling, which the crawl answers with a backoff instead.
+func isErrorStatus(status int) bool {
+	if status == http.StatusUnauthorized || status == http.StatusTooManyRequests {
+		return false
+	}
+	return status >= 400 && status <= 599
+}
+
+// statusReason names the status an error document answered with.
+func statusReason(status int) string {
+	if text := http.StatusText(status); text != "" {
+		return text
+	}
+	return "status " + strconv.Itoa(status)
 }
 
 // learn remembers the body of an error document for its host, so a later
@@ -225,6 +241,7 @@ func (c *Classifier) matchesTemplate(host string, in Input, body string) (string
 	if !ok {
 		return "", false
 	}
+	c.touchLocked(host)
 	for i := range templates.items {
 		if hammingDistance(fp, templates.items[i].fp) <= c.opts.HammingDistance {
 			return templates.items[i].sample, true
@@ -237,6 +254,7 @@ func (c *Classifier) matchesTemplate(host string, in Input, body string) (string
 // when the cache is full. The caller holds c.mu.
 func (c *Classifier) templatesLocked(host string) *hostTemplates {
 	if templates, ok := c.hosts[host]; ok {
+		c.touchLocked(host)
 		return templates
 	}
 	if len(c.hosts) >= c.opts.MaxHosts {
@@ -248,6 +266,19 @@ func (c *Classifier) templatesLocked(host string) *hostTemplates {
 	c.hosts[host] = templates
 	c.order = append(c.order, host)
 	return templates
+}
+
+// touchLocked marks host as the most recently seen, so a host that keeps
+// answering is not the one evicted when the set is full. The caller holds c.mu.
+func (c *Classifier) touchLocked(host string) {
+	for i, seen := range c.order {
+		if seen != host {
+			continue
+		}
+		c.order = append(c.order[:i], c.order[i+1:]...)
+		c.order = append(c.order, host)
+		return
+	}
 }
 
 // hostTemplates is what one host has taught the classifier.

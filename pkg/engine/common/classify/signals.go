@@ -118,7 +118,9 @@ func challengeProtection(in Input, body string) string {
 			}
 			return entry.name
 		}
-		if strings.HasPrefix(header.Get("Server"), "AkamaiGHost") {
+		// Akamai serves ordinary pages with this Server header too, so it is
+		// evidence only when the status says the request was rejected.
+		if strings.HasPrefix(header.Get("Server"), "AkamaiGHost") && rejectedStatus(in.StatusCode) {
 			return "Akamai"
 		}
 	}
@@ -131,41 +133,85 @@ func challengeProtection(in Input, body string) string {
 	return ""
 }
 
+// rejectedStatus reports whether a status is one a rejection is served with.
+func rejectedStatus(status int) bool {
+	switch status {
+	case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	}
+	return false
+}
+
 // notFoundPhrase returns the phrase in the page's title or first heading that
 // names it as an error document, or "".
 func notFoundPhrase(body string) string {
 	return phraseInHeading(body, notFoundPhrases)
 }
 
-// errorPhrase returns the error template marker the body carries, or "".
+// errorPhrase returns the error template marker the page's title or first
+// heading carries, or "". The body is not read: a real page can quote an error
+// message, and a tutorial about "Internal Server Error" is not one.
 func errorPhrase(body string) string {
-	lower := strings.ToLower(body)
-	for _, entry := range errorBodyMarkers {
-		if strings.Contains(lower, entry.marker) {
-			return entry.name
+	for _, heading := range headings(body) {
+		for _, entry := range errorBodyMarkers {
+			if strings.Contains(heading, entry.marker) {
+				return entry.name
+			}
 		}
 	}
 	return ""
 }
 
+// headings returns the document's title and first h1, lower cased.
+func headings(body string) []string {
+	return []string{elementText(body, "title"), elementText(body, "h1")}
+}
+
 // phraseInHeading returns the first phrase that appears in the document's
 // title or its first h1.
 func phraseInHeading(body string, phrases []string) string {
-	headings := []string{
-		strings.ToLower(elementText(body, "title")),
-		strings.ToLower(elementText(body, "h1")),
-	}
-	for _, heading := range headings {
+	for _, heading := range headings(body) {
 		if heading == "" {
 			continue
 		}
 		for _, phrase := range phrases {
-			if strings.Contains(heading, phrase) {
+			if containsPhrase(heading, phrase) {
 				return phrase
 			}
 		}
 	}
 	return ""
+}
+
+// containsPhrase reports whether text carries phrase. A phrase made only of
+// digits has to stand on its own: "Widget 4040" is a product, not a 404.
+func containsPhrase(text, phrase string) bool {
+	digits := true
+	for _, r := range phrase {
+		if r < '0' || r > '9' {
+			digits = false
+			break
+		}
+	}
+	if !digits {
+		return strings.Contains(text, phrase)
+	}
+	for offset := 0; ; {
+		index := strings.Index(text[offset:], phrase)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(phrase)
+		if (start == 0 || !isDigitByte(text[start-1])) && (end == len(text) || !isDigitByte(text[end])) {
+			return true
+		}
+		offset = end
+	}
+}
+
+func isDigitByte(b byte) bool {
+	return b >= '0' && b <= '9'
 }
 
 // loginWall reports whether the body carries a sign-in form: a password input
@@ -218,7 +264,10 @@ func elementText(body, tag string) string {
 	if end < 0 {
 		return ""
 	}
-	text := body[start : start+end]
+	// the offsets come from the lower-cased copy and are applied to it: lower
+	// casing can change a character's byte length, so an offset found there
+	// does not index the original
+	text := lower[start : start+end]
 	if len(text) > maxHeading {
 		text = text[:maxHeading]
 	}

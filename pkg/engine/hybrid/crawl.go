@@ -677,8 +677,15 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		responseCopy := *response
 		responseCopy.Body = bodyBuilder.String()
 
+		// The shadow DOM is part of the document that was fetched, so the
+		// verdict is the one the main document got: the synthesized body is a
+		// fragment and no longer carries the title, the status or the header
+		// the classifier read.
+		shadowVerdict := c.PageVerdict(request, response)
+		shadowSkip, _ := c.PageParsePlan(request, response, shadowVerdict)
+
 		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(htmlBuilder.String()))
-		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) && !c.SkipPageParse(request, &responseCopy) {
+		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) && !shadowSkip {
 			navigationRequests := c.Options.Parser.ParseResponse(&responseCopy)
 			enqueue(navigationRequests...)
 		}
