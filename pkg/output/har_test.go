@@ -350,3 +350,28 @@ func TestHARWriterKeepsJSONStringBodyWithoutContentType(t *testing.T) {
 	require.NotNil(t, postData)
 	require.Equal(t, `"hello&token=public"`, postData.Text)
 }
+
+func TestHARWriterRedactsMalformedQueryValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	urls := []string{
+		"http://example.com/cb?user=bob&password=%zzsecret",
+		"http://example.com/cb?token=abc&password=%zzsecret",
+		"http://example.com/search?q=%zz&page=2",
+	}
+	for _, u := range urls {
+		res := harResult(u, "ok")
+		res.Response.Resp.Request.Header.Del("Content-Type")
+		require.NoError(t, writer.Write(res))
+	}
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, 3)
+	require.Equal(t, "http://example.com/cb?user=bob&password=%5BREDACTED%5D", entries[0].Request.URL)
+	require.NotContains(t, entries[0].Request.URL, "secret")
+	require.Equal(t, "http://example.com/cb?token=%5BREDACTED%5D&password=%5BREDACTED%5D", entries[1].Request.URL)
+	require.Equal(t, "http://example.com/search?q=%zz&page=2", entries[2].Request.URL)
+}
