@@ -254,6 +254,42 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 	return shortcutStateID, nil
 }
 
+func (c *Crawler) tryFormNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string, originPageState *types.PageState) (string, error) {
+	forms, err := page.GetAllForms()
+	if err != nil {
+		return "", err
+	}
+	form := matchingForm(forms, action.Form)
+	if form == nil {
+		return "", nil
+	}
+	info, err := page.Info()
+	if err != nil {
+		return "", err
+	}
+	_, stateErr := c.crawlGraph.GetPageState(currentPageHash)
+	shortcutStateID := elementShortcutStateID(info.URL, currentPageHash, originPageState, stateErr == nil)
+	if shortcutStateID != "" {
+		// The live form carries the XPaths of the drifted page for its fields.
+		action.Form = form
+		c.logger.Debug("Found target form on current page, proceeding without navigation")
+	}
+	return shortcutStateID, nil
+}
+
+func matchingForm(forms []*types.HTMLForm, target *types.HTMLForm) *types.HTMLForm {
+	if target == nil {
+		return nil
+	}
+	hash := target.Hash()
+	for _, form := range forms {
+		if form != nil && form.Hash() == hash {
+			return form
+		}
+	}
+	return nil
+}
+
 func elementShortcutStateID(currentURL, currentPageHash string, originPageState *types.PageState, currentStateKnown bool) string {
 	if sameStateURL(currentURL, originPageState.URL) {
 		return originPageState.UniqueID
@@ -386,13 +422,20 @@ func (c *Crawler) tryShortestPathNavigation(ctx context.Context, action *types.A
 		}
 	}
 	newPageHash, pageState, err := c.isCorrectNavigation(page, action)
-	if err != nil && action.Element != nil && pageState != nil {
+	if err != nil && (action.Element != nil || action.Form != nil) && pageState != nil {
 		// the site can answer the same path with another state once a cookie
-		// is set, such as a welcome dialog that stays closed; the element
-		// itself, matched by identity, is what the action needs
+		// is set, such as a welcome dialog that stays closed; the element or
+		// form, matched by identity, is what the action needs
 		if originPageState, stateErr := c.crawlGraph.GetPageState(action.OriginID); stateErr == nil {
-			if shortcut, _ := c.tryElementNavigation(page, action, pageState.UniqueID, originPageState); shortcut != "" {
-				c.logger.Debug("Replayed path reached another state, acting on the matching element")
+			var shortcut string
+			switch {
+			case action.Element != nil:
+				shortcut, _ = c.tryElementNavigation(page, action, pageState.UniqueID, originPageState)
+			case action.Form != nil:
+				shortcut, _ = c.tryFormNavigation(page, action, pageState.UniqueID, originPageState)
+			}
+			if shortcut != "" {
+				c.logger.Debug("Replayed path reached another state, acting on the matching target")
 				newPageHash, err = shortcut, nil
 			}
 		}
