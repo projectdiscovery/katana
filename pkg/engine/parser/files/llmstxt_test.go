@@ -22,6 +22,8 @@ const llmsTxt = `# Example
 - [Quickstart again](https://docs.example.com/quickstart.md)
 - [Top](#docs)
 - [Support](mailto:support@example.com)
+- [Logo](data:image/svg+xml,%3Csvg/%3E)
+- [Files](ftp://ftp.example.com/file)
 
 ## Optional
 

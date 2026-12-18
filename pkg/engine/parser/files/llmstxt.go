@@ -3,6 +3,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -50,8 +51,8 @@ func llmsTxtLinks(body string) []string {
 	seen := map[string]bool{}
 	for _, match := range llmsTxtLinkRegex.FindAllStringSubmatch(body, -1) {
 		link := match[1]
-		lower := strings.ToLower(link)
-		if seen[link] || strings.HasPrefix(link, "#") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "tel:") {
+		u, err := url.Parse(link)
+		if err != nil || seen[link] || strings.HasPrefix(link, "#") || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
 			continue
 		}
 		seen[link] = true
