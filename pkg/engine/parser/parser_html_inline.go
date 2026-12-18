@@ -14,7 +14,7 @@ var (
 	// cssURLRegex matches url(...) with an optional quote. A CSS escape (\20 ,
 	// \2e, \/) can sit inside the value, and the space that ends a hex escape
 	// is part of it, so the value is read as tokens and decoded afterwards.
-	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}[ \t\r\n\f]?|[^\n]|\r\n|[\n\r\f]))*))\s*\)`)
+	cssURLRegex = regexp.MustCompile(`(?i)url\(\s*(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)'|((?:[^)\s'"\\]|\\(?:[0-9a-f]{1,6}(?:\r\n|[ \t\r\n\f])?|\r\n|[\n\r\f]|[^\r\n\f]))*))\s*\)`)
 	// cssImportRegex matches @import "..." and @import '...'; the url(...)
 	// form is found by cssURLRegex
 	cssImportRegex = regexp.MustCompile(`(?i)@import\s+(?:"((?:[^"\\]|\\(?:\r\n|[\n\r\f])|\\.)*)"|'((?:[^'\\]|\\(?:\r\n|[\n\r\f])|\\.)*)')`)
@@ -24,7 +24,7 @@ var (
 	// cssEscapeRegex matches one CSS escape: up to six hex digits with an
 	// optional whitespace, any other character after the backslash, or a line
 	// continuation, which a string keeps as nothing at all
-	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n])|(\r\n|\r|\n|\f))`)
+	cssEscapeRegex = regexp.MustCompile(`(?i)\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f])|(\r\n|\r|\n|\f))`)
 	// jsEscapeRegex matches one JavaScript string escape
 	jsEscapeRegex = regexp.MustCompile(`\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([\s\S]))`)
 	// handlerNavigationRegex matches the navigations an inline event handler
@@ -178,6 +178,10 @@ func scanCSS(css string) cssScan {
 	return scan
 }
 
+func isCSSHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 // cssStringSpan returns the span of the string that starts at start. A string
 // not closed on its line ends at the newline, which is where CSS tokenization
 // ends a bad string, so the text after it is CSS again.
@@ -186,10 +190,30 @@ func cssStringSpan(css string, start int) []int {
 	for i := start + 1; i < len(css); i++ {
 		switch css[i] {
 		case '\\':
-			i++
+			if i+1 >= len(css) {
+				break
+			}
+			if strings.HasPrefix(css[i+1:], "\r\n") {
+				i += 2
+			} else if isCSSHexByte(css[i+1]) {
+				end := i + 1
+				for end < len(css) && end-i-1 < 6 && isCSSHexByte(css[end]) {
+					end++
+				}
+				if end < len(css) {
+					if strings.HasPrefix(css[end:], "\r\n") {
+						end += 2
+					} else if strings.IndexByte(" \t\n\r\f", css[end]) >= 0 {
+						end++
+					}
+				}
+				i = end - 1
+			} else {
+				i++
+			}
 		case quote:
 			return []int{start, i + 1}
-		case '\n':
+		case '\n', '\r', '\f':
 			return []int{start, i}
 		}
 	}
