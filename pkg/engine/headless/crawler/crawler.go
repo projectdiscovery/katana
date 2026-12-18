@@ -55,6 +55,9 @@ type Crawler struct {
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
 	closeOnce         sync.Once
+	// autoLogins counts sign-in attempts, so a login form that keeps coming
+	// back, or credentials the app rejects, cannot hold up the crawl
+	autoLogins atomic.Int32
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
 }
@@ -585,12 +588,12 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 
-	if !c.loggedIn && c.options.AuthUsername != "" && c.options.DitClassifier != nil {
+	if c.options.AuthUsername != "" && c.options.DitClassifier != nil && c.autoLogins.Load() < maxAutoLogins {
 		if info, err := page.Info(); err == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
-			if html, htmlErr := page.HTML(); htmlErr == nil {
-				if c.tryAutoLogin(page, html) {
-					_ = page.WaitPageLoadHeurisitics()
-				}
+			// once signed in, a password field in scope means the session
+			// ended: the app sent a request without one to its login page
+			if !c.loggedIn || hasPasswordField(page) {
+				c.signIn(page, action, info.URL)
 			}
 		}
 	}
@@ -1095,6 +1098,61 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	return errors.New("recorded auth flow did not establish authenticated browser state")
 }
 
+// maxAutoLogins bounds the sign-in attempts of one crawl.
+const maxAutoLogins = 10
+
+// signIn fills and submits the login form on page, and counts the crawl as
+// signed in only when the session state changed, as a rejected login leaves it
+// as it was. The page the action was loading sent the crawler here, so it is
+// loaded again once signed in, when the action names its URL.
+func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageURL string) {
+	html, err := page.HTML()
+	if err != nil {
+		return
+	}
+	before, beforeErr := auth.CaptureSessionState(page.Page)
+	if !c.tryAutoLogin(page, html) {
+		return
+	}
+	c.autoLogins.Add(1)
+	_ = page.WaitPageLoadHeurisitics()
+	after, afterErr := auth.CaptureSessionState(page.Page)
+	if beforeErr != nil || afterErr != nil || !auth.SessionStateChanged(before, after) {
+		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
+		return
+	}
+	if c.loggedIn {
+		c.logger.Info("Session ended, signed in again", slog.String("url", pageURL))
+	} else {
+		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
+	}
+	c.loggedIn = true
+	target := actionTarget(action)
+	if target == "" || target == pageURL || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
+		return
+	}
+	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err == nil {
+		_ = page.WaitPageLoadHeurisitics()
+	}
+}
+
+// actionTarget is the URL an action loads: the URL of a page load, or the
+// href of a clicked link, which the page reports resolved.
+func actionTarget(action *types.Action) string {
+	if action.Type == types.ActionTypeLoadURL {
+		return action.Input
+	}
+	if action.Element != nil && (strings.HasPrefix(action.Element.Href, "http://") || strings.HasPrefix(action.Element.Href, "https://")) {
+		return action.Element.Href
+	}
+	return ""
+}
+
+func hasPasswordField(page *browser.BrowserPage) bool {
+	has, _, err := page.Has(`input[type="password"]`)
+	return err == nil && has
+}
+
 func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 	pageResult, err := c.options.DitClassifier.ExtractPageType(html)
 	if err != nil || pageResult == nil {
@@ -1143,8 +1201,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 		}
 
 		if submitted := c.submitLoginForm(page); submitted {
-			c.loggedIn = true
-			c.logger.Info("Auto-login submitted successfully")
+			c.logger.Debug("Auto-login form submitted")
 			return true
 		}
 	}

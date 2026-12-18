@@ -122,3 +122,10 @@ func TestLinkBase_FilterOffSkipsEval(t *testing.T) {
 	// A nil page would panic if linkBase evaluated in the browser.
 	require.Equal(t, "http://example.com/a", c.linkBase(nil, "http://example.com/a"))
 }
+
+func TestActionTarget(t *testing.T) {
+	require.Equal(t, "https://app.example/a", actionTarget(&types.Action{Type: types.ActionTypeLoadURL, Input: "https://app.example/a"}))
+	require.Equal(t, "https://app.example/b", actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "https://app.example/b"}}))
+	require.Empty(t, actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "javascript:void(0)"}}), "a click that names no page has no target")
+	require.Empty(t, actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "button"}}))
+}
