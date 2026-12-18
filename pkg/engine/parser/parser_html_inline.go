@@ -178,6 +178,10 @@ func scanCSS(css string) cssScan {
 	return scan
 }
 
+func isCSSHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 // cssStringSpan returns the span of the string that starts at start. A string
 // not closed on its line ends at the newline, which is where CSS tokenization
 // ends a bad string, so the text after it is CSS again.
@@ -186,8 +190,24 @@ func cssStringSpan(css string, start int) []int {
 	for i := start + 1; i < len(css); i++ {
 		switch css[i] {
 		case '\\':
+			if i+1 >= len(css) {
+				break
+			}
 			if strings.HasPrefix(css[i+1:], "\r\n") {
 				i += 2
+			} else if isCSSHexByte(css[i+1]) {
+				end := i + 1
+				for end < len(css) && end-i-1 < 6 && isCSSHexByte(css[end]) {
+					end++
+				}
+				if end < len(css) {
+					if strings.HasPrefix(css[end:], "\r\n") {
+						end += 2
+					} else if strings.IndexByte(" \t\n\r\f", css[end]) >= 0 {
+						end++
+					}
+				}
+				i = end - 1
 			} else {
 				i++
 			}

@@ -161,6 +161,15 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			want: []string{"/q/a/b.png"},
 		},
 		{
+			name: "hex escape followed by CR, LF, CRLF, or FF inside image-set preserves string and later URLs",
+			css: ".a{background-image:image-set(\"/q/a\\2f\rb.png\" 1x)}" +
+				" .b{background-image:image-set(\"/q/c\\2f\nd.png\" 1x)}" +
+				" .c{background-image:image-set(\"/q/e\\2f\r\nf.png\" 1x)}" +
+				" .d{background-image:image-set(\"/q/g\\2f\fh.png\" 1x)}" +
+				" .e{background:url(/after.png)}",
+			want: []string{"/q/a/b.png", "/q/c/d.png", "/q/e/f.png", "/q/g/h.png", "/after.png"},
+		},
+		{
 			name: "a /* inside an unquoted url is not a comment",
 			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
 			want: []string{"/img/*logo.png", "/ok.png"},
