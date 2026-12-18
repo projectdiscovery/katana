@@ -611,6 +611,8 @@ func TestWebpackChunkParser(t *testing.T) {
 		chunks("https://cdn.example.net/app/_next/static/chunks/webpack.js", "example.com", "/elsewhere/_next/"), "the runtime sits in the chunk folder")
 	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
 		chunks("https://example.com/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on the crawled host")
+	require.Equal(t, []string{"http://cdn.example.net/x/static/chunks/7.ab.js"},
+		chunks("http://example.com/static/chunks/webpack.js", "example.com", "//cdn.example.net/x/"), "a protocol-relative publicPath keeps the script scheme")
 	require.Empty(t, chunks("https://cdn.example.net/js/runtime.js", "example.com", "/assets/"), "a root-relative publicPath on another host")
 	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"},
 		chunks("https://example.com/static/chunks/runtime.js", "example.com", "/assets/"), "a usable publicPath wins over the runtime folder")
@@ -621,6 +623,22 @@ func TestWebpackChunkParser(t *testing.T) {
 
 	parsed, _ := urlutil.Parse("https://example.com/site.css")
 	require.Empty(t, webpackChunkParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: fmt.Sprintf(runtime, "/")}))
+
+	parsed, _ = urlutil.Parse("https://example.com/assets/runtime")
+	script := &navigation.Response{
+		Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{"text/javascript"}}},
+		Body: fmt.Sprintf(runtime, "/assets/"),
+	}
+	require.Equal(t, []string{"https://example.com/assets/static/chunks/7.ab.js"}, urlsOf(webpackChunkParser(script)), "a JavaScript Content-Type allows a URL without .js")
+	script.Resp.Header = nil
+	require.Empty(t, webpackChunkParser(script), "a URL without .js needs a JavaScript Content-Type")
+}
+
+func urlsOf(requests []*navigation.Request) (got []string) {
+	for _, req := range requests {
+		got = append(got, req.URL)
+	}
+	return got
 }
 
 func TestNextBuildManifestParser(t *testing.T) {
