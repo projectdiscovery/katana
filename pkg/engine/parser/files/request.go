@@ -22,13 +22,14 @@ type KnownFiles struct {
 	limit      *requestLimit
 	robots     *robotsTxtCrawler
 	git        *gitIndexCrawler
+	dsStore    *dsStoreCrawler
 	wellKnown  *wellKnownCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
-// sitemap index is fetched, so the caller can apply its request limits
-// (rate limit, delay, backoff). It returns an error to abort the fetch, for
-// example when ctx is done.
+// sitemap index is fetched, and before each folder's .DS_Store is fetched, so
+// the caller can apply its request limits (rate limit, delay, backoff). It
+// returns an error to abort the fetch, for example when ctx is done.
 type RequestLimiter func(ctx context.Context, u *url.URL) error
 
 // requestLimit is shared by the crawlers of one KnownFiles instance so the
@@ -57,12 +58,16 @@ func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
 	if k.git != nil {
 		k.git.maxBodySize = maxBodySize
 	}
+	if k.dsStore != nil {
+		k.dsStore.maxBodySize = maxBodySize
+	}
 	if k.wellKnown != nil {
 		k.wellKnown.maxBodySize = maxBodySize
 	}
 }
 
-// SetRequestLimiter sets the limiter applied before every referenced sitemap fetch.
+// SetRequestLimiter sets the limiter applied before every referenced sitemap
+// fetch and every .DS_Store folder fetch below the root.
 func (k *KnownFiles) SetRequestLimiter(limiter RequestLimiter) {
 	k.limit.fn = limiter
 }
@@ -91,6 +96,9 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	case "git":
 		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
+	case "dsstore":
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 	case "wellknown":
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
@@ -98,10 +106,13 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
-		// git and the well-known files go before sitemap.xml: a missing
-		// sitemap is an error, and the first error ends RequestWithContext
+		// git, .DS_Store and the well-known files go before sitemap.xml: a
+		// missing sitemap is an error, and the first error ends
+		// RequestWithContext
 		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
+		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}

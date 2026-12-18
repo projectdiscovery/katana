@@ -1,6 +1,8 @@
 package browser
 
 import (
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -84,6 +86,26 @@ func TestMergeRequestHeadersOverlaysExtraWithoutDroppingOthers(t *testing.T) {
 
 func TestMergeRequestHeadersNilWhenNoExtra(t *testing.T) {
 	require.Nil(t, mergeRequestHeaders(proto.NetworkHeaders{"Accept": gson.New("*/*")}, nil))
+}
+
+func TestNewNavigationResponseCarriesRootHostname(t *testing.T) {
+	launcher, err := NewLauncher(LauncherOptions{MaxBrowsers: 1, CookieURL: "https://example.com/start"})
+	require.NoError(t, err)
+	require.Equal(t, "example.com", launcher.opts.RootHostname)
+
+	httpresp := &http.Response{
+		Status:        "200 OK",
+		StatusCode:    http.StatusOK,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{},
+		Body:          io.NopCloser(strings.NewReader("hello")),
+		ContentLength: 5,
+	}
+	page := &BrowserPage{launcher: launcher}
+	resp := page.newNavigationResponse(httpresp, []byte("hello"), nil)
+	require.Equal(t, "example.com", resp.RootHostname)
+	require.Equal(t, "hello", resp.Body)
 }
 
 func TestIsFetchRequestStage(t *testing.T) {

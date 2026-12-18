@@ -39,9 +39,13 @@ func (p *Parser) InitWithOptions(options *Options) {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileSourceMapParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileRegexParser})
+		*p = append(*p, responseParser{contentParser, webpackChunkParser})
 		*p = append(*p, responseParser{contentParser, graphQLOperationParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
+	}
+	if options.ScrapeJSResponses || options.ScrapeJSLuiceResponses {
+		*p = append(*p, responseParser{contentParser, nextBuildManifestParser})
 	}
 	if !options.DisableRedirects {
 		*p = append(*p, responseParser{headerParser, headerLocationParser})
@@ -69,6 +73,9 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 	// Only process javascript file based on path or content type.
 	// CSS is skipped first: jsluice finds nothing in it and its JS parser blows up on large stylesheets.
 	// A .css path wins over a JavaScript content type, including a mislabeled stylesheet.
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	if strings.HasSuffix(path, ".css") {
 		return

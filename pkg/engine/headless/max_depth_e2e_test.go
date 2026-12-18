@@ -21,6 +21,7 @@ import (
 // an action whose depth is past the limit, so the depth has to travel with the
 // action the page queues.
 func TestE2E_Crawl_RespectsMaxDepth(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 
 	var mu sync.Mutex
@@ -44,15 +45,16 @@ func TestE2E_Crawl_RespectsMaxDepth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context:          ctx,
-		MaxBrowsers:      1,
-		MaxDepth:         1,
-		MaxCrawlDuration: 90 * time.Second,
-		PageMaxTimeout:   10 * time.Second,
-		PageLoadStrategy: "load",
-		NoSandbox:        true,
-		Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
-		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		MaxCrawlDuration:   90 * time.Second,
+		PageMaxTimeout:     15 * time.Second,
+		PageLoadStrategy:   "load",
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, server.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
