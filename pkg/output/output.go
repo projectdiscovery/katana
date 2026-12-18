@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,6 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -651,46 +651,61 @@ func resultToMap(result Result) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("error decoding: %v", err)
 	}
 
-	requestMap := make(map[string]any)
-	if err := mapstructure.Decode(result.Request, &requestMap); err == nil {
-		for k, v := range requestMap {
-			resultMap[strcase.SnakeCase(k)] = v
+	reqJSON, _ := resultMap["request"].(map[string]any)
+	respJSON, _ := resultMap["response"].(map[string]any)
+	delete(resultMap, "request")
+	delete(resultMap, "response")
+
+	out := make(map[string]any)
+	mergeFlattened(out, resultMap)
+
+	mergeFlattened(out, reqJSON)
+	if result.Request != nil {
+		requestMap := make(map[string]any)
+		if err := mapstructure.Decode(result.Request, &requestMap); err == nil {
+			mergeFlattened(out, requestMap)
 		}
 	}
 
-	responseMap := make(map[string]any)
-	if err := mapstructure.Decode(result.Response, &responseMap); err == nil {
-		for k, v := range responseMap {
-			if strings.ToLower(k) == "headers" {
-				if headers, ok := v.(navigation.Headers); ok {
-					for hk, hv := range headers {
-						resultMap[strcase.SnakeCase(hk)] = hv
-					}
-				}
-			} else {
-				resultMap[strcase.SnakeCase(k)] = v
+	if result.Response != nil {
+		if len(result.Response.Headers) > 0 {
+			headerKeys := make([]string, 0, len(result.Response.Headers))
+			for hk := range result.Response.Headers {
+				headerKeys = append(headerKeys, hk)
+			}
+			sort.Strings(headerKeys)
+			for _, hk := range headerKeys {
+				out[strcase.SnakeCase(hk)] = result.Response.Headers[hk]
 			}
 		}
+		mergeFlattened(out, respJSON)
+		responseMap := make(map[string]any)
+		if err := mapstructure.Decode(result.Response, &responseMap); err == nil {
+			mergeFlattened(out, responseMap)
+		}
 	}
 
-	return flatten(resultMap), nil
+	return out, nil
 }
 
-// mapsutil.Flatten w/o separator
-func flatten(m map[string]any) map[string]any {
-	o := make(map[string]any)
-	for k, v := range m {
+func mergeFlattened(dst, src map[string]any) {
+	if len(src) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := src[k]
 		switch child := v.(type) {
 		case map[string]any:
-			nm := flatten(child)
-			for nk, nv := range nm {
-				o[strcase.SnakeCase(nk)] = nv
-			}
+			mergeFlattened(dst, child)
 		default:
-			o[strcase.SnakeCase(k)] = v
+			dst[strcase.SnakeCase(k)] = v
 		}
 	}
-	return o
 }
 
 var (
