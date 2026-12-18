@@ -120,6 +120,42 @@ func TestWebpackChunks(t *testing.T) {
 		require.Equal(t, "/_next/", publicPath)
 		require.True(t, ok)
 	})
+
+	t.Run("fallback publicPath picks first valid empty candidate", func(t *testing.T) {
+		body := `a.u=e=>e;b.u=e=>e+".js";b.p="/assets/";c.u=e=>e+".js";c.p="/other/"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Empty(t, files)
+		require.Equal(t, "/assets/", publicPath)
+		require.True(t, ok)
+	})
+
+	t.Run("many empty candidates and unterminated objects on large bundle stay bounded", func(t *testing.T) {
+		pad := strings.Repeat("x", 1<<20)
+		// 100 empty candidates ahead of a 1 MiB body + real runtime
+		body := strings.Repeat("a.u=e=>e;", 100) + pad + `;r.p="/_next/",r.u=e=>"static/chunks/"+({121:"aa87"})[e]+".js"`
+		files, publicPath, ok := WebpackChunks(body)
+		require.Equal(t, []string{"static/chunks/aa87.js"}, files)
+		require.Equal(t, "/_next/", publicPath)
+		require.True(t, ok)
+
+		// Unterminated object literals must not scan the whole body per candidate
+		badObj := strings.Repeat("a.u=e=>{", 1024) + pad
+		files, _, ok = WebpackChunks(badObj)
+		require.Empty(t, files)
+		require.False(t, ok)
+
+		// Distinct empty runtimes with no files still do a single publicPath pass
+		var distinct strings.Builder
+		for i := 0; i < 128; i++ {
+			fmt.Fprintf(&distinct, "r%d.u=e=>e;", i)
+		}
+		distinct.WriteString(pad)
+		distinct.WriteString(`;r42.p="/cdn/"`)
+		files, publicPath, ok = WebpackChunks(distinct.String())
+		require.Empty(t, files)
+		require.Equal(t, "/cdn/", publicPath)
+		require.True(t, ok)
+	})
 }
 
 func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {

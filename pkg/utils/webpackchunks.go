@@ -8,9 +8,9 @@ import (
 )
 
 var (
-	// the chunk filename function webpack 5 emits as __webpack_require__.u,
-	// in its function and arrow forms
-	webpackChunkFilenameRegex = regexp.MustCompile(`([A-Za-z_$][\w$]*)\.u\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(\{\s*(?://[^\n]*\n\s*)*return\b\s*)?)`)
+	// the right-hand side of the chunk filename function webpack 5 emits as
+	// __webpack_require__.u, in its function and arrow forms
+	webpackChunkFilenameRHSRegex = regexp.MustCompile(`^\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(\{\s*(?://[^\n]*\n\s*)*return\b\s*)?)`)
 	// the whole right-hand side of <runtime>.p = ... must be one literal, not "x"+window.prefix;
 	// a line break alone does not end it, as the next line may go on with +
 	webpackPublicPathLiteralRegex = regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})]|$)`)
@@ -21,34 +21,57 @@ var (
 // against. ok is false when the runtime sets no publicPath or computes it
 // at run time, so only the files themselves can be trusted.
 func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
-	locs := webpackChunkFilenameRegex.FindAllStringSubmatchIndex(body, -1)
-	if len(locs) == 0 {
-		return nil, "", false
-	}
-
-	var fallbackPath string
-	var fallbackOK bool
+	var emptyRuntimes []string
+	var seenEmpty map[string]bool
 	totalNodes := 0
 	const maxTotalNodes = maxChunkExprNodes * 16
 
-	for _, loc := range locs {
-		if totalNodes >= maxTotalNodes {
+	for off := 0; off < len(body) && totalNodes < maxTotalNodes; {
+		idx := strings.Index(body[off:], ".u")
+		if idx < 0 {
 			break
 		}
-		runtime := body[loc[2]:loc[3]]
+		dot := off + idx
+		off = dot + 2
+		if dot == 0 || dot+2 >= len(body) {
+			continue
+		}
+		if next := body[dot+2]; next != '=' && !isASCIISpace(next) {
+			continue
+		}
+		start := dot
+		for start > 0 && isJSIdentPart(body[start-1]) {
+			start--
+		}
+		for start < dot && !isJSIdentStart(body[start]) {
+			start++
+		}
+		if start == dot {
+			continue
+		}
+		runtime := body[start:dot]
+
+		rhs := body[dot+2:]
+		loc := webpackChunkFilenameRHSRegex.FindStringSubmatchIndex(rhs)
+		if loc == nil {
+			continue
+		}
 		var param string
-		if loc[4] >= 0 {
-			param = body[loc[4]:loc[5]]
+		if loc[2] >= 0 {
+			param = rhs[loc[2]:loc[3]]
 		} else {
-			param = body[loc[6]:loc[7]]
+			param = rhs[loc[4]:loc[5]]
 		}
 		// a function body ends at ; or }, where a comma is the comma operator;
 		// an arrow body also ends at the comma of the property list around it
 		terminators := ";}"
-		if loc[4] < 0 && loc[8] < 0 {
+		if loc[2] < 0 && loc[6] < 0 {
 			terminators = ",;})"
 		}
-		p := &chunkExprParser{src: body[loc[1]:], param: param, terminators: terminators}
+		exprSrc := rhs[loc[1]:]
+		off = dot + 2 + loc[1]
+
+		p := &chunkExprParser{src: exprSrc, param: param, terminators: terminators}
 		expr := p.or()
 		totalNodes += p.nodes
 		// a prefix of a longer expression, such as a ternary, is not the filename
@@ -68,31 +91,111 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 				candFiles = append(candFiles, name)
 			}
 		}
-		candPath, candOK := webpackPublicPath(body, runtime)
 		if len(candFiles) > 0 {
+			candPath, candOK := webpackPublicPath(body, runtime)
 			return candFiles, candPath, candOK
 		}
-		if candOK && !fallbackOK {
-			fallbackPath = candPath
-			fallbackOK = true
+		if seenEmpty == nil {
+			seenEmpty = map[string]bool{}
+		}
+		if !seenEmpty[runtime] {
+			seenEmpty[runtime] = true
+			emptyRuntimes = append(emptyRuntimes, runtime)
 		}
 	}
-	return nil, fallbackPath, fallbackOK
+
+	if len(emptyRuntimes) == 0 {
+		return nil, "", false
+	}
+	paths := indexWebpackPublicPaths(body, seenEmpty)
+	for _, runtime := range emptyRuntimes {
+		if entry := paths[runtime]; entry.seen && !entry.invalid {
+			return nil, entry.value, true
+		}
+	}
+	return nil, "", false
+}
+
+type publicPathEntry struct {
+	value   string
+	seen    bool
+	invalid bool
 }
 
 func webpackPublicPath(body, runtime string) (string, bool) {
+	paths := indexWebpackPublicPaths(body, map[string]bool{runtime: true})
+	entry := paths[runtime]
+	if !entry.seen || entry.invalid {
+		return "", false
+	}
+	return entry.value, true
+}
+
+func indexWebpackPublicPaths(body string, wanted map[string]bool) map[string]publicPathEntry {
 	// any assignment that is not a plain string, such as one read from a
 	// global at run time, makes the literal unreliable
-	assignments := regexp.MustCompile(`(?:^|[^\w$.])`+regexp.QuoteMeta(runtime)+`\.p\s*=([^=])`).FindAllStringSubmatchIndex(body, -1)
-	var publicPath string
-	for _, a := range assignments {
-		match := webpackPublicPathLiteralRegex.FindStringSubmatch(body[a[2]:])
-		if match == nil {
-			return "", false
+	results := make(map[string]publicPathEntry, len(wanted))
+	for off := 0; off < len(body); {
+		idx := strings.Index(body[off:], ".p")
+		if idx < 0 {
+			break
 		}
-		publicPath = match[1] + match[2]
+		dot := off + idx
+		off = dot + 2
+
+		// Require <ident>.p = <rhs> (not == or property chain foo.<ident>.p).
+		p := dot + 2
+		for p < len(body) && isASCIISpace(body[p]) {
+			p++
+		}
+		if p >= len(body) || body[p] != '=' {
+			continue
+		}
+		if p+1 < len(body) && body[p+1] == '=' {
+			continue
+		}
+
+		start := dot
+		for start > 0 && isJSIdentPart(body[start-1]) {
+			start--
+		}
+		if start == dot || !isJSIdentStart(body[start]) {
+			continue
+		}
+		if start > 0 && (body[start-1] == '.' || isJSIdentPart(body[start-1])) {
+			continue
+		}
+
+		ident := body[start:dot]
+		if !wanted[ident] {
+			continue
+		}
+		entry := results[ident]
+		entry.seen = true
+		if !entry.invalid {
+			match := webpackPublicPathLiteralRegex.FindStringSubmatch(body[p+1:])
+			if match == nil {
+				entry.invalid = true
+				entry.value = ""
+			} else {
+				entry.value = match[1] + match[2]
+			}
+		}
+		results[ident] = entry
 	}
-	return publicPath, len(assignments) > 0
+	return results
+}
+
+func isASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'
+}
+
+func isJSIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+func isJSIdentPart(c byte) bool {
+	return isJSIdentStart(c) || (c >= '0' && c <= '9')
 }
 
 // chunkExpr is one node of the filename expression: a string literal, the
@@ -257,7 +360,8 @@ func (p *chunkExprParser) primary() *chunkExpr {
 
 func (p *chunkExprParser) stringLiteral() (string, bool) {
 	quote := p.src[p.pos]
-	end := strings.IndexByte(p.src[p.pos+1:], quote)
+	limit := min(len(p.src), p.pos+1+maxChunkStringLen+1)
+	end := strings.IndexByte(p.src[p.pos+1:limit], quote)
 	if end < 0 {
 		return "", false
 	}
@@ -278,7 +382,8 @@ func (p *chunkExprParser) objectLiteral() (map[string]string, bool) {
 		}
 		p.skipSpace()
 		start := p.pos
-		for p.pos < len(p.src) && p.src[p.pos] != ':' && p.src[p.pos] != '}' {
+		keyLimit := min(len(p.src), start+maxChunkStringLen+64)
+		for p.pos < keyLimit && p.src[p.pos] != ':' && p.src[p.pos] != '}' {
 			p.pos++
 		}
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
