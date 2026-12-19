@@ -8,12 +8,19 @@ import (
 )
 
 var (
-	// the right-hand side of the chunk filename function webpack 5 emits as
-	// __webpack_require__.u, in its function and arrow forms
-	webpackChunkFilenameRHSRegex = regexp.MustCompile(`^\s*=\s*(?:function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s*|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(\{\s*(?://[^\n]*\n\s*)*return\b\s*)?)`)
 	// the whole right-hand side of <runtime>.p = ... must be one literal, not "x"+window.prefix;
 	// a line break alone does not end it, as the next line may go on with +
 	webpackPublicPathLiteralRegex = regexp.MustCompile(`^\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*(?:[,;})]|$)`)
+)
+
+const (
+	// maxChunkHeaderScanBytes bounds cumulative whitespace and arrow-block
+	// comment scanning across all .u candidates in one response so repeated
+	// candidates cannot rescan a large body.
+	maxChunkHeaderScanBytes = 32 * 1024
+	// maxChunkBlockScanBytes caps arrow-block header scanning for a single
+	// candidate so one pathological comment cannot starve later candidates.
+	maxChunkBlockScanBytes = 2 * 1024
 )
 
 // WebpackChunks returns the lazy chunk files a webpack 5 runtime can load,
@@ -24,6 +31,8 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 	var emptyRuntimes []string
 	var seenEmpty map[string]bool
 	totalNodes := 0
+	wsBudget := maxChunkHeaderScanBytes
+	commentBudget := maxChunkHeaderScanBytes
 	const maxTotalNodes = maxChunkExprNodes * 16
 
 	for off := 0; off < len(body) && totalNodes < maxTotalNodes; {
@@ -52,24 +61,18 @@ func WebpackChunks(body string) (files []string, publicPath string, ok bool) {
 		runtime := body[start:dot]
 
 		rhs := body[dot+2:]
-		loc := webpackChunkFilenameRHSRegex.FindStringSubmatchIndex(rhs)
-		if loc == nil {
+		param, exprOffset, isBlock, matched := parseWebpackChunkRHS(rhs, &wsBudget, &commentBudget)
+		if !matched {
 			continue
-		}
-		var param string
-		if loc[2] >= 0 {
-			param = rhs[loc[2]:loc[3]]
-		} else {
-			param = rhs[loc[4]:loc[5]]
 		}
 		// a function body ends at ; or }, where a comma is the comma operator;
 		// an arrow body also ends at the comma of the property list around it
 		terminators := ";}"
-		if loc[2] < 0 && loc[6] < 0 {
+		if !isBlock {
 			terminators = ",;})"
 		}
-		exprSrc := rhs[loc[1]:]
-		off = dot + 2 + loc[1]
+		exprSrc := rhs[exprOffset:]
+		off = dot + 2 + exprOffset
 
 		p := &chunkExprParser{src: exprSrc, param: param, terminators: terminators}
 		expr := p.or()
@@ -196,6 +199,185 @@ func isJSIdentStart(c byte) bool {
 
 func isJSIdentPart(c byte) bool {
 	return isJSIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+// parseWebpackChunkRHS matches the right-hand side of `<runtime>.u = ...` in
+// both `function(e){return ...}` and arrow `(e) => ...` / `(e) => { // ...\n return ... }`
+// forms while enforcing cumulative budgets on header whitespace and comment scans.
+func parseWebpackChunkRHS(rhs string, wsBudget, commentBudget *int) (param string, exprOffset int, isBlock bool, ok bool) {
+	p, ok := skipHeaderSpace(rhs, 0, wsBudget, maxChunkBlockScanBytes)
+	if !ok || p >= len(rhs) || rhs[p] != '=' {
+		return "", 0, false, false
+	}
+	p++
+	if p < len(rhs) && rhs[p] == '=' {
+		return "", 0, false, false
+	}
+	p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+	if !ok || p >= len(rhs) {
+		return "", 0, false, false
+	}
+
+	// function(param) { return <expr>
+	if strings.HasPrefix(rhs[p:], "function") && (p+8 >= len(rhs) || !isJSIdentPart(rhs[p+8])) {
+		p += 8
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok || p >= len(rhs) || rhs[p] != '(' {
+			return "", 0, false, false
+		}
+		p++
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok {
+			return "", 0, false, false
+		}
+		param, p, ok = scanJSIdent(rhs, p)
+		if !ok {
+			return "", 0, false, false
+		}
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok || p >= len(rhs) || rhs[p] != ')' {
+			return "", 0, false, false
+		}
+		p++
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok || p >= len(rhs) || rhs[p] != '{' {
+			return "", 0, false, false
+		}
+		p++
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok || !strings.HasPrefix(rhs[p:], "return") || (p+6 < len(rhs) && isJSIdentPart(rhs[p+6])) {
+			return "", 0, false, false
+		}
+		p += 6
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok {
+			return "", 0, false, false
+		}
+		return param, p, true, true
+	}
+
+	// (param) => ... or param => ...
+	hasParen := false
+	if rhs[p] == '(' {
+		hasParen = true
+		p++
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok {
+			return "", 0, false, false
+		}
+	}
+	param, p, ok = scanJSIdent(rhs, p)
+	if !ok {
+		return "", 0, false, false
+	}
+	p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+	if !ok {
+		return "", 0, false, false
+	}
+	if hasParen {
+		if p >= len(rhs) || rhs[p] != ')' {
+			return "", 0, false, false
+		}
+		p++
+		p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+		if !ok {
+			return "", 0, false, false
+		}
+	}
+	if !strings.HasPrefix(rhs[p:], "=>") {
+		return "", 0, false, false
+	}
+	p += 2
+	p, ok = skipHeaderSpace(rhs, p, wsBudget, maxChunkBlockScanBytes)
+	if !ok {
+		return "", 0, false, false
+	}
+
+	arrowExprPos := p
+	if p < len(rhs) && rhs[p] == '{' {
+		if blockExprPos, matched := parseArrowBlockReturn(rhs, p, wsBudget, commentBudget); matched {
+			return param, blockExprPos, true, true
+		}
+	}
+	return param, arrowExprPos, false, true
+}
+
+func parseArrowBlockReturn(rhs string, start int, wsBudget, commentBudget *int) (int, bool) {
+	p := start + 1 // skip '{'
+	scanned := 1
+	for {
+		rem := maxChunkBlockScanBytes - scanned
+		if rem <= 0 {
+			return 0, false
+		}
+		next, ok := skipHeaderSpace(rhs, p, wsBudget, rem)
+		if !ok {
+			return 0, false
+		}
+		scanned += next - p
+		p = next
+
+		if p+1 < len(rhs) && rhs[p] == '/' && rhs[p+1] == '/' {
+			allowed := min(*commentBudget, maxChunkBlockScanBytes-scanned)
+			if allowed <= 0 {
+				return 0, false
+			}
+			windowEnd := min(len(rhs), p+allowed)
+			nl := strings.IndexByte(rhs[p:windowEnd], '\n')
+			if nl < 0 {
+				*commentBudget -= windowEnd - p
+				return 0, false
+			}
+			step := nl + 1
+			*commentBudget -= step
+			scanned += step
+			p += step
+			continue
+		}
+		break
+	}
+
+	if !strings.HasPrefix(rhs[p:], "return") || (p+6 < len(rhs) && isJSIdentPart(rhs[p+6])) {
+		return 0, false
+	}
+	p += 6
+	rem := maxChunkBlockScanBytes - scanned
+	if rem <= 0 {
+		return 0, false
+	}
+	p, ok := skipHeaderSpace(rhs, p, wsBudget, rem)
+	if !ok {
+		return 0, false
+	}
+	return p, true
+}
+
+func skipHeaderSpace(s string, pos int, budget *int, maxStep int) (int, bool) {
+	limit := min(len(s), pos+min(*budget, maxStep))
+	p := pos
+	for p < limit && isASCIISpace(s[p]) {
+		p++
+	}
+	*budget -= p - pos
+	if p < len(s) && isASCIISpace(s[p]) {
+		return p, false
+	}
+	return p, true
+}
+
+func scanJSIdent(s string, pos int) (string, int, bool) {
+	if pos >= len(s) || !isJSIdentStart(s[pos]) {
+		return "", pos, false
+	}
+	limit := min(len(s), pos+256)
+	end := pos + 1
+	for end < limit && isJSIdentPart(s[end]) {
+		end++
+	}
+	if end < len(s) && isJSIdentPart(s[end]) {
+		return "", pos, false
+	}
+	return s[pos:end], end, true
 }
 
 // chunkExpr is one node of the filename expression: a string literal, the
