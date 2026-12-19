@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -306,4 +307,64 @@ func TestCacheRecordCreatesTheMissingDirectory(t *testing.T) {
 	a, err := replay.Decide(context.Background(), zip)
 	require.NoError(t, err)
 	require.Equal(t, "zip", a.Choice)
+}
+
+func TestOpenAIRejectsNullAndMissingValues(t *testing.T) {
+	for _, payload := range []string{`{"value":null}`, `{}`, `{"value": null}`} {
+		for _, kind := range []Kind{Bool, Choice, Score} {
+			t.Run(string(kind)+"/"+payload, func(t *testing.T) {
+				_, err := parseAnswer(kind, payload)
+				require.ErrorContains(t, err, "malformed answer")
+			})
+		}
+	}
+}
+
+func TestCacheRejectsNaNScoreAndNilProvider(t *testing.T) {
+	_, err := NewCache(nil, "", false, 0)
+	require.Error(t, err)
+
+	c, err := NewCache(&stub{answer: Answer{Score: math.NaN()}}, "", false, 0)
+	require.NoError(t, err)
+	_, err = c.Decide(context.Background(), Question{Kind: Score, Prompt: "value?"})
+	require.ErrorContains(t, err, "out of range")
+}
+
+type panicStub struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *panicStub) Decide(context.Context, Question) (Answer, error) {
+	close(p.started)
+	<-p.release
+	panic("boom")
+}
+
+func TestCacheUnblocksWaitersWhenProviderPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &panicStub{started: make(chan struct{}), release: make(chan struct{})}
+		c, err := NewCache(p, "", false, 0)
+		require.NoError(t, err)
+
+		leaderDone := make(chan any, 1)
+		go func() {
+			defer func() { leaderDone <- recover() }()
+			_, _ = c.Decide(context.Background(), zip)
+		}()
+
+		<-p.started
+
+		waiterErr := make(chan error, 1)
+		go func() {
+			_, err := c.Decide(context.Background(), zip)
+			waiterErr <- err
+		}()
+
+		synctest.Wait()
+		close(p.release)
+
+		require.Equal(t, "boom", <-leaderDone)
+		require.ErrorContains(t, <-waiterErr, "panicked")
+	})
 }

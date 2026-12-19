@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -73,7 +74,7 @@ func (q Question) check(a Answer) error {
 			return fmt.Errorf("decider: answer %q is not an option", a.Choice)
 		}
 	case Score:
-		if a.Score < 0 || a.Score > 1 {
+		if math.IsNaN(a.Score) || a.Score < 0 || a.Score > 1 {
 			return fmt.Errorf("decider: score %v out of range", a.Score)
 		}
 	}

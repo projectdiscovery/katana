@@ -144,15 +144,19 @@ func parseAnswer(kind Kind, content string) (Answer, error) {
 	if err := json.Unmarshal([]byte(content), &out); err != nil {
 		return Answer{}, fmt.Errorf("decider: malformed answer: %w", err)
 	}
+	trimmed := bytes.TrimSpace(out.Value)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return Answer{}, errors.New("decider: malformed answer: missing or null value")
+	}
 	var a Answer
 	var err error
 	switch kind {
 	case Bool:
-		err = json.Unmarshal(out.Value, &a.Bool)
+		err = json.Unmarshal(trimmed, &a.Bool)
 	case Choice:
-		err = json.Unmarshal(out.Value, &a.Choice)
+		err = json.Unmarshal(trimmed, &a.Choice)
 	default:
-		err = json.Unmarshal(out.Value, &a.Score)
+		err = json.Unmarshal(trimmed, &a.Score)
 	}
 	if err != nil {
 		return Answer{}, fmt.Errorf("decider: malformed answer: %w", err)
