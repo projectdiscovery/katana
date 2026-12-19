@@ -1,6 +1,8 @@
 package common
 
 import (
+	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -47,8 +49,25 @@ func TestParseRetryAfter(t *testing.T) {
 	require.False(t, ok)
 	_, ok = parseRetryAfter("-1", now)
 	require.False(t, ok)
+	_, ok = parseRetryAfter("-99999999999999999999", now)
+	require.False(t, ok)
 	_, ok = parseRetryAfter("soon", now)
 	require.False(t, ok)
+
+	for _, huge := range []string{"10000000000", "18446744074", "1700000000000", "99999999999999999999"} {
+		delay, ok = parseRetryAfter(huge, now)
+		require.True(t, ok, "Retry-After %q must parse as saturated delay", huge)
+		require.Equal(t, time.Duration(math.MaxInt64), delay, "Retry-After %q must saturate instead of overflowing", huge)
+		require.Greater(t, delay, retryAfterCap)
+
+		resp := &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {huge}},
+		}
+		retry, err := transientRetryPolicy(false)(context.Background(), resp, nil)
+		require.NoError(t, err)
+		require.False(t, retry, "Retry-After %q past cap must stop retries", huge)
+	}
 }
 
 // transientServer answers with code once, then with a page, and counts the
