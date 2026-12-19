@@ -405,7 +405,9 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		return
 	case <-takeDone:
 	}
-	c.ApplyBackoff(reqHost)
+	if err := c.ApplyBackoffContext(crawlSession.Ctx, reqHost); err != nil {
+		return
+	}
 
 	if crawlSession.Ctx.Err() != nil {
 		return
