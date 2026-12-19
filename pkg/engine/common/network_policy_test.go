@@ -89,6 +89,23 @@ func TestEnqueueExcludeMatchesHostNotPath(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:8000/admin/panel", item.(*navigation.Request).URL)
 }
 
+// Transport defaults and IP-literal addresses are checked without blocking on
+// system DNS, so a policy that denies port 80 or loopback ranges covers URLs
+// without an explicit port and IP literals while still allowing hostnames
+// offline or behind a proxy.
+func TestValidateNetworkPolicyEffectivePortAndAddress(t *testing.T) {
+	portPolicy, err := networkpolicy.New(networkpolicy.Options{DenyPortList: []int{80}})
+	require.NoError(t, err)
+	require.False(t, ValidateNetworkPolicy(portPolicy, "http://app.example.com/graphql"), "the default http port is 80")
+	require.True(t, ValidateNetworkPolicy(portPolicy, "https://app.example.com/graphql"))
+	require.True(t, ValidateNetworkPolicy(portPolicy, "http://app.example.com:8080/graphql"))
+
+	addressPolicy, err := networkpolicy.New(networkpolicy.Options{DenyList: []string{"127.0.0.0/8"}})
+	require.NoError(t, err)
+	require.False(t, ValidateNetworkPolicy(addressPolicy, "http://127.0.0.1:8080/graphql"))
+	require.True(t, ValidateNetworkPolicy(addressPolicy, "http://does-not-resolve.invalid/graphql"), "hostnames are not blocked on OS DNS")
+}
+
 // HTTP redirects to an excluded host must not be followed by the session client
 // even when no scope manager is configured (-ns).
 func TestCrawlSessionDoesNotFollowRedirectToExcludedHost(t *testing.T) {
