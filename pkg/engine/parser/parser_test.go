@@ -1202,6 +1202,28 @@ func TestRegexBodyParsers(t *testing.T) {
 		navigationRequests := customFieldRegexParser(resp)
 		require.Empty(t, navigationRequests)
 	})
+
+	t.Run("preserves_root_hostname", func(t *testing.T) {
+		output.CustomFieldsMap = make(map[string]output.CustomFieldConfig)
+		resp := &navigation.Response{
+			Resp:         &http.Response{Request: &http.Request{URL: parsed.URL}},
+			Depth:        1,
+			RootHostname: "security-crawl-maze.app",
+			Body:         "contact@example.com",
+		}
+		output.CustomFieldsMap["email"] = output.CustomFieldConfig{
+			Name:         "email",
+			Type:         "regex",
+			Part:         "body",
+			CompileRegex: []*regexp.Regexp{regexp.MustCompile(`([a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9_-]+)`)},
+		}
+
+		navigationRequests := customFieldRegexParser(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "security-crawl-maze.app", navigationRequests[0].RootHostname)
+		require.Equal(t, 1, navigationRequests[0].Depth)
+		require.Equal(t, map[string][]string{"email": {"contact@example.com"}}, navigationRequests[0].CustomFields)
+	})
 }
 
 func TestHtmxBodyParser(t *testing.T) {

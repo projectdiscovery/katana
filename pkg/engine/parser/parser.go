@@ -1830,6 +1830,7 @@ func customFieldRegexParser(resp *navigation.Response) (navigationRequests []*na
 			Method:       "GET",
 			URL:          resp.Resp.Request.URL.String(),
 			Depth:        resp.Depth,
+			RootHostname: resp.RootHostname,
 			CustomFields: customField,
 		})
 	}
