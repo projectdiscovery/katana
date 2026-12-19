@@ -125,7 +125,7 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 		Response: makeResponse(t, pageURL, html),
 	}
 
-	// Register the real request URL first (matching the reordered callback flow).
+	// Register the real request URL first, as RequestCallback does.
 	h.isUniqueURL("", rr.Request.URL)
 
 	results := h.performAdditionalAnalysis(rr, "")
@@ -145,9 +145,9 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {
 	h := newTestHeadless(t, false, false)
 
-	// Simulate page A discovering URL B via additional analysis.
+	// Simulate the browser fetching pages A and B.
 	h.isUniqueURL("", "https://example.com/a")
-	h.isUniqueURL("", "https://example.com/b") // as if discovered from A's analysis
+	h.isUniqueURL("", "https://example.com/b")
 
 	// Now the browser visits B. B is a duplicate, but its response body
 	// contains a new URL C that we should still discover.
@@ -201,6 +201,29 @@ func TestPerformAdditionalAnalysisHonorsParserOptions(t *testing.T) {
 	}
 	require.True(t, found["https://example.com/api/inline_secret"], "-jc inline script endpoint not extracted, got %v", found)
 	require.True(t, found["https://example.com/redirected"], "Location header not extracted, got %v", found)
+}
+
+func TestPerformAdditionalAnalysisNextBuildManifest(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+	p := parser.NewResponseParser()
+	p.InitWithOptions(&parser.Options{ScrapeJSResponses: true})
+	h.options.Parser = p
+
+	manifestURL := "https://cdn.example.net/_next/static/b1d/_buildManifest.js"
+	body := `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]};`
+	resp := makeResponse(t, manifestURL, body)
+	resp.RootHostname = "example.com"
+	results := h.performAdditionalAnalysis(&output.Result{
+		Request:  &navigation.Request{URL: manifestURL},
+		Response: resp,
+	}, "")
+
+	found := map[string]bool{}
+	for _, r := range results {
+		found[r.Request.URL] = true
+	}
+	require.True(t, found["https://cdn.example.net/_next/static/chunks/pages/admin-2.js"], "chunk should use the manifest host, got %v", found)
+	require.False(t, found["https://cdn.example.net/admin"], "CDN manifest should not queue its routes on the CDN, got %v", found)
 }
 
 func TestIsUniqueURLSimilarityPerAgent(t *testing.T) {

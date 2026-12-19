@@ -119,17 +119,25 @@ func (g *CrawlGraph) ShortestPath(sourceState, targetState string) ([]*types.Act
 	if err != nil {
 		return nil, errors.Wrap(err, "could not find shortest path")
 	}
-	actionsSlice := make([]*types.Action, 0, len(shortestPath))
-	for _, path := range shortestPath {
-		pageVertex, err := g.graph.Vertex(path)
+	actionsSlice := make([]*types.Action, 0, max(0, len(shortestPath)-1))
+	for i := 0; i < len(shortestPath)-1; i++ {
+		from, to := shortestPath[i], shortestPath[i+1]
+		pageVertex, err := g.graph.Vertex(to)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not get vertex")
 		}
-
-		if pageVertex.URL == "about:blank" || pageVertex.NavigationAction == nil {
+		if pageVertex.URL == "about:blank" {
 			continue
 		}
-		actionsSlice = append(actionsSlice, pageVertex.NavigationAction)
+		edge, err := g.graph.Edge(from, to)
+		if err != nil {
+			return nil, errors.Wrap(err, "could not get edge")
+		}
+		action, _ := edge.Properties.Data.(*types.Action)
+		if action == nil {
+			continue
+		}
+		actionsSlice = append(actionsSlice, action)
 	}
 	return actionsSlice, nil
 }

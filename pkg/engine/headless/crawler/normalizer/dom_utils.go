@@ -149,12 +149,20 @@ var selectionBasedTransformationFuncs = []selectionTransformationFunc{
 }
 
 func removeComments(n *html.Node) {
+	if n == nil {
+		return
+	}
 	if n.Type == html.CommentNode {
-		n.Parent.RemoveChild(n)
+		if n.Parent != nil {
+			n.Parent.RemoveChild(n)
+		}
+		return
 	}
 
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
+	for c := n.FirstChild; c != nil; {
+		next := c.NextSibling
 		removeComments(c)
+		c = next
 	}
 }
 
@@ -164,24 +172,31 @@ func removeCommentsDomTransformationFunc(s *goquery.Selection) {
 	}
 }
 
-var attributes = []string{
-	"class",
-	"id",
-	"name",
-	"href",
-	"style",
-	"width",
-	"height",
-	"src",
-	"nowrap",
-	"target",
-	"valign",
-	"cellpadding",
-	"cellspacing",
-	"value",
-	"placeholder",
-	"title",
-	"alt",
+var removedAttributes = map[string]struct{}{
+	"class":       {},
+	"id":          {},
+	"name":        {},
+	"href":        {},
+	"style":       {},
+	"width":       {},
+	"height":      {},
+	"src":         {},
+	"nowrap":      {},
+	"target":      {},
+	"valign":      {},
+	"cellpadding": {},
+	"cellspacing": {},
+	"value":       {},
+	"placeholder": {},
+	"title":       {},
+	"alt":         {},
+}
+
+func shouldRemoveAttribute(key string) bool {
+	if _, ok := removedAttributes[key]; ok {
+		return true
+	}
+	return strings.HasPrefix(key, "data-") || strings.HasPrefix(key, "aria-") || strings.HasPrefix(key, "js")
 }
 
 func removeClassIDDataAttributesDomTransformationFunc(s *goquery.Selection) {
@@ -193,16 +208,15 @@ func removeClassIDDataAttributesDomTransformationFunc(s *goquery.Selection) {
 }
 
 func removeAttributes(s *goquery.Selection) {
-	for _, attr := range attributes {
-		s.RemoveAttr(attr)
-	}
-
 	for _, node := range s.Nodes {
+		kept := node.Attr[:0]
 		for _, attr := range node.Attr {
-			attr := attr
-			if strings.HasPrefix(attr.Key, "data-") || strings.HasPrefix(attr.Key, "aria-") || strings.HasPrefix(attr.Key, "js") {
-				s.RemoveAttr(attr.Key)
+			if shouldRemoveAttribute(attr.Key) {
+				continue
 			}
+			kept = append(kept, attr)
 		}
+		clear(node.Attr[len(kept):])
+		node.Attr = kept
 	}
 }

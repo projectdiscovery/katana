@@ -72,16 +72,17 @@ func harRedactURL(raw string) string {
 	if err != nil {
 		return raw
 	}
-	// url.Values rejects ";" separators and silently drops those pairs, so a
-	// token there would survive. Redact every pair from the raw text instead.
-	if strings.Contains(parsed.RawQuery, ";") {
+	// url.ParseQuery rejects ";" separators and drops pairs with invalid
+	// percent-escapes, so a secret in such a query would survive. Redact
+	// every pair from the raw text whenever parsing fails.
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
 		if redacted := harRedactRawQuery(parsed.RawQuery); redacted != parsed.RawQuery {
 			parsed.RawQuery = redacted
 			return parsed.String()
 		}
 		return raw
 	}
-	query := parsed.Query()
 	if !harRedactValues(query) {
 		return raw
 	}

@@ -34,13 +34,21 @@ func (p *Parser) InitWithOptions(options *Options) {
 	if options.ScrapeJSLuiceResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentJsluiceParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileJsluiceParser})
+		if !options.ScrapeJSResponses {
+			*p = append(*p, responseParser{contentParser, viteMapDepsParser})
+		}
 	}
 	if options.ScrapeJSResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileSourceMapParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileRegexParser})
+		*p = append(*p, responseParser{contentParser, webpackChunkParser})
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
+	}
+	if options.ScrapeJSResponses || options.ScrapeJSLuiceResponses {
+		*p = append(*p, responseParser{contentParser, nextBuildManifestParser})
 	}
 	if !options.DisableRedirects {
 		*p = append(*p, responseParser{headerParser, headerLocationParser})
@@ -68,6 +76,9 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 	// Only process javascript file based on path or content type.
 	// CSS is skipped first: jsluice finds nothing in it and its JS parser blows up on large stylesheets.
 	// A .css path wins over a JavaScript content type, including a mislabeled stylesheet.
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
 	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	if strings.HasSuffix(path, ".css") {
 		return
@@ -81,7 +92,7 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 
-	endpointsItems := utils.ExtractJsluiceEndpoints(string(resp.Body))
+	endpointsItems := utils.ExtractJsluiceEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item.Endpoint, resp.Resp.Request.URL.String(), "js", fmt.Sprintf("jsluice-%s", item.Type), resp))
 	}
