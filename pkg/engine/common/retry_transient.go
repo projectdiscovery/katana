@@ -2,6 +2,8 @@ package common
 
 import (
 	"context"
+	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,7 +15,10 @@ import (
 // retryAfterCap bounds how long a Retry-After can hold a request. A server that
 // asks for minutes is asking the crawl to stop, which is not a retry: past the
 // cap the request fails with the reason instead of waiting.
-const retryAfterCap = 30 * time.Second
+const (
+	retryAfterCap        = 30 * time.Second
+	maxRetryAfterSeconds = int64(math.MaxInt64 / time.Second)
+)
 
 // transientStatus reports whether a status is one a server sends when it is
 // briefly unable to answer. 500 is deliberately not in the set: it is often the
@@ -37,9 +42,12 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.Atoi(value); err == nil {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		if seconds < 0 {
 			return 0, false
+		}
+		if seconds > maxRetryAfterSeconds {
+			return time.Duration(math.MaxInt64), true
 		}
 		return time.Duration(seconds) * time.Second, true
 	}
