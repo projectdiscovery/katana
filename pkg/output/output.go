@@ -3,9 +3,11 @@ package output
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +19,6 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -651,46 +652,75 @@ func resultToMap(result Result) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("error decoding: %v", err)
 	}
 
-	requestMap := make(map[string]any)
-	if err := mapstructure.Decode(result.Request, &requestMap); err == nil {
-		for k, v := range requestMap {
-			resultMap[strcase.SnakeCase(k)] = v
+	reqJSON, _ := resultMap["request"].(map[string]any)
+	respJSON, _ := resultMap["response"].(map[string]any)
+	delete(resultMap, "request")
+	delete(resultMap, "response")
+
+	out := make(map[string]any)
+	mergeFlattenedLeaves(out, resultMap)
+	mergeFlattenedNestedIfAbsent(out, resultMap)
+
+	var requestMap map[string]any
+	if result.Request != nil {
+		decoded := make(map[string]any)
+		if err := mapstructure.Decode(result.Request, &decoded); err == nil {
+			requestMap = decoded
 		}
 	}
+	mergeFlattenedLeaves(out, reqJSON)
+	mergeFlattenedLeaves(out, requestMap)
+	mergeFlattenedNestedIfAbsent(out, requestMap)
+	mergeFlattenedNestedIfAbsent(out, reqJSON)
 
-	responseMap := make(map[string]any)
-	if err := mapstructure.Decode(result.Response, &responseMap); err == nil {
-		for k, v := range responseMap {
-			if strings.ToLower(k) == "headers" {
-				if headers, ok := v.(navigation.Headers); ok {
-					for hk, hv := range headers {
-						resultMap[strcase.SnakeCase(hk)] = hv
-					}
-				}
-			} else {
-				resultMap[strcase.SnakeCase(k)] = v
-			}
+	if result.Response != nil {
+		for _, hk := range slices.Sorted(maps.Keys(result.Response.Headers)) {
+			out[strcase.SnakeCase(hk)] = result.Response.Headers[hk]
 		}
+		var responseMap map[string]any
+		decoded := make(map[string]any)
+		if err := mapstructure.Decode(result.Response, &decoded); err == nil {
+			responseMap = decoded
+		}
+		mergeFlattenedLeaves(out, respJSON)
+		mergeFlattenedLeaves(out, responseMap)
+		mergeFlattenedNestedIfAbsent(out, responseMap)
+		mergeFlattenedNestedIfAbsent(out, respJSON)
 	}
 
-	return flatten(resultMap), nil
+	return out, nil
 }
 
-// mapsutil.Flatten w/o separator
-func flatten(m map[string]any) map[string]any {
-	o := make(map[string]any)
-	for k, v := range m {
-		switch child := v.(type) {
-		case map[string]any:
-			nm := flatten(child)
-			for nk, nv := range nm {
-				o[strcase.SnakeCase(nk)] = nv
-			}
-		default:
-			o[strcase.SnakeCase(k)] = v
+func mergeFlattenedLeaves(dst, src map[string]any) {
+	for _, k := range slices.Sorted(maps.Keys(src)) {
+		v := src[k]
+		if _, isMap := v.(map[string]any); isMap {
+			continue
+		}
+		dst[strcase.SnakeCase(k)] = v
+	}
+}
+
+func mergeFlattenedNestedIfAbsent(dst, src map[string]any) {
+	for _, k := range slices.Sorted(maps.Keys(src)) {
+		if child, ok := src[k].(map[string]any); ok {
+			mergeNestedChildrenIfAbsent(dst, child)
 		}
 	}
-	return o
+}
+
+func mergeNestedChildrenIfAbsent(dst, src map[string]any) {
+	for _, k := range slices.Sorted(maps.Keys(src)) {
+		v := src[k]
+		if child, ok := v.(map[string]any); ok {
+			mergeNestedChildrenIfAbsent(dst, child)
+			continue
+		}
+		sk := strcase.SnakeCase(k)
+		if _, exists := dst[sk]; !exists {
+			dst[sk] = v
+		}
+	}
 }
 
 var (
