@@ -28,6 +28,13 @@ var harSensitiveHeaders = map[string]struct{}{
 	"set-cookie":          {},
 }
 
+// harURLHeaders carry URLs whose query parameters can contain credentials.
+var harURLHeaders = map[string]struct{}{
+	"location":         {},
+	"referer":          {},
+	"content-location": {},
+}
+
 // harSensitiveParams name credentials that travel in a query string or a
 // request body. Names are compared in a compact form: lower case, without
 // separators or a trailing [], so access_token, accessToken and access-token
@@ -432,7 +439,7 @@ func (w *harWriter) entry(result *Result) harEntry {
 			Cookies:     []harNameValue{},
 			Headers:     harHeaders(resp.Header),
 			Content:     content,
-			RedirectURL: resp.Header.Get("Location"),
+			RedirectURL: harRedactURL(resp.Header.Get("Location")),
 			HeadersSize: -1,
 			BodySize:    len(body),
 		},
@@ -447,9 +454,12 @@ func harHeaders(header http.Header) []harNameValue {
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		lower := strings.ToLower(name)
 		for _, value := range header[name] {
-			if _, ok := harSensitiveHeaders[strings.ToLower(name)]; ok {
+			if _, ok := harSensitiveHeaders[lower]; ok {
 				value = harRedacted
+			} else if _, ok := harURLHeaders[lower]; ok {
+				value = harRedactURL(value)
 			}
 			values = append(values, harNameValue{Name: name, Value: value})
 		}

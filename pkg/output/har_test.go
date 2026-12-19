@@ -375,3 +375,37 @@ func TestHARWriterRedactsMalformedQueryValues(t *testing.T) {
 	require.Equal(t, "http://example.com/cb?token=%5BREDACTED%5D&password=%5BREDACTED%5D", entries[1].Request.URL)
 	require.Equal(t, "http://example.com/search?q=%zz&page=2", entries[2].Request.URL)
 }
+
+func TestHARWriterRedactsSensitiveURLHeaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	result := harResult("https://example.com/start", "ok")
+	result.Response.Resp.StatusCode = http.StatusFound
+	result.Response.Resp.Request.Header.Set("Referer", "https://example.com/auth?access_token=refsecret&tab=1")
+	result.Response.Resp.Header.Set("Location", "https://example.com/cb?token=locsecret&state=ok")
+	result.Response.Resp.Header.Set("Content-Location", "/reset?api_key=clsecret&page=2")
+	require.NoError(t, writer.Write(result))
+
+	publicRes := harResult("https://example.com/public", "ok")
+	publicRes.Response.Resp.Request.Header.Set("Referer", "https://example.com/list?page=2")
+	publicRes.Response.Resp.Header.Set("Location", "/next?page=3")
+	require.NoError(t, writer.Write(publicRes))
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, 2)
+
+	first := entries[0]
+	require.Equal(t, "https://example.com/cb?state=ok&token=%5BREDACTED%5D", first.Response.RedirectURL)
+	require.NotContains(t, first.Response.RedirectURL, "locsecret")
+	require.Contains(t, first.Request.Headers, harNameValue{Name: "Referer", Value: "https://example.com/auth?access_token=%5BREDACTED%5D&tab=1"})
+	require.Contains(t, first.Response.Headers, harNameValue{Name: "Location", Value: "https://example.com/cb?state=ok&token=%5BREDACTED%5D"})
+	require.Contains(t, first.Response.Headers, harNameValue{Name: "Content-Location", Value: "/reset?api_key=%5BREDACTED%5D&page=2"})
+
+	second := entries[1]
+	require.Equal(t, "/next?page=3", second.Response.RedirectURL)
+	require.Contains(t, second.Request.Headers, harNameValue{Name: "Referer", Value: "https://example.com/list?page=2"})
+	require.Contains(t, second.Response.Headers, harNameValue{Name: "Location", Value: "/next?page=3"})
+}
