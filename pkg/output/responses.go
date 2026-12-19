@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,9 @@ func getResponseHash(URL string) string {
 }
 
 func (w *StandardWriter) formatResult(result *Result) ([]byte, error) {
+	if result == nil || result.Request == nil || result.Response == nil {
+		return nil, errkit.New("output: incomplete result")
+	}
 	builder := &bytes.Buffer{}
 
 	builder.WriteString(result.Request.URL)
@@ -38,7 +43,11 @@ func getResponseHost(URL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(strings.ReplaceAll(u.Host, ":", "_")), nil
+	host := strings.ReplaceAll(u.Host, ":", "_")
+	if host == "" || host == "." || host == ".." || strings.ContainsAny(host, `/\`+"\x00") || filepath.Base(host) != host {
+		return "", errkit.Newf("output: invalid response host %q", u.Host)
+	}
+	return host, nil
 }
 
 func createHostDir(storeResponseFolder, domain string) string {
@@ -74,6 +83,9 @@ func getResponseFileName(storeResponseFolder, domain, URL, agent string) string 
 }
 
 func updateIndex(storeResponseFolder, fileName string, result *Result) error {
+	if result == nil || result.Request == nil || result.Response == nil {
+		return errkit.New("output: incomplete result for index update")
+	}
 	index, err := os.OpenFile(filepath.Join(storeResponseFolder, indexFile), os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
@@ -91,7 +103,13 @@ func updateIndex(storeResponseFolder, fileName string, result *Result) error {
 	builder.WriteRune(' ')
 	builder.WriteString(result.Request.URL)
 	builder.WriteRune(' ')
-	builder.WriteString("(" + result.Response.Resp.Status + ")")
+	statusText := ""
+	if result.Response.Resp != nil && result.Response.Resp.Status != "" {
+		statusText = result.Response.Resp.Status
+	} else if result.Response.StatusCode > 0 {
+		statusText = strings.TrimSpace(fmt.Sprintf("%d %s", result.Response.StatusCode, http.StatusText(result.Response.StatusCode)))
+	}
+	builder.WriteString("(" + statusText + ")")
 	builder.WriteRune('\n')
 
 	if _, writeErr := index.Write(builder.Bytes()); writeErr != nil {
