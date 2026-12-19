@@ -58,3 +58,69 @@ func TestResultToMapDeterministicResponsePrecedence(t *testing.T) {
 		require.Equal(t, "", m["body"])
 	}
 }
+
+func TestResultToMapNestedMapsDoNotOverrideTypedOrHeaderFields(t *testing.T) {
+	respForms := []navigation.Form{
+		{Method: "POST", Action: "/login", Parameters: []string{"user"}},
+	}
+	res := Result{
+		Request: &navigation.Request{
+			Method: "POST",
+			URL:    "https://example.com/start",
+			Body:   "req_body",
+			Headers: map[string]string{
+				"X-Req": "req-val",
+			},
+		},
+		Response: &navigation.Response{
+			StatusCode:    200,
+			Body:          `{"ok":true}`,
+			ContentLength: 11,
+			Forms:         respForms,
+			Headers: navigation.Headers{
+				"Content-Type": "application/json; charset=utf-8",
+			},
+			KnowledgeBase: map[string]any{
+				"Forms": []string{"classifier-form"},
+				"endpoints": map[string]any{
+					"class":        "rest",
+					"method":       "GET",
+					"url":          "https://example.com/final",
+					"content_type": "application/json",
+					"auth":         "bearer",
+				},
+			},
+			Extra: map[string]any{
+				"body":           "extra-body",
+				"content_length": int64(999),
+				"custom_tag":     "from-extra",
+			},
+		},
+	}
+
+	for i := 0; i < 50; i++ {
+		m, err := resultToMap(res)
+		require.NoError(t, err)
+		require.Equal(t, respForms, m["forms"])
+		require.Equal(t, `{"ok":true}`, m["body"])
+		require.Equal(t, int64(11), m["content_length"])
+		require.Equal(t, "POST", m["method"])
+		require.Equal(t, "https://example.com/start", m["url"])
+		require.Equal(t, "application/json; charset=utf-8", m["content_type"])
+		require.Equal(t, "rest", m["class"])
+		require.Equal(t, "bearer", m["auth"])
+		require.Equal(t, "from-extra", m["custom_tag"])
+		require.True(t, evalDslExpr(&res, "contains(body, 'ok') && content_type == 'application/json; charset=utf-8' && url == 'https://example.com/start' && method == 'POST' && class == 'rest' && custom_tag == 'from-extra'"))
+	}
+
+	// Empty typed Response.Forms still takes precedence over KnowledgeBase["Forms"].
+	emptyFormsRes := res
+	respCopy := *res.Response
+	respCopy.Forms = nil
+	emptyFormsRes.Response = &respCopy
+	for i := 0; i < 50; i++ {
+		m, err := resultToMap(emptyFormsRes)
+		require.NoError(t, err)
+		require.Equal(t, []navigation.Form(nil), m["forms"])
+	}
+}
