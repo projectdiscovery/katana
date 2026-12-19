@@ -372,7 +372,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 			if rr.Response != nil && common.DetectBlock(rr.Response.Resp) != "" {
 				h.reportBlock(rr.Response.Resp, rr.Request.URL)
 			} else {
-				navigationRequests = h.performAdditionalAnalysis(rr, dedupScope)
+				navigationRequests = h.performAdditionalAnalysis(rr, dedupScope, scopeValidator)
 			}
 			for _, req := range navigationRequests {
 				if agents > 1 {
@@ -746,11 +746,18 @@ func labelAgent(rr *output.Result, label string) {
 	}
 }
 
-func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope string) []*output.Result {
+func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope string, scopeValidator ...browser.ScopeValidator) []*output.Result {
+	var inScope browser.ScopeValidator
+	if len(scopeValidator) > 0 {
+		inScope = scopeValidator[0]
+	}
 	newNavigations := h.options.Parser.ParseResponse(rr.Response)
 
 	navigationRequests := make([]*output.Result, 0)
 	for _, resp := range newNavigations {
+		if inScope != nil && !inScope(resp.URL) {
+			continue
+		}
 		// Skip a URL the browser fetched, or one similar to a fetched URL: the
 		// fetch has its own row. This only keeps fetched URLs out of the held
 		// rows; writeUnfetched checks again, as a URL can be fetched after it is

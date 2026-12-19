@@ -142,6 +142,34 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 	require.Len(t, results, 2, "only the two unique non-page links should be returned")
 }
 
+func TestPerformAdditionalAnalysisRespectsScopeValidator(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+
+	html := `<html><body>
+		<a href="https://example.com/in-scope">In scope</a>
+		<a href="https://external.test/out-of-scope">Out of scope</a>
+		<a href="https://example.com/blocked">Blocked</a>
+	</body></html>`
+
+	pageURL := "https://example.com/page"
+	rr := &output.Result{
+		Request:  &navigation.Request{URL: pageURL},
+		Response: makeResponse(t, pageURL, html),
+	}
+
+	inScope := func(rawURL string) bool {
+		return strings.HasPrefix(rawURL, "https://example.com/") && !strings.HasSuffix(rawURL, "/blocked")
+	}
+
+	results := h.performAdditionalAnalysis(rr, "", inScope)
+	require.Len(t, results, 1)
+	require.Equal(t, "https://example.com/in-scope", results[0].Request.URL)
+
+	// Out-of-scope URLs should be dropped before touching UniqueFilter.
+	require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+	require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://example.com/blocked")))
+}
+
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {
 	h := newTestHeadless(t, false, false)
 
