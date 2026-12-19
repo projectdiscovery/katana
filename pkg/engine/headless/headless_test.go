@@ -15,6 +15,8 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
+	"github.com/projectdiscovery/katana/pkg/utils/scope"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,31 +145,64 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 }
 
 func TestPerformAdditionalAnalysisRespectsScopeValidator(t *testing.T) {
-	h := newTestHeadless(t, false, false)
-
 	html := `<html><body>
 		<a href="https://example.com/in-scope">In scope</a>
 		<a href="https://external.test/out-of-scope">Out of scope</a>
-		<a href="https://example.com/blocked">Blocked</a>
+		<a href="http://10.0.0.1/excluded">Excluded</a>
 	</body></html>`
-
 	pageURL := "https://example.com/page"
-	rr := &output.Result{
-		Request:  &navigation.Request{URL: pageURL},
-		Response: makeResponse(t, pageURL, html),
+
+	newScopedHeadless := func(t *testing.T, displayOutScope bool) (*Headless, func(string) bool) {
+		t.Helper()
+		h := newTestHeadless(t, false, false)
+		h.options.Options.DisplayOutScope = displayOutScope
+		sm, err := scope.NewManager(nil, nil, "rdn", false)
+		require.NoError(t, err)
+		np, err := networkpolicy.New(networkpolicy.Options{DenyList: []string{"10.0.0.1"}})
+		require.NoError(t, err)
+		h.options.ScopeManager = sm
+		h.options.NetworkPolicy = np
+		return h, validateScopeFunc(h, pageURL)
 	}
 
-	inScope := func(rawURL string) bool {
-		return strings.HasPrefix(rawURL, "https://example.com/") && !strings.HasSuffix(rawURL, "/blocked")
-	}
+	t.Run("drops_out_of_scope_and_excluded_when_display_out_scope_off", func(t *testing.T) {
+		h, inScope := newScopedHeadless(t, false)
+		rr := &output.Result{
+			Request:  &navigation.Request{URL: pageURL},
+			Response: makeResponse(t, pageURL, html),
+		}
 
-	results := h.performAdditionalAnalysis(rr, "", inScope)
-	require.Len(t, results, 1)
-	require.Equal(t, "https://example.com/in-scope", results[0].Request.URL)
+		results := h.performAdditionalAnalysis(rr, "", inScope)
+		require.Len(t, results, 1)
+		require.Equal(t, "https://example.com/in-scope", results[0].Request.URL)
 
-	// Out-of-scope URLs should be dropped before touching UniqueFilter.
-	require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
-	require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://example.com/blocked")))
+		// Dropped URLs should not touch UniqueFilter.
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "http://10.0.0.1/excluded")))
+	})
+
+	t.Run("keeps_out_of_scope_but_still_drops_excluded_when_display_out_scope_on", func(t *testing.T) {
+		h, inScope := newScopedHeadless(t, true)
+		rr := &output.Result{
+			Request:  &navigation.Request{URL: pageURL},
+			Response: makeResponse(t, pageURL, html),
+		}
+
+		// Browser navigation validator must remain strictly scoped even with -do.
+		require.False(t, inScope("https://external.test/out-of-scope"))
+		require.False(t, inScope("http://10.0.0.1/excluded"))
+
+		results := h.performAdditionalAnalysis(rr, "", inScope)
+		var got []string
+		for _, r := range results {
+			got = append(got, r.Request.URL)
+		}
+		require.ElementsMatch(t, []string{
+			"https://example.com/in-scope",
+			"https://external.test/out-of-scope",
+		}, got)
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "http://10.0.0.1/excluded")))
+	})
 }
 
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {

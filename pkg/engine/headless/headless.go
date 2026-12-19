@@ -751,11 +751,15 @@ func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope strin
 	if len(scopeValidator) > 0 {
 		inScope = scopeValidator[0]
 	}
+	displayOutScope := h.options != nil && h.options.Options != nil && h.options.Options.DisplayOutScope
 	newNavigations := h.options.Parser.ParseResponse(rr.Response)
 
 	navigationRequests := make([]*output.Result, 0)
 	for _, resp := range newNavigations {
-		if inScope != nil && !inScope(resp.URL) {
+		if h.options != nil && !common.ValidateNetworkPolicy(h.options.NetworkPolicy, resp.URL) {
+			continue
+		}
+		if !displayOutScope && inScope != nil && !inScope(resp.URL) {
 			continue
 		}
 		// Skip a URL the browser fetched, or one similar to a fetched URL: the
