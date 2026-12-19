@@ -329,7 +329,13 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 				return crawlSession.Err()
 			}
 			if req, inScope, ok := c.AcceptRequest(crawlSession, item); ok {
-				c.visit(crawlSession, req, inScope, doRequest)
+				if utils.IsWebSocketURL(req.URL) {
+					if inScope {
+						c.Output(req, nil, nil)
+					}
+				} else {
+					c.visit(crawlSession, req, inScope, doRequest)
+				}
 			}
 			crawlSession.Queue.Done()
 		}
@@ -359,6 +365,13 @@ func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.Do
 
 		req, inScope, ok := c.AcceptRequest(crawlSession, item)
 		if !ok {
+			crawlSession.Queue.Done()
+			continue
+		}
+		if utils.IsWebSocketURL(req.URL) {
+			if inScope {
+				c.Output(req, nil, nil)
+			}
 			crawlSession.Queue.Done()
 			continue
 		}
