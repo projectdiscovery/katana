@@ -42,7 +42,7 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
 		if seconds < 0 {
 			return 0, false
 		}
@@ -50,6 +50,8 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 			return time.Duration(math.MaxInt64), true
 		}
 		return time.Duration(seconds) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) && isASCIIDigits(value) {
+		return time.Duration(math.MaxInt64), true
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		delay := at.Sub(now)
@@ -59,6 +61,18 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 		return delay, true
 	}
 	return 0, false
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // transientRetryPolicy retries a transient status while -retry allows it, and

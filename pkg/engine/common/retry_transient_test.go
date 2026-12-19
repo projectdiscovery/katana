@@ -51,6 +51,10 @@ func TestParseRetryAfter(t *testing.T) {
 	require.False(t, ok)
 	_, ok = parseRetryAfter("-99999999999999999999", now)
 	require.False(t, ok)
+	_, ok = parseRetryAfter("1oops", now)
+	require.False(t, ok)
+	_, ok = parseRetryAfter("99999999999999999999oops", now)
+	require.False(t, ok)
 	_, ok = parseRetryAfter("soon", now)
 	require.False(t, ok)
 
