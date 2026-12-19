@@ -23,6 +23,9 @@ func (p *Parser) InitWithOptions(options *Options) {
 	if options.AutomaticFormFill {
 		*p = append(*p, responseParser{bodyParser, bodyFormTagParser(options.FormDecider, options.AllowDestructiveActions)})
 	}
+	if options.ScrapeJSLuiceResponses && !options.ScrapeJSResponses {
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
+	}
 	if options.ScrapeJSResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileSourceMapParser})
@@ -30,6 +33,7 @@ func (p *Parser) InitWithOptions(options *Options) {
 		*p = append(*p, responseParser{contentParser, nextBuildManifestParser})
 		*p = append(*p, responseParser{contentParser, webpackChunkParser})
 		*p = append(*p, responseParser{contentParser, graphQLOperationParser})
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
 	}

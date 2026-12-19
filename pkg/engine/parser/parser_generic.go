@@ -34,6 +34,9 @@ func (p *Parser) InitWithOptions(options *Options) {
 	if options.ScrapeJSLuiceResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentJsluiceParser})
 		*p = append(*p, responseParser{contentParser, scriptJSFileJsluiceParser})
+		if !options.ScrapeJSResponses {
+			*p = append(*p, responseParser{contentParser, viteMapDepsParser})
+		}
 	}
 	if options.ScrapeJSResponses {
 		*p = append(*p, responseParser{bodyParser, scriptContentRegexParser})
@@ -41,6 +44,7 @@ func (p *Parser) InitWithOptions(options *Options) {
 		*p = append(*p, responseParser{contentParser, scriptJSFileRegexParser})
 		*p = append(*p, responseParser{contentParser, webpackChunkParser})
 		*p = append(*p, responseParser{contentParser, graphQLOperationParser})
+		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
 	}
@@ -89,7 +93,7 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 
-	endpointsItems := utils.ExtractJsluiceEndpoints(string(resp.Body))
+	endpointsItems := utils.ExtractJsluiceEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(item.Endpoint, resp.Resp.Request.URL.String(), "js", fmt.Sprintf("jsluice-%s", item.Type), resp))
 	}
