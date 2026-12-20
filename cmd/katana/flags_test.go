@@ -15,8 +15,13 @@ func TestReadFlagsRegistersEachFlagOnce(t *testing.T) {
 	args := os.Args
 	os.Args = []string{"katana"}
 	t.Cleanup(func() { os.Args = args })
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	// the flag set reads and writes its config under the user's config
+	// directory, which prefers XDG_CONFIG_HOME on Linux and AppData on Windows
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 
 	flagSet, err := readFlags()
 	require.NoError(t, err)
