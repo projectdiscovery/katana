@@ -24,6 +24,7 @@ type KnownFiles struct {
 	git        *gitIndexCrawler
 	dsStore    *dsStoreCrawler
 	wellKnown  *wellKnownCrawler
+	llmsTxt    *llmsTxtCrawler
 }
 
 // RequestLimiter is called before each sitemap referenced by robots.txt or a
@@ -64,6 +65,9 @@ func (k *KnownFiles) SetMaxBodySize(maxBodySize int) {
 	if k.wellKnown != nil {
 		k.wellKnown.maxBodySize = maxBodySize
 	}
+	if k.llmsTxt != nil {
+		k.llmsTxt.maxBodySize = maxBodySize
+	}
 }
 
 // SetRequestLimiter sets the limiter applied before every referenced sitemap
@@ -102,12 +106,15 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	case "wellknown":
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
+	case "llmstxt":
+		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.llmsTxt.Visit)
 	default:
 		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
-		// git, .DS_Store and the well-known files go before sitemap.xml: a
-		// missing sitemap is an error, and the first error ends
+		// git, .DS_Store, the well-known files and llms.txt go before sitemap.xml:
+		// a missing sitemap is an error, and the first error ends
 		// RequestWithContext
 		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
@@ -115,6 +122,8 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
+		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope}
+		parser.parsers = append(parser.parsers, parser.llmsTxt.Visit)
 		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
