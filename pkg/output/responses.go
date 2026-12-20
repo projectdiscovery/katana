@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
-	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +19,6 @@ func getResponseHash(URL string) string {
 }
 
 func (w *StandardWriter) formatResult(result *Result) ([]byte, error) {
-	if result == nil || result.Request == nil || result.Response == nil {
-		return nil, errkit.New("output: incomplete result")
-	}
 	builder := &bytes.Buffer{}
 
 	builder.WriteString(result.Request.URL)
@@ -39,7 +34,7 @@ func (w *StandardWriter) formatResult(result *Result) ([]byte, error) {
 }
 
 func getResponseHost(URL string) (string, error) {
-	u, err := urlutil.Parse(URL)
+	u, err := urlutil.ParseAbsoluteURL(URL, false)
 	if err != nil {
 		return "", err
 	}
@@ -83,9 +78,6 @@ func getResponseFileName(storeResponseFolder, domain, URL, agent string) string 
 }
 
 func updateIndex(storeResponseFolder, fileName string, result *Result) error {
-	if result == nil || result.Request == nil || result.Response == nil {
-		return errkit.New("output: incomplete result for index update")
-	}
 	index, err := os.OpenFile(filepath.Join(storeResponseFolder, indexFile), os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
@@ -103,13 +95,7 @@ func updateIndex(storeResponseFolder, fileName string, result *Result) error {
 	builder.WriteRune(' ')
 	builder.WriteString(result.Request.URL)
 	builder.WriteRune(' ')
-	statusText := ""
-	if result.Response.Resp != nil && result.Response.Resp.Status != "" {
-		statusText = result.Response.Resp.Status
-	} else if result.Response.StatusCode > 0 {
-		statusText = strings.TrimSpace(fmt.Sprintf("%d %s", result.Response.StatusCode, http.StatusText(result.Response.StatusCode)))
-	}
-	builder.WriteString("(" + statusText + ")")
+	builder.WriteString("(" + result.Response.Resp.Status + ")")
 	builder.WriteRune('\n')
 
 	if _, writeErr := index.Write(builder.Bytes()); writeErr != nil {

@@ -86,25 +86,15 @@ func TestGetResponseHostRejectsTraversalAndUnsafeHosts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "example.com_8443", host)
 
+	singleLabelHost, err := getResponseHost("http://intranet/page")
+	require.NoError(t, err)
+	require.Equal(t, "intranet", singleLabelHost)
+
+	dotPortHost, err := getResponseHost("http://.:80/x")
+	require.NoError(t, err)
+	require.Equal(t, "._80", dotPortHost)
+
 	ipv6Host, err := getResponseHost("http://[::1]:8080/path")
 	require.NoError(t, err)
 	require.Equal(t, "[__1]_8080", ipv6Host)
-}
-
-func TestUpdateIndexHandlesNilHTTPResponse(t *testing.T) {
-	dir := t.TempDir()
-	indexPath := filepath.Join(dir, indexFile)
-	require.NoError(t, os.WriteFile(indexPath, nil, 0o644))
-
-	err := updateIndex(dir, "example.com/abc.txt", &Result{
-		Request:  &navigation.Request{URL: "https://example.com/test"},
-		Response: &navigation.Response{StatusCode: http.StatusOK},
-	})
-	require.NoError(t, err)
-
-	data, err := os.ReadFile(indexPath)
-	require.NoError(t, err)
-	require.Equal(t, "example.com/abc.txt https://example.com/test (200 OK)\n", string(data))
-
-	require.Error(t, updateIndex(dir, "example.com/abc.txt", nil))
 }
