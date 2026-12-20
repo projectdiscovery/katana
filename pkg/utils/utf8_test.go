@@ -28,6 +28,9 @@ func TestTrimToRuneBoundaryStopsAfterOneCharacter(t *testing.T) {
 	require.Len(t, TrimToRuneBoundary(run, 500), 500, "an invalid run keeps the limit")
 	require.Equal(t, run[:500], TrimToRuneBoundary(run, 500))
 
+	// a four-byte character cut in the middle lands before it
+	require.Equal(t, "aaaa", TrimToRuneBoundary("aaaa😀bbbb", 7))
+
 	// a GBK run cut inside a character keeps the bytes it was cut at
 	gbk := strings.Repeat("\xd6\xd0", 100)
 	require.Len(t, TrimToRuneBoundary(gbk, 151), 151)

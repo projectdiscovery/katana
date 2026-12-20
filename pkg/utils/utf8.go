@@ -12,10 +12,10 @@ func TrimToRuneBoundary(s string, limit int) string {
 	if limit < 0 {
 		return ""
 	}
-	// A character is at most utf8.UTFMax bytes, so a boundary is at most
+	// A character is at most utf8.UTFMax bytes, so its start is at most
 	// utf8.UTFMax-1 bytes back. Past that the bytes are not a torn UTF-8
 	// character but another charset, and the limit is left where it was.
-	for back := 0; back < utf8.UTFMax-1 && limit-back > 0; back++ {
+	for back := 0; back < utf8.UTFMax && limit-back > 0; back++ {
 		if utf8.RuneStart(s[limit-back]) {
 			return s[:limit-back]
 		}
