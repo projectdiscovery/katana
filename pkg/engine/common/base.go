@@ -411,7 +411,7 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 	response := *result.Response
 	changed := false
 	if len(response.Body) > maxBodySize {
-		response.Body = response.Body[:maxBodySize]
+		response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
 		changed = true
 	}
 	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
@@ -439,7 +439,7 @@ func capRawBody(raw string, maxBodySize int) (string, bool) {
 	if len(raw)-bodyStart <= maxBodySize {
 		return raw, false
 	}
-	return raw[:bodyStart+maxBodySize], true
+	return raw[:bodyStart] + utils.TrimToRuneBoundary(raw[bodyStart:], maxBodySize), true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -915,6 +915,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		body = []byte(utils.TrimIncompleteRune(string(body)))
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
