@@ -65,8 +65,8 @@ func hasPersistentProfile(options *Options) bool {
 	if options.ChromeWSUrl != "" || options.ChromeDataDir != "" {
 		return true
 	}
-	for k, v := range options.ParseHeadlessOptionalArguments() {
-		if strings.TrimLeft(k, "-") == "user-data-dir" && v != "" {
+	for k := range options.ParseHeadlessOptionalArguments() {
+		if strings.TrimLeft(k, "-") == "user-data-dir" {
 			return true
 		}
 	}

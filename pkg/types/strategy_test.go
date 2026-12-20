@@ -55,6 +55,7 @@ func TestApplyCrawlStrategy_SkipsPresetRewalkOnPersistentProfile(t *testing.T) {
 		{"headless-options-user-data-dir", &Options{CrawlStrategy: "balanced", Headless: true, HeadlessOptionalArguments: []string{"user-data-dir=/tmp/profile"}}},
 		{"headless-options-double-dash-user-data-dir", &Options{CrawlStrategy: "thorough", Headless: true, HeadlessOptionalArguments: []string{"--user-data-dir=/tmp/profile"}}},
 		{"headless-options-single-dash-user-data-dir", &Options{CrawlStrategy: "thorough", Headless: true, HeadlessOptionalArguments: []string{"-user-data-dir=/tmp/profile"}}},
+		{"headless-options-bare-double-dash-user-data-dir", &Options{CrawlStrategy: "thorough", Headless: true, HeadlessOptionalArguments: []string{"--user-data-dir"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, ApplyCrawlStrategy(tc.opts))
