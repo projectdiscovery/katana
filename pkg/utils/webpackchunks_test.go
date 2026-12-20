@@ -191,6 +191,26 @@ func TestWebpackChunks(t *testing.T) {
 		require.Equal(t, "/assets/", publicPath)
 		require.True(t, ok)
 	})
+
+	t.Run("valid arrow block header with large comments", func(t *testing.T) {
+		prefix := "__webpack_require__.u = (chunkId) => {\n"
+		suffix := "\treturn \"static/chunks/\" + chunkId + \".\" + {\"121\":\"aa87\"}[chunkId] + \".js\";\n};__webpack_require__.p = \"/assets/\";"
+		cases := []struct {
+			name   string
+			header string
+		}{
+			{"many short comment lines", strings.Repeat("\t// short comment line here\n", 100)},
+			{"long comment line", "\t// " + strings.Repeat("x", 2048) + "\n"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				files, publicPath, ok := WebpackChunks(prefix + tc.header + suffix)
+				require.Equal(t, []string{"static/chunks/121.aa87.js"}, files)
+				require.Equal(t, "/assets/", publicPath)
+				require.True(t, ok)
+			})
+		}
+	})
 }
 
 func TestWebpackChunksRejectsOversizedExpression(t *testing.T) {

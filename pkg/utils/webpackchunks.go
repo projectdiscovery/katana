@@ -19,8 +19,9 @@ const (
 	// candidates cannot rescan a large body.
 	maxChunkHeaderScanBytes = 32 * 1024
 	// maxChunkBlockScanBytes caps arrow-block header scanning for a single
-	// candidate so one pathological comment cannot starve later candidates.
-	maxChunkBlockScanBytes = 2 * 1024
+	// candidate at the cumulative header budget so a valid header with many
+	// short comment lines still parses.
+	maxChunkBlockScanBytes = maxChunkHeaderScanBytes
 )
 
 // WebpackChunks returns the lazy chunk files a webpack 5 runtime can load,
