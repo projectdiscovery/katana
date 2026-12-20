@@ -312,6 +312,9 @@ func TestValidateScopedIPv6AndCanonicalIPv6(t *testing.T) {
 		{"canonical ipv6 matches expanded form in rdn", "rdn", "http://[2001:0db8:0000:0000:0000:0000:0000:0001]/api", "2001:db8::1", true},
 		{"canonical ipv6 matches expanded form in fqdn", "fqdn", "http://[0:0:0:0:0:0:0:1]/api", "::1", true},
 		{"different ipv6 rejected", "rdn", "http://[2001:db8::2]/api", "2001:db8::1", false},
+		{"ipv4-mapped ipv6 matches ipv4 root", "rdn", "http://[::ffff:127.0.0.1]/", "127.0.0.1", true},
+		{"ipv4-mapped ipv6 matches ipv4 root in fqdn", "fqdn", "http://[::ffff:127.0.0.1]/", "127.0.0.1", true},
+		{"custom regex blocks zoned ipv6 spoofing domain", `^(.+\.)?example\.com$`, "http://[::1%25.example.com]/admin", "example.com", false},
 	}
 
 	for _, tt := range tests {

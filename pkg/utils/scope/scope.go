@@ -123,11 +123,21 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	// a trailing dot marks the root of the DNS tree: example.com. is example.com
 	hostname = strings.TrimSuffix(hostname, ".")
 	rootHostname = strings.TrimSuffix(rootHostname, ".")
-	if m.fieldScope == customDNSScopeField {
-		// If we have a custom regex, we need to match it against the full hostname
-		return m.fieldScopePattern.MatchString(originalHostname), nil
-	}
+	// netip parses zoned IPv6 literals, which net.ParseIP rejects, so the host
+	// of http://[::1%25.example.com]/ is the address ::1, not a name under
+	// example.com. An IP has no domain name: an IP host or root matches only
+	// the same address.
 	hostAddr, hostIsIP := parseIPAddr(hostname)
+	if m.fieldScope == customDNSScopeField {
+		// Match custom regexes against the original hostname (preserving any
+		// trailing dot), but strip any IPv6 zone identifier so a crafted zone
+		// like [::1%25.example.com] cannot spoof a domain match.
+		target := originalHostname
+		if hostIsIP && hostAddr.Zone() != "" {
+			target = hostAddr.WithZone("").String()
+		}
+		return m.fieldScopePattern.MatchString(target), nil
+	}
 	rootAddr, rootIsIP := parseIPAddr(rootHostname)
 	if hostIsIP || rootIsIP {
 		if !hostIsIP || !rootIsIP {
