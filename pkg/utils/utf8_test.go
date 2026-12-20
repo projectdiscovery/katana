@@ -31,6 +31,9 @@ func TestTrimToRuneBoundaryStopsAfterOneCharacter(t *testing.T) {
 	// a four-byte character cut in the middle lands before it
 	require.Equal(t, "aaaa", TrimToRuneBoundary("aaaa😀bbbb", 7))
 
+	// a body whose first character is cut lands before it, at the start
+	require.Equal(t, "", TrimToRuneBoundary("日本語テキスト", 2))
+
 	// a GBK run cut inside a character keeps the bytes it was cut at
 	gbk := strings.Repeat("\xd6\xd0", 100)
 	require.Len(t, TrimToRuneBoundary(gbk, 151), 151)
