@@ -14,12 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// crawlFetched crawls srv from its root with a small depth and returns the
-// request URIs the server was asked for, in the order they were requested.
+// crawlFetched crawls srv from its root with a small depth. Each test's handler
+// records the request URIs the server was asked for.
 func crawlFetched(t *testing.T, srv *httptest.Server, depth int) {
 	t.Helper()
 	options, err := types.NewCrawlerOptions(&types.Options{
-		MaxDepth:     depth,
+		MaxDepth: depth,
+		// the classifier is opt-in, and these tests are about it
+		PageClassify: true,
 		FieldScope:   "rdn",
 		BodyReadSize: math.MaxInt,
 		Timeout:      5,
@@ -104,4 +106,45 @@ func TestCrawlDoesNotFollowTheLinksOfANotFoundPage(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, []string{"/", "/missing"}, fetched,
 		"the missing URL is requested and reported, what its error document links to is not")
+}
+
+// A real page that shares its head and navigation with the host's error page is
+// still a page: the template is matched on the text a reader sees, so the
+// boilerplate both carry cannot decide it. Fingerprinting the markup did, and
+// every 200 page of a site with a big head matched its 404 page.
+func TestCrawlFollowsAPageThatSharesItsLayoutWithTheErrorPage(t *testing.T) {
+	const layout = `<html><head><title>Shop</title>` +
+		`<meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
+		`<link rel="stylesheet" href="/static/app.css"><script src="/static/app.js"></script>` +
+		`</head><body><nav><a href="/">home</a><a href="/cart">cart</a><a href="/account">account</a>` +
+		`<a href="/help">help</a><a href="/about">about</a><a href="/contact">contact</a></nav>`
+
+	var mu sync.Mutex
+	var fetched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fetched = append(fetched, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/":
+			_, _ = fmt.Fprint(w, layout+`<main><a href="/product">product</a><a href="/missing">missing</a></main></body></html>`)
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, layout+`<main><h1>Not found</h1><p>Nothing here.</p></main></body></html>`)
+		case "/product":
+			_, _ = fmt.Fprint(w, layout+`<main><h1>Blue mug</h1><p>A mug, in blue, with a handle.</p>`+
+				`<a href="/product/spec">spec</a></main></body></html>`)
+		default:
+			_, _ = fmt.Fprint(w, layout+`<main>page</main></body></html>`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	crawlFetched(t, srv, 3)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, fetched, "/product/spec",
+		"the product page shares the error page's layout but is a page, so its links are followed")
 }

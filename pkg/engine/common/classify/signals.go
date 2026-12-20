@@ -12,12 +12,16 @@ var challengeHeaders = []struct {
 	header string
 	value  string
 	name   string
+	// rejectedOnly marks a header the site sends on every response, not only on
+	// the interstitial: DataDome and Imperva set theirs on ordinary pages too,
+	// so it is evidence only when the status says the request was rejected.
+	rejectedOnly bool
 }{
-	{"Cf-Mitigated", "challenge", "Cloudflare challenge"},
-	{"X-Datadome", "", "DataDome"},
-	{"X-Px-Blocked", "", "PerimeterX"},
-	{"X-Iinfo", "", "Imperva Incapsula"},
-	{"X-Sucuri-Blocked-Reason", "", "Sucuri"},
+	{"Cf-Mitigated", "challenge", "Cloudflare challenge", false},
+	{"X-Datadome", "", "DataDome", true},
+	{"X-Px-Blocked", "", "PerimeterX", false},
+	{"X-Iinfo", "", "Imperva Incapsula", true},
+	{"X-Sucuri-Blocked-Reason", "", "Sucuri", false},
 }
 
 // challengeBodyMarkers name the bot protection whose interstitial this body is.
@@ -116,6 +120,9 @@ func challengeProtection(in Input, body string) string {
 			if entry.value != "" && !strings.EqualFold(value, entry.value) {
 				continue
 			}
+			if entry.rejectedOnly && !rejectedStatus(in.StatusCode) {
+				continue
+			}
 			return entry.name
 		}
 		// Akamai serves ordinary pages with this Server header too, so it is
@@ -124,13 +131,32 @@ func challengeProtection(in Input, body string) string {
 			return "Akamai"
 		}
 	}
+	// A marker in the body is not enough on its own: a page that talks about
+	// bot protection carries the same words. The interstitial is a page with
+	// nothing else on it, so a marker counts when the request was rejected or
+	// when the title or heading says the page is a check.
 	lower := strings.ToLower(body)
 	for _, entry := range challengeBodyMarkers {
-		if strings.Contains(lower, entry.marker) {
+		if !strings.Contains(lower, entry.marker) {
+			continue
+		}
+		if rejectedStatus(in.StatusCode) || phraseInHeading(body, challengePhrases) != "" {
 			return entry.name
 		}
 	}
 	return ""
+}
+
+// challengePhrases are the titles and headings an interstitial is served with.
+var challengePhrases = []string{
+	"just a moment",
+	"attention required",
+	"checking your browser",
+	"one more step",
+	"verifying you are human",
+	"are you a robot",
+	"access denied",
+	"security check",
 }
 
 // rejectedStatus reports whether a status is one a rejection is served with.

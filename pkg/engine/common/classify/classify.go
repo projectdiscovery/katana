@@ -170,16 +170,18 @@ func (c *Classifier) Classify(in Input) Verdict {
 
 	// A page whose own title says it is not there is a soft 404 even the first
 	// time it is seen; remembering it lets the next one be recognised from its
-	// shape rather than its words.
-	if phrase := notFoundPhrase(body); phrase != "" {
-		c.learn(host, in, body, KindSoftNotFound)
+	// shape rather than its words. The words alone are not enough: a reference
+	// page about 404s says the same thing, so the phrase has to be backed by a
+	// second signal.
+	if phrase := notFoundPhrase(body); phrase != "" && notFoundEvidence(in, body) {
+		c.learn(host, in, in.Body, KindSoftNotFound)
 		return Verdict{Kind: KindSoftNotFound, Reason: "not found page: " + phrase}
 	}
 	if phrase := errorPhrase(body); phrase != "" {
-		c.learn(host, in, body, KindError)
+		c.learn(host, in, in.Body, KindError)
 		return Verdict{Kind: KindError, Reason: "error page: " + phrase}
 	}
-	if sample, ok := c.matchesTemplate(host, in, body); ok {
+	if sample, ok := c.matchesTemplate(host, in, in.Body); ok {
 		return Verdict{Kind: KindSoftNotFound, Reason: "error template of " + sample}
 	}
 	if loginWall(body) {
@@ -204,6 +206,20 @@ func statusReason(status int) string {
 		return text
 	}
 	return "status " + strconv.Itoa(status)
+}
+
+// maxNotFoundWords is how much text a missing page may carry and still be one.
+// A reference page or a post about broken links is long, and its heading names
+// 404 as its subject.
+const maxNotFoundWords = 300
+
+// notFoundEvidence reports whether a heading that names a missing page is
+// backed by a second signal: an error status, or a page with little text on it.
+func notFoundEvidence(in Input, body string) bool {
+	if in.StatusCode == http.StatusNotFound || in.StatusCode == http.StatusGone {
+		return true
+	}
+	return len(strings.Fields(visibleText(body))) <= maxNotFoundWords
 }
 
 // learn remembers the body of an error document for its host, so a later
@@ -231,6 +247,14 @@ func (c *Classifier) learn(host string, in Input, body string, kind Kind) {
 // matchesTemplate reports whether body carries a document the host already
 // served as an error.
 func (c *Classifier) matchesTemplate(host string, in Input, body string) (string, bool) {
+	// Most hosts never serve an error, and the fingerprint is built from every
+	// token of the body: only a host that has a template is worth hashing.
+	c.mu.Lock()
+	_, known := c.hosts[host]
+	c.mu.Unlock()
+	if !known {
+		return "", false
+	}
 	fp, tokens := fingerprint(in.URL, body)
 	if tokens < c.opts.MinTemplateTokens {
 		return "", false

@@ -18,7 +18,7 @@ const shingleWidth = 4
 // the request out is what lets a template that echoes the path it was asked for
 // ("Nothing here: /a" against "Nothing here: /b") reduce to one fingerprint.
 func fingerprint(requestURL, body string) (uint64, int) {
-	tokens := strings.Fields(templateText(requestURL, body))
+	tokens := strings.Fields(templateText(requestURL, visibleText(body)))
 	if len(tokens) == 0 {
 		return 0, 0
 	}
@@ -121,4 +121,74 @@ func collapseSpaces(text string) string {
 // hammingDistance is the number of bits two fingerprints differ in.
 func hammingDistance(a, b uint64) int {
 	return similarity.HammingDistance(a, b)
+}
+
+// hiddenElements are the elements whose text is not on the page.
+var hiddenElements = []string{"head", "script", "style", "noscript", "template", "svg"}
+
+// visibleText is the text a reader sees: no hidden elements and no tags. A
+// fingerprint taken over the markup was decided by the head and the navigation
+// a site puts on every page, so a real page matched the host's error template
+// whenever that boilerplate filled the window.
+func visibleText(body string) string {
+	text := body
+	for _, tag := range hiddenElements {
+		text = stripElement(text, tag)
+	}
+	return stripTags(text)
+}
+
+// stripElement removes every occurrence of an element and its content.
+func stripElement(body, tag string) string {
+	var builder strings.Builder
+	lower := strings.ToLower(body)
+	offset := 0
+	for {
+		open := strings.Index(lower[offset:], "<"+tag)
+		if open < 0 {
+			break
+		}
+		open += offset
+		// the element may be self-closing or carry attributes
+		start := strings.IndexByte(lower[open:], '>')
+		if start < 0 {
+			break
+		}
+		start += open + 1
+		closeTag := "</" + tag
+		end := strings.Index(lower[start:], closeTag)
+		if end < 0 {
+			break
+		}
+		end += start
+		builder.WriteString(body[offset:open])
+		offset = end + len(closeTag)
+		if gt := strings.IndexByte(lower[offset:], '>'); gt >= 0 {
+			offset += gt + 1
+		}
+	}
+	if offset == 0 {
+		return body
+	}
+	builder.WriteString(body[offset:])
+	return builder.String()
+}
+
+// stripTags removes every tag, leaving the text between them.
+func stripTags(body string) string {
+	var builder strings.Builder
+	builder.Grow(len(body))
+	inTag := false
+	for _, r := range body {
+		switch {
+		case r == '<':
+			inTag = true
+			builder.WriteByte(' ')
+		case r == '>' && inTag:
+			inTag = false
+		case !inTag:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
 }
