@@ -30,6 +30,17 @@ func TestSPARoutesCollect(t *testing.T) {
 
 	routes.collect(result("https://app.example/main.js", "", config), inScope)
 	require.Empty(t, routes.drain(), "a script already read is not read again")
+
+	var dropped spaRoutes
+	dropped.collect(result("https://app.example/main.js", "", config), inScope)
+	dropped.collect(result("https://app.example/other.js", "", `[{path:"c",component:C}]`), inScope)
+	dropped.discard()
+	dropped.collect(result("https://app.example/main.js", "", config), inScope)
+	require.Equal(t, []string{"a", "b"}, dropped.drain(), "a script whose pending routes were dropped is read again")
+	dropped.collect(result("https://app.example/other.js", "", `[{path:"c",component:C}]`), inScope)
+	require.Equal(t, []string{"c"}, dropped.drain(), "every dropped script is read again")
+	dropped.collect(result("https://app.example/main.js", "", config), inScope)
+	require.Empty(t, dropped.drain(), "a drained script stays read")
 }
 
 func TestSPARoutesActions(t *testing.T) {

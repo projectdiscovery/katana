@@ -526,7 +526,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	drainedRoutes := false
 	defer func() {
 		if !drainedRoutes {
-			c.spaRoutes.drain()
+			c.spaRoutes.discard()
 		}
 		page.SetPage(originalPage)
 		c.launcher.PutBrowserToPool(page)
@@ -632,7 +632,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			)
 			// routes from this page's scripts belong to an app the crawl does
 			// not explore; left pending, the next page would resolve them
-			c.spaRoutes.drain()
+			c.spaRoutes.discard()
 			if c.crawlQueue.Size() == 0 {
 				return ErrNoCrawlingAction
 			}
@@ -648,7 +648,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 		// dropped rather than resolved against a later page; a page like this
 		// one was crawled before and loaded the same scripts first
-		c.spaRoutes.drain()
+		c.spaRoutes.discard()
 		c.logger.Debug("Skipping navigation collection - explosion budget exhausted",
 			slog.String("url", pageState.URL),
 			slog.Uint64("simhash", pageState.SimHash),

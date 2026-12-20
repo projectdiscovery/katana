@@ -19,10 +19,11 @@ import (
 // Routes are not deduplicated by name: the same name in two apps resolves to
 // two pages, so the crawl loop deduplicates the resolved targets instead.
 type spaRoutes struct {
-	mu      sync.Mutex
-	scripts map[string]struct{}
-	targets map[string]struct{}
-	pending []string
+	mu             sync.Mutex
+	scripts        map[string]struct{}
+	targets        map[string]struct{}
+	pending        []string
+	pendingScripts []string
 }
 
 // collect records the routes of an in-scope script response. It runs on the
@@ -49,6 +50,7 @@ func (r *spaRoutes) collect(result *output.Result, inScope func(string) bool) {
 		return
 	}
 	r.pending = append(r.pending, routes...)
+	r.pendingScripts = append(r.pendingScripts, result.Request.URL)
 }
 
 // newTarget records target and reports whether it was not queued before.
@@ -70,7 +72,20 @@ func (r *spaRoutes) drain() []string {
 	defer r.mu.Unlock()
 	routes := r.pending
 	r.pending = nil
+	r.pendingScripts = nil
 	return routes
+}
+
+// discard drops pending routes and forgets the scripts they came from, so a
+// later page that loads those scripts reads their routes again.
+func (r *spaRoutes) discard() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, script := range r.pendingScripts {
+		delete(r.scripts, script)
+	}
+	r.pending = nil
+	r.pendingScripts = nil
 }
 
 func isScriptResponse(result *output.Result) bool {
