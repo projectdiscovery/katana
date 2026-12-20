@@ -167,22 +167,35 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A custom-fields carrier exists only to deliver the fields the
+		// parser extracted from a fetched page, at that page's own URL and
+		// the child depth. It is never queued, so the page is not fetched
+		// again and the visit of that URL does not swallow it; it dedupes on
+		// its own key so repeated discoveries of the same fields report once.
+		if len(nr.CustomFields) > 0 {
+			if !s.ValidateScope(nr.URL, nr.RootHostname) {
+				if s.Options.Options.DisplayOutScope {
+					if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+						s.Output(nr, nil, ErrOutOfScope)
+					}
+				}
+				continue
+			}
+			var err error
+			if nr.Depth > s.Options.Options.MaxDepth {
+				err = ErrMaxDepthReached
+			}
+			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+				s.Output(nr, nil, err)
+			}
+			continue
+		}
+
 		// When maximum depth is exceeded, output discovered URLs without enqueuing
 		// them for visiting. Uniqueness is intentionally not consumed on the raw URL
 		// here (namespaced keys are stored in the disk-backed unique filter instead)
 		// so that URLs can still be visited if later discovered at a valid depth.
 		if nr.Depth > s.Options.Options.MaxDepth {
-			// A custom-fields carrier exists only to deliver the fields the
-			// parser extracted from a fetched page, at that page's own URL and
-			// the child depth. It is never queued, so the visit of that URL
-			// must not swallow it; it dedupes on its own key so repeated
-			// discoveries of the same fields still report once.
-			if len(nr.CustomFields) > 0 {
-				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
-					s.Output(nr, nil, ErrMaxDepthReached)
-				}
-				continue
-			}
 			// a URL already accepted for a visit gets its real result, so it
 			// needs no beyond-depth line; the unique filter is consumed only
 			// on acceptance, making it the one dedupe path for visited URLs
@@ -231,7 +244,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(reqUrl) {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
