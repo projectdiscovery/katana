@@ -19,6 +19,20 @@ func TestTrimToRuneBoundaryDoesNotSplitACharacter(t *testing.T) {
 		"a limit inside a run of two-byte characters still cuts on a boundary")
 }
 
+// A run of bytes that is not UTF-8 is not a torn character: the back-off stops
+// after utf8.UTFMax-1 bytes, so a long invalid run is cut where the limit fell
+// instead of collapsing to nothing.
+func TestTrimToRuneBoundaryStopsAfterOneCharacter(t *testing.T) {
+	run := strings.Repeat("\x89", 1000)
+
+	require.Len(t, TrimToRuneBoundary(run, 500), 500, "an invalid run keeps the limit")
+	require.Equal(t, run[:500], TrimToRuneBoundary(run, 500))
+
+	// a GBK run cut inside a character keeps the bytes it was cut at
+	gbk := strings.Repeat("\xd6\xd0", 100)
+	require.Len(t, TrimToRuneBoundary(gbk, 151), 151)
+}
+
 func TestTrimIncompleteRuneDropsOnlyATornCharacter(t *testing.T) {
 	torn := strings.Repeat("a", 9) + "\xc3"
 	require.Equal(t, strings.Repeat("a", 9), TrimIncompleteRune(torn), "half of a character goes")

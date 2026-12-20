@@ -101,8 +101,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	if err != nil {
 		return response, err
 	}
-	// the read stops wherever the limit falls, which can be inside a character
-	data = []byte(utils.TrimIncompleteRune(string(data)))
+	// The read stops wherever the limit falls, which can be inside a character.
+	// A body shorter than the limit was read whole, so it is left as it is.
+	if int64(len(data)) == int64(c.Options.Options.BodyReadSize) {
+		data = []byte(utils.TrimIncompleteRune(string(data)))
+	}
 
 	// The text a page is read as is the body decoded with the charset it
 	// declares. A reference on a GBK or Shift_JIS page is those characters as

@@ -2,7 +2,6 @@ package standard
 
 import (
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,5 +65,4 @@ func TestCrawledBodyStaysValidUTF8WhenTheReadLimitSplitsACharacter(t *testing.T)
 		require.True(t, utf8.ValidString(result.Response.Body),
 			"a body read to a byte limit must stay valid UTF-8: %q", result.Response.Body)
 	}
-	_ = math.MaxInt
 }

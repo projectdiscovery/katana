@@ -915,7 +915,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
-		body = []byte(utils.TrimIncompleteRune(string(body)))
+		// only a body the limit cut can end inside a character
+		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
+			body = []byte(utils.TrimIncompleteRune(string(body)))
+		}
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
