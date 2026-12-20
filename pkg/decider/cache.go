@@ -40,9 +40,6 @@ type flight struct {
 // next is never called and unrecorded questions fail with ErrNotRecorded.
 // maxCalls <= 0 means unlimited.
 func NewCache(next Decider, path string, replay bool, maxCalls int) (*Cache, error) {
-	if !replay && next == nil {
-		return nil, errors.New("decider: provider is required when replay is disabled")
-	}
 	c := &Cache{next: next, path: path, replay: replay, maxCalls: maxCalls, answers: map[string]Answer{}, inflight: map[string]*flight{}}
 	if path == "" {
 		if replay {
@@ -114,23 +111,7 @@ func (c *Cache) Decide(ctx context.Context, q Question) (Answer, error) {
 	c.inflight[key] = call
 	c.mu.Unlock()
 
-	var (
-		a        Answer
-		err      error
-		finished bool
-	)
-	defer func() {
-		if finished {
-			return
-		}
-		c.mu.Lock()
-		delete(c.inflight, key)
-		call.err = errors.New("decider: provider panicked")
-		c.mu.Unlock()
-		close(call.done)
-	}()
-
-	a, err = c.ask(ctx, q)
+	a, err := c.ask(ctx, q)
 
 	c.mu.Lock()
 	delete(c.inflight, key)
@@ -141,7 +122,6 @@ func (c *Cache) Decide(ctx context.Context, q Question) (Answer, error) {
 		c.failed = err
 		gologger.Error().Msgf("ai decider disabled: %s", err)
 	}
-	finished = true
 	c.mu.Unlock()
 	close(call.done)
 	return a, err

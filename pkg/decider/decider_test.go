@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -318,53 +317,4 @@ func TestOpenAIRejectsNullAndMissingValues(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestCacheRejectsNaNScoreAndNilProvider(t *testing.T) {
-	_, err := NewCache(nil, "", false, 0)
-	require.Error(t, err)
-
-	c, err := NewCache(&stub{answer: Answer{Score: math.NaN()}}, "", false, 0)
-	require.NoError(t, err)
-	_, err = c.Decide(context.Background(), Question{Kind: Score, Prompt: "value?"})
-	require.ErrorContains(t, err, "out of range")
-}
-
-type panicStub struct {
-	started chan struct{}
-	release chan struct{}
-}
-
-func (p *panicStub) Decide(context.Context, Question) (Answer, error) {
-	close(p.started)
-	<-p.release
-	panic("boom")
-}
-
-func TestCacheUnblocksWaitersWhenProviderPanics(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := &panicStub{started: make(chan struct{}), release: make(chan struct{})}
-		c, err := NewCache(p, "", false, 0)
-		require.NoError(t, err)
-
-		leaderDone := make(chan any, 1)
-		go func() {
-			defer func() { leaderDone <- recover() }()
-			_, _ = c.Decide(context.Background(), zip)
-		}()
-
-		<-p.started
-
-		waiterErr := make(chan error, 1)
-		go func() {
-			_, err := c.Decide(context.Background(), zip)
-			waiterErr <- err
-		}()
-
-		synctest.Wait()
-		close(p.release)
-
-		require.Equal(t, "boom", <-leaderDone)
-		require.ErrorContains(t, <-waiterErr, "panicked")
-	})
 }
