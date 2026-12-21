@@ -173,7 +173,7 @@ func (c *Classifier) Classify(in Input) Verdict {
 	// shape rather than its words. The words alone are not enough: a reference
 	// page about 404s says the same thing, so the phrase has to be backed by a
 	// second signal.
-	if phrase := notFoundPhrase(body); phrase != "" && notFoundEvidence(in, body) {
+	if phrase := notFoundPhrase(body); phrase != "" && shortPage(body) {
 		c.learn(host, in, in.Body, KindSoftNotFound)
 		return Verdict{Kind: KindSoftNotFound, Reason: "not found page: " + phrase}
 	}
@@ -213,12 +213,10 @@ func statusReason(status int) string {
 // 404 as its subject.
 const maxNotFoundWords = 300
 
-// notFoundEvidence reports whether a heading that names a missing page is
-// backed by a second signal: an error status, or a page with little text on it.
-func notFoundEvidence(in Input, body string) bool {
-	if in.StatusCode == http.StatusNotFound || in.StatusCode == http.StatusGone {
-		return true
-	}
+// shortPage reports whether the body carries little enough text to be the
+// missing page itself rather than a page about one: the second signal a heading
+// that names a missing page is backed by.
+func shortPage(body string) bool {
 	return len(strings.Fields(visibleText(body))) <= maxNotFoundWords
 }
 
