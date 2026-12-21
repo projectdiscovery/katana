@@ -2150,3 +2150,36 @@ func TestFormSubmissionCharset(t *testing.T) {
 		require.Equal(t, "q=\xD6\xD0\xCE\xC4\r\n", req.Body, "a text/plain body carries the value in the charset of the page")
 	})
 }
+
+// Markup inside <noscript> is text to an HTML parser with scripting on, so
+// the fallback links a site serves to browsers without JavaScript are only
+// found once it is parsed as HTML.
+func TestParseResponseReadsNoscriptMarkup(t *testing.T) {
+	const body = `<html><head><base href="https://example.com/app/"><noscript><link rel="stylesheet" href="ns.css"></noscript></head>` +
+		`<body><noscript><a href="no-js/catalog">Catalog</a><img src="/pixel.gif"><iframe src="frame"></iframe></noscript>` +
+		`<noscript> </noscript><a href="visible">Visible</a></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	parsed, _ := urlutil.Parse("https://example.com/")
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+
+	var got []string
+	for _, req := range NewResponseParser().ParseResponse(resp) {
+		got = append(got, req.URL)
+	}
+	require.Subset(t, got, []string{
+		"https://example.com/app/ns.css",
+		"https://example.com/app/no-js/catalog",
+		"https://example.com/pixel.gif",
+		"https://example.com/app/frame",
+		"https://example.com/app/visible",
+	}, "noscript links resolve against the page's base like any other")
+	visible := 0
+	for _, u := range got {
+		if u == "https://example.com/app/visible" {
+			visible++
+		}
+	}
+	require.Equal(t, 1, visible, "links outside noscript are read once")
+	require.Zero(t, doc.Find("noscript a").Length(), "the caller's document is left as parsed")
+}

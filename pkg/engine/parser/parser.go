@@ -155,7 +155,27 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	httpResp.Request = resp.Resp.Request.WithContext(ctx)
 	parsed := *resp
 	parsed.Resp = &httpResp
+	parsed.Reader = withNoscriptContent(resp.Reader)
 	return &parsed
+}
+
+// withNoscriptContent returns doc with the markup of each <noscript> parsed
+// into elements. An HTML parser with scripting on, as browsers and
+// x/net/html are, keeps that markup as text, so the links a site offers
+// browsers without JavaScript are not elements the tag parsers can find.
+// The document is copied only when it has such markup.
+func withNoscriptContent(doc *goquery.Document) *goquery.Document {
+	withMarkup := doc.Find("noscript").FilterFunction(func(_ int, s *goquery.Selection) bool {
+		return strings.TrimSpace(s.Text()) != ""
+	})
+	if withMarkup.Length() == 0 {
+		return doc
+	}
+	expanded := goquery.CloneDocument(doc)
+	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
+		s.ReplaceWithHtml(s.Text())
+	})
+	return expanded
 }
 
 // documentBase returns the URL that references in the HTML of resp resolve
