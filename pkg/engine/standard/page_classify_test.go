@@ -131,9 +131,15 @@ func TestCrawlFollowsAPageThatSharesItsLayoutWithTheErrorPage(t *testing.T) {
 			_, _ = fmt.Fprint(w, layout+`<main><a href="/product">product</a><a href="/missing">missing</a></main></body></html>`)
 		case "/missing":
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = fmt.Fprint(w, layout+`<main><h1>Not found</h1><p>Nothing here.</p></main></body></html>`)
+			// the error page carries more than DefaultMinTemplateTokens visible
+			// words, so a template is learned from it and the product page below
+			// is really compared against it
+			_, _ = fmt.Fprint(w, layout+`<main><h1>Not found</h1><p>Nothing here. The page you asked for is gone, `+
+				`and the link that brought you here is out of date. Try the search, or go back to the home page `+
+				`and browse the shop.</p></main></body></html>`)
 		case "/product":
-			_, _ = fmt.Fprint(w, layout+`<main><h1>Blue mug</h1><p>A mug, in blue, with a handle.</p>`+
+			_, _ = fmt.Fprint(w, layout+`<main><h1>Blue mug</h1><p>A mug, in blue, with a handle. Holds three hundred `+
+				`millilitres, keeps a drink warm for an hour, and goes in the dishwasher.</p>`+
 				`<a href="/product/spec">spec</a></main></body></html>`)
 		default:
 			_, _ = fmt.Fprint(w, layout+`<main>page</main></body></html>`)
