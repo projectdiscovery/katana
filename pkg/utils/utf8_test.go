@@ -100,3 +100,16 @@ func TestTrimCappedBodyToLimitLeavesAnotherCharsetAlone(t *testing.T) {
 	utf8Body := "caf\xc3\xa9rest"
 	require.Equal(t, "caf", TrimCappedBodyToLimit(utf8Body, 4, "text/html; charset=utf-8"))
 }
+
+// TestTrimCappedBodyLeavesBinaryAlone pins that a body that is not text is not
+// trimmed at a rune boundary: the cut is not between characters there, so the
+// bytes the cap kept are the ones the read produced, as they were before the
+// rune trimming existed.
+func TestTrimCappedBodyLeavesBinaryAlone(t *testing.T) {
+	body := []byte("caf\xc3")
+	require.Equal(t, body, TrimCappedBody(body, "application/octet-stream"))
+	require.Equal(t, body, TrimCappedBody(body, "image/png"))
+
+	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3rest", 4, "application/octet-stream"))
+	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3rest", 4, "image/png"))
+}

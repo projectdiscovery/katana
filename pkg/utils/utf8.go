@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"mime"
 	"strings"
 	"unicode/utf8"
 )
@@ -72,20 +73,36 @@ func declaredBodyCharset(content, contentType string) string {
 	return ""
 }
 
+// declaredBodyIsText reports whether the Content-Type a response declares says
+// its body is text. A binary type means the cut is not between characters, so
+// the bytes the cap kept are left as the read produced them; a response that
+// declares no type is judged on its own by the caller.
+func declaredBodyIsText(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType == "" {
+		return true
+	}
+	return IsTextualMediaType(mediaType)
+}
+
 // TrimCappedBody drops a character a byte cap cut in half from a body read to
 // a byte limit. A body that declares another charset is left as it is: a lone
 // high byte at the end is a whole character there (latin-1's "caf\xe9"), and
-// dropping it would lose the last character of the page.
+// dropping it would lose the last character of the page. A body that is not
+// text is left as it is too: the cut is not between characters there, so the
+// bytes the cap kept are the ones the read produced.
 func TrimCappedBody(body []byte, contentType string) []byte {
-	if len(body) == 0 || declaredBodyCharset(string(body), contentType) != "" {
+	content := string(body)
+	if content == "" || !declaredBodyIsText(contentType) || declaredBodyCharset(content, contentType) != "" {
 		return body
 	}
-	return []byte(TrimIncompleteRune(string(body)))
+	return []byte(TrimIncompleteRune(content))
 }
 
 // TrimCappedBodyToLimit returns s cut to at most limit bytes. A body that
 // declares another charset is cut at the limit as it is, because a byte there
-// is a character; a UTF-8 body is cut without splitting a character.
+// is a character, and a body that is not text is cut the same way because the
+// cut is not between characters; a UTF-8 body is cut without splitting one.
 func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit >= len(s) {
 		return s
@@ -93,7 +110,7 @@ func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit < 0 {
 		return ""
 	}
-	if declaredBodyCharset(s, contentType) != "" {
+	if !declaredBodyIsText(contentType) || declaredBodyCharset(s, contentType) != "" {
 		return s[:limit]
 	}
 	return TrimToRuneBoundary(s, limit)
