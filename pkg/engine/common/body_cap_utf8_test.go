@@ -37,9 +37,10 @@ func TestCappedBodyFollowsTheBodyEncodingNotTheDeclaredCharset(t *testing.T) {
 	header := http.Header{}
 	header.Set("Content-Type", "text/html; charset=gbk")
 	result := &output.Result{Response: &navigation.Response{
-		Body: body,
-		Raw:  "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=gbk\r\n\r\n" + body,
-		Resp: &http.Response{StatusCode: http.StatusOK, Header: header},
+		Body:       body,
+		BodyIsUTF8: true,
+		Raw:        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=gbk\r\n\r\n" + body,
+		Resp:       &http.Response{StatusCode: http.StatusOK, Header: header},
 	}}
 
 	CapResponseBody(result, 10)
@@ -89,4 +90,34 @@ func TestCappedBinaryBodyKeepsItsBytes(t *testing.T) {
 
 	require.Equal(t, body[:4], result.Response.Body)
 	require.Equal(t, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"+body[:4], result.Response.Raw)
+}
+
+// Hybrid stores the browser's serialized DOM as the body, which is UTF-8 under
+// any charset the header declares, so a cut inside a character backs off.
+func TestCappedHybridBodyIsCutOnARuneBoundaryUnderALegacyLabel(t *testing.T) {
+	body := "<p>caf\xc3\xa9 au lait"
+	result := &output.Result{Response: &navigation.Response{
+		Body:       body,
+		BodyIsUTF8: true,
+		Resp:       &http.Response{Header: http.Header{"Content-Type": {"text/html; charset=iso-8859-1"}}},
+	}}
+
+	CapResponseBody(result, 7)
+
+	require.Equal(t, "<p>caf", result.Response.Body)
+}
+
+// The headless engine stores the bytes as served, so a windows-1252 body whose
+// bytes across the cut happen to form a UTF-8 character keeps its whole last
+// character, as the base did.
+func TestCappedServedBodyKeepsItsLastCharacterUnderALegacyLabel(t *testing.T) {
+	body := "aaa\xd6\xb4zz"
+	result := &output.Result{Response: &navigation.Response{
+		Body: body,
+		Resp: &http.Response{Header: http.Header{"Content-Type": {"text/html; charset=windows-1252"}}},
+	}}
+
+	CapResponseBody(result, 4)
+
+	require.Equal(t, "aaa\xd6", result.Response.Body)
 }

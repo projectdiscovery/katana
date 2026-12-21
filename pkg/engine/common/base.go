@@ -428,11 +428,12 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 	}
 	changed := false
 	if len(response.Body) > maxBodySize {
-		// The browser engines hand over page.HTML(), which is UTF-8 whatever
-		// charset the page was served in, so the body is cut on a rune boundary
-		// even when the header or a <meta> names another charset. Only the raw
-		// dump, which holds the bytes as served, keeps the charset rule.
-		response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		if response.BodyIsUTF8 {
+			// The serialized DOM is UTF-8 whatever the headers declare.
+			response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		} else {
+			response.Body = utils.TrimCappedBodyToLimit(response.Body, maxBodySize, contentType)
+		}
 		changed = true
 	}
 	if raw, cut := capRawBody(response.Raw, maxBodySize, contentType); cut {
