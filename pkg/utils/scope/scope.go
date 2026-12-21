@@ -134,7 +134,12 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		// like [::1%25.example.com] cannot spoof a domain match.
 		target := originalHostname
 		if hostIsIP && hostAddr.Zone() != "" {
-			target = hostAddr.WithZone("").String()
+			// Drop only the zone suffix so the host text stays as written,
+			// keeping its case, expanded form, and any trailing dot.
+			target = strings.TrimSuffix(hostname, "%"+hostAddr.Zone())
+			if strings.HasSuffix(originalHostname, ".") {
+				target += "."
+			}
 		}
 		return m.fieldScopePattern.MatchString(target), nil
 	}
