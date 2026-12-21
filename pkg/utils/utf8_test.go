@@ -49,3 +49,17 @@ func TestTrimIncompleteRuneDropsOnlyATornCharacter(t *testing.T) {
 	require.Equal(t, gbk, TrimIncompleteRune(gbk))
 	require.Equal(t, "plain", TrimIncompleteRune("plain"))
 }
+
+// The charset decision reads the same -mrs tail, so the two rules are one
+// helper. They agree on a body that is UTF-8, and differ only on a lone high
+// byte after an ASCII prefix: the body being written out drops it, the body
+// being classified keeps it as a character of another charset.
+func TestTrimRulesShareTheTornTailDecision(t *testing.T) {
+	torn := "日本語" + "\xe8\xaa"
+	require.Equal(t, "日本語", TrimIncompleteRune(torn))
+	require.Equal(t, "日本語", trimPartialRune(torn))
+
+	latin1 := "caf\xe9"
+	require.Equal(t, "caf", TrimIncompleteRune(latin1), "the body is written out, so half a character goes")
+	require.Equal(t, latin1, trimPartialRune(latin1), "the body is classified, so the byte can be latin-1's e-acute")
+}

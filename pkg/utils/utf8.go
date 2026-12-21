@@ -25,16 +25,67 @@ func TrimToRuneBoundary(s string, limit int) string {
 
 // TrimIncompleteRune drops the bytes of a character the end of s cuts in half.
 // A body read with a byte limit ends wherever the limit falls, which can be
-// inside a multi-byte character. Only a torn tail is touched: a body that is
-// invalid anywhere else, such as one in another charset, is returned unchanged.
+// inside a multi-byte character. Only a torn tail of a body that is otherwise
+// UTF-8 is touched: a body that is invalid anywhere else, such as one in
+// another charset, is returned unchanged.
 func TrimIncompleteRune(s string) string {
-	if utf8.ValidString(s) {
+	drop, torn := tornRuneTail(s)
+	if !torn || !utf8.ValidString(s[:len(s)-drop]) {
 		return s
 	}
-	for dropped := 1; dropped <= utf8.UTFMax-1 && dropped <= len(s); dropped++ {
-		if utf8.ValidString(s[:len(s)-dropped]) {
-			return s[:len(s)-dropped]
+	return s[:len(s)-drop]
+}
+
+// tornRuneTail reports how many bytes at the end of s belong to a UTF-8
+// character the cut left incomplete. It is the one place that tail is read:
+// TrimIncompleteRune writes a body out with it, and trimPartialRune in
+// charset.go decides how to read a body with it.
+func tornRuneTail(s string) (drop int, torn bool) {
+	n := len(s)
+	if n == 0 || s[n-1] < utf8.RuneSelf {
+		return 0, false
+	}
+	// Walk back over at most utf8.UTFMax-1 trailing continuation bytes (0x80..0xBF)
+	// to locate a candidate UTF-8 lead byte.
+	i := n - 1
+	for i > 0 && n-1-i < utf8.UTFMax-1 && (s[i]&0xC0) == 0x80 {
+		i--
+	}
+	lead := s[i]
+	var expected int
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		expected = 2
+	case lead >= 0xE0 && lead <= 0xEF:
+		expected = 3
+	case lead >= 0xF0 && lead <= 0xF4:
+		expected = 4
+	default:
+		return 0, false
+	}
+	tail := s[i:]
+	if len(tail) >= expected {
+		return 0, false
+	}
+	if len(tail) >= 2 {
+		switch lead {
+		case 0xE0:
+			if tail[1] < 0xA0 {
+				return 0, false
+			}
+		case 0xED:
+			if tail[1] > 0x9F {
+				return 0, false
+			}
+		case 0xF0:
+			if tail[1] < 0x90 {
+				return 0, false
+			}
+		case 0xF4:
+			if tail[1] > 0x8F {
+				return 0, false
+			}
 		}
 	}
-	return s
+	return len(tail), true
 }
