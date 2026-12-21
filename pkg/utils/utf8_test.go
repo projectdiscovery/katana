@@ -81,6 +81,13 @@ func TestTrimCappedBodyLeavesAnotherCharsetAlone(t *testing.T) {
 	// a body read as UTF-8 still loses a character the cut left in half
 	torn := []byte("caf\xc3")
 	require.Equal(t, []byte("caf"), TrimCappedBody(torn, "text/html; charset=utf-8"))
+
+	// a body that declares nothing is read as UTF-8, and the charset the reader
+	// falls back to for its invalid tail is not a declaration of the page's
+	require.Equal(t, []byte("caf"), TrimCappedBody(torn, "text/html"),
+		"an unlabelled body is UTF-8, and its torn character is still dropped")
+	require.Equal(t, "caf", TrimCappedBodyToLimit("caf\xc3\xa9rest", 4, "text/html"),
+		"an unlabelled body is cut on the character boundary like any UTF-8 page")
 }
 
 func TestTrimCappedBodyToLimitLeavesAnotherCharsetAlone(t *testing.T) {

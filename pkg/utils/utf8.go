@@ -1,6 +1,9 @@
 package utils
 
-import "unicode/utf8"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // TrimToRuneBoundary returns s cut to at most limit bytes without splitting a
 // UTF-8 character. A byte cap that lands inside one leaves half a character,
@@ -45,20 +48,44 @@ func TrimIncompleteRune(s string) string {
 	return s[:len(s)-drop]
 }
 
+// declaredBodyCharset returns the charset a body declares for itself, in its
+// byte order mark, its Content-Type header or a meta element, and "" when it
+// declares none or declares UTF-8.
+//
+// A charset the reader would only fall back to is not a declaration. A body cut
+// inside a character is invalid UTF-8, and the reader falls back to
+// windows-1252 for it; treating that fallback as the page's own charset would
+// keep the torn byte of an unlabelled UTF-8 page.
+func declaredBodyCharset(content, contentType string) string {
+	if content == "" || !IsTextualBody(content, contentType) {
+		return ""
+	}
+	if _, name, certain := determineEncoding(content, contentType); certain {
+		if strings.EqualFold(name, "utf-8") {
+			return ""
+		}
+		return name
+	}
+	if label, ok := metaCharsetLabel(content); ok && !strings.EqualFold(label, "utf-8") {
+		return label
+	}
+	return ""
+}
+
 // TrimCappedBody drops a character a byte cap cut in half from a body read to
-// a byte limit. A body in another charset is left as it is: a lone high byte at
-// the end is a whole character there (latin-1's "caf\xe9"), and dropping it
-// would lose the last character of the page.
+// a byte limit. A body that declares another charset is left as it is: a lone
+// high byte at the end is a whole character there (latin-1's "caf\xe9"), and
+// dropping it would lose the last character of the page.
 func TrimCappedBody(body []byte, contentType string) []byte {
-	if len(body) == 0 || TextBodyCharset(string(body), contentType) != "" {
+	if len(body) == 0 || declaredBodyCharset(string(body), contentType) != "" {
 		return body
 	}
 	return []byte(TrimIncompleteRune(string(body)))
 }
 
-// TrimCappedBodyToLimit returns s cut to at most limit bytes. A body in another
-// charset is cut at the limit as it is, because a byte there is a character;
-// a UTF-8 body is cut without splitting a character.
+// TrimCappedBodyToLimit returns s cut to at most limit bytes. A body that
+// declares another charset is cut at the limit as it is, because a byte there
+// is a character; a UTF-8 body is cut without splitting a character.
 func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit >= len(s) {
 		return s
@@ -66,7 +93,7 @@ func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit < 0 {
 		return ""
 	}
-	if TextBodyCharset(s, contentType) != "" {
+	if declaredBodyCharset(s, contentType) != "" {
 		return s[:limit]
 	}
 	return TrimToRuneBoundary(s, limit)
