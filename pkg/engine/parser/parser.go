@@ -368,27 +368,30 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
 			return
 		}
+		// read loosely: a browser skips an entry of the wrong type and keeps
+		// its siblings, so one bad entry must not hide the rest
 		var importMap struct {
-			Imports   map[string]string            `json:"imports"`
-			Scopes    map[string]map[string]string `json:"scopes"`
-			Integrity map[string]string            `json:"integrity"`
+			Imports   map[string]any `json:"imports"`
+			Scopes    map[string]any `json:"scopes"`
+			Integrity map[string]any `json:"integrity"`
 		}
 		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
 			return
 		}
-		specifiers := []map[string]string{importMap.Imports}
+		specifiers := []any{importMap.Imports}
 		for _, scope := range importMap.Scopes {
 			specifiers = append(specifiers, scope)
 		}
 		for _, mapping := range specifiers {
+			mapping, _ := mapping.(map[string]any)
 			for _, target := range mapping {
-				if target != "" {
+				if target, ok := target.(string); ok && target != "" {
 					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 				}
 			}
 		}
-		for target := range importMap.Integrity {
-			if target != "" {
+		for target, hash := range importMap.Integrity {
+			if _, ok := hash.(string); ok && target != "" {
 				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 			}
 		}
@@ -405,22 +408,20 @@ func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests [
 		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
 			return
 		}
-		type rule struct {
-			URLs []string `json:"urls"`
-		}
+		// read loosely, as a browser keeps the valid rules next to a bad one
 		var rules struct {
-			Prefetch  []rule `json:"prefetch"`
-			Prerender []rule `json:"prerender"`
+			Prefetch  []any `json:"prefetch"`
+			Prerender []any `json:"prerender"`
 		}
 		if json.Unmarshal([]byte(item.Text()), &rules) != nil {
 			return
 		}
-		for _, action := range [][]rule{rules.Prefetch, rules.Prerender} {
-			for _, rule := range action {
-				for _, target := range rule.URLs {
-					if target != "" {
-						navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
-					}
+		for _, rule := range append(rules.Prefetch, rules.Prerender...) {
+			rule, _ := rule.(map[string]any)
+			urls, _ := rule["urls"].([]any)
+			for _, target := range urls {
+				if target, ok := target.(string); ok && target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
 				}
 			}
 		}
