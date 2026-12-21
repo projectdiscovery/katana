@@ -40,11 +40,11 @@ func StepsAfterFirstNavigateURL(steps []LoginStep) ([]LoginStep, string) {
 
 func stepsAfterFirstNavigateURL(steps []LoginStep) ([]LoginStep, string) {
 	for i, s := range steps {
-		if !strings.EqualFold(s.Action, "navigate") {
+		if !strings.EqualFold(strings.TrimSpace(s.Action), "navigate") {
 			continue
 		}
 		parsed, err := url.Parse(strings.TrimSpace(s.Value))
-		if err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+		if err == nil && parsed.Hostname() != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
 			return steps[i+1:], parsed.String()
 		}
 	}
@@ -111,9 +111,12 @@ func NeedsCredentials(steps []LoginStep) bool {
 	return false
 }
 
-// ExpandCredentials substitutes {{username}}/{{password}} placeholders.
+// ExpandCredentials substitutes {{username}}/{{password}} placeholders in a
+// single pass so a placeholder appearing inside a credential value is never
+// expanded into the other credential.
 func ExpandCredentials(value, username, password string) string {
-	value = strings.ReplaceAll(value, "{{username}}", username)
-	value = strings.ReplaceAll(value, "{{password}}", password)
-	return value
+	return strings.NewReplacer(
+		"{{username}}", username,
+		"{{password}}", password,
+	).Replace(value)
 }

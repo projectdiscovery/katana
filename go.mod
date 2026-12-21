@@ -17,19 +17,19 @@ require (
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/titus v1.2.0
-	github.com/projectdiscovery/dsl v0.9.7
-	github.com/projectdiscovery/fastdialer v0.6.7
+	github.com/projectdiscovery/dsl v0.10.0
+	github.com/projectdiscovery/fastdialer v0.6.8
 	github.com/projectdiscovery/goflags v0.2.5
-	github.com/projectdiscovery/gologger v1.1.79
-	github.com/projectdiscovery/hmap v0.0.108
+	github.com/projectdiscovery/gologger v1.1.80
+	github.com/projectdiscovery/hmap v0.0.109
 	github.com/projectdiscovery/jsluice v0.0.0-20261208164911-6c7a78c4a0d4
 	github.com/projectdiscovery/mapcidr v1.1.97
-	github.com/projectdiscovery/networkpolicy v0.1.61
-	github.com/projectdiscovery/ratelimit v0.1.3
-	github.com/projectdiscovery/retryablehttp-go v1.3.39
+	github.com/projectdiscovery/networkpolicy v0.1.62
+	github.com/projectdiscovery/ratelimit v0.1.4
+	github.com/projectdiscovery/retryablehttp-go v1.3.40
 	github.com/projectdiscovery/rod v0.117.0
-	github.com/projectdiscovery/utils v0.12.0
-	github.com/projectdiscovery/wappalyzergo v0.3.13
+	github.com/projectdiscovery/utils v0.12.1
+	github.com/projectdiscovery/wappalyzergo v0.3.14
 	github.com/remeh/sizedwaitgroup v1.0.0
 	github.com/rs/xid v1.5.0
 	github.com/stoewer/go-strcase v1.3.0
@@ -141,7 +141,7 @@ require (
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956 // indirect
 	github.com/projectdiscovery/jarm-go v0.0.0-20260910160638-430e2bae86f6 // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
-	github.com/projectdiscovery/retryabledns v1.0.122 // indirect
+	github.com/projectdiscovery/retryabledns v1.1.0 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
