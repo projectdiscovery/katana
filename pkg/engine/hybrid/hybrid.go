@@ -325,7 +325,7 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 	if len(agents) <= 1 {
 		for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
 			if crawlSession.Ctx.Err() != nil {
-				crawlSession.Queue.Done()
+				crawlSession.Queue.DoneItem(item)
 				return crawlSession.Err()
 			}
 			if req, inScope, ok := c.AcceptRequest(crawlSession, item); ok {
@@ -337,7 +337,7 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 					c.visit(crawlSession, req, inScope, doRequest)
 				}
 			}
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 		}
 		return nil
 	}
@@ -359,26 +359,26 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.DoRequestFunc, browserCh chan *rod.Browser, wg *sizedwaitgroup.SizedWaitGroup) {
 	for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
 		if ctxErr := crawlSession.Ctx.Err(); ctxErr != nil {
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			break
 		}
 
 		req, inScope, ok := c.AcceptRequest(crawlSession, item)
 		if !ok {
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 		if utils.IsWebSocketURL(req.URL) {
 			if inScope {
 				c.Output(req, nil, nil)
 			}
-			crawlSession.Queue.Done()
+			crawlSession.Queue.DoneItem(item)
 			continue
 		}
 		wg.Add()
 		go func(req *navigation.Request, inScope bool) {
 			defer wg.Done()
-			defer crawlSession.Queue.Done()
+			defer crawlSession.Queue.DoneItem(item)
 
 			select {
 			case <-crawlSession.Ctx.Done():

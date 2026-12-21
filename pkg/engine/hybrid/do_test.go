@@ -115,6 +115,7 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 
 			shared, err := common.NewShared(options)
 			require.NoError(t, err)
+			shared.EnableCheckpoint()
 
 			c := &Crawler{Shared: shared}
 			for i := 0; i < agents; i++ {
@@ -158,6 +159,13 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 			}
 			writer.mu.Unlock()
 			require.ElementsMatch(t, []string{"http://example.test/", "wss://example.test/ws"}, written)
+
+			pending, active := session.Queue.Snapshot()
+			require.Empty(t, pending, "no requests should remain queued after the crawl")
+			require.Empty(t, active, "finished requests should be released from the tracked queue")
+			state := shared.Checkpoint()["http://example.test/"]
+			require.NotNil(t, state)
+			require.Empty(t, state.Pending, "a checkpoint should not report finished requests as pending")
 		})
 	}
 }
