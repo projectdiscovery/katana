@@ -101,7 +101,13 @@ func harRedactURL(raw string) string {
 		parsed.RawQuery = query.Encode()
 		changed = true
 	}
-	if fragment, escaped, ok := harRedactFragment(parsed.EscapedFragment()); ok {
+	fragment, escaped, ok := harRedactFragment(parsed.EscapedFragment())
+	if !ok && parsed.Fragment != parsed.EscapedFragment() {
+		// Percent-encoded delimiters (%3D, %3F) hide a pair from the escaped
+		// form; read the decoded fragment as well.
+		fragment, escaped, ok = harRedactFragment(parsed.Fragment)
+	}
+	if ok {
 		parsed.Fragment = fragment
 		parsed.RawFragment = escaped
 		changed = true
@@ -120,6 +126,15 @@ func harRedactFragment(fragment string) (string, string, bool) {
 		return "", "", false
 	}
 	prefix, query := harSplitFragment(fragment)
+	if decoded, escaped, ok := harRedactFragmentQuery(prefix, query); ok || prefix == "" {
+		return decoded, escaped, ok
+	}
+	// A "?" may sit inside a parameter value (#access_token=a?b): read the
+	// whole fragment as parameters when the route split found nothing.
+	return harRedactFragmentQuery("", fragment)
+}
+
+func harRedactFragmentQuery(prefix, query string) (string, string, bool) {
 	if !strings.Contains(query, "=") {
 		return "", "", false
 	}
@@ -148,10 +163,10 @@ func harRedactFragment(fragment string) (string, string, bool) {
 	return decoded, escaped, true
 }
 
-// harSplitFragment separates a route prefix from the parameter list. A "?"
-// inside a parameter value is part of the value, not a route boundary.
+// harSplitFragment separates a route or parameter prefix from the query that
+// follows the first "?".
 func harSplitFragment(fragment string) (string, string) {
-	if head, tail, ok := strings.Cut(fragment, "?"); ok && (strings.HasPrefix(fragment, "/") || !strings.Contains(head, "=")) {
+	if head, tail, ok := strings.Cut(fragment, "?"); ok {
 		return head + "?", tail
 	}
 	return "", fragment
@@ -220,7 +235,6 @@ func harRedactRawFragment(fragment string) string {
 		if redacted := harRedactRawQuery(query); redacted != query {
 			return prefix + redacted
 		}
-		return fragment
 	}
 	return harRedactRawQuery(fragment)
 }

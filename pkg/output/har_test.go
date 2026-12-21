@@ -596,3 +596,22 @@ func TestHARWriterRedactsRefreshAndLinkHeaderURLs(t *testing.T) {
 	require.Contains(t, second.Response.Headers, harNameValue{Name: "Link", Value: `</next?page=2>; rel=next`})
 	require.NotContains(t, first.Response.Headers, harNameValue{Name: "Refresh", Value: "0; url=/cb?token=refreshsecret&page=2"})
 }
+
+func TestHARRedactURLFragmentNestedAndEncoded(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"nested query after parameter", "https://app.example/#next=/cb?token=secret", "https://app.example/#next=/cb?token=%5BREDACTED%5D"},
+		{"nested url after parameter", "https://app.example/#redirect=https://x.example/cb?access_token=secret&a=1", "https://app.example/#redirect=https://x.example/cb?a=1&access_token=%5BREDACTED%5D"},
+		{"encoded equals", "https://example.com/start#password%3Dsecret", "https://example.com/start#password=%5BREDACTED%5D"},
+		{"encoded nested query", "https://example.com/start#redirect=https%3A%2F%2Fapp.example%2Fcb%3Ftoken%3Dsecret", "https://example.com/start#redirect=https://app.example/cb?token=%5BREDACTED%5D"},
+		{"literal question mark in value", "https://app.example/cb#access_token=s3cr?t&state=ok", "https://app.example/cb#access_token=%5BREDACTED%5D&state=ok"},
+		{"plain anchor", "https://app.example/doc#password", "https://app.example/doc#password"},
+		{"unparseable nested query", "https://app.example/bad%zz#next=/cb?token=secret", "https://app.example/bad%zz#next=/cb?token=%5BREDACTED%5D"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := harRedactURL(tt.in)
+			require.Equal(t, tt.want, got)
+			require.NotContains(t, got, "secret")
+		})
+	}
+}
