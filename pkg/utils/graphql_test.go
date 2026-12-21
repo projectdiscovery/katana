@@ -157,6 +157,45 @@ func TestGraphQLOperationsRepeatedFailedFragmentExpansion(t *testing.T) {
 	}
 }
 
+func TestGraphQLOperationsCachedFailureWithLocalFragment(t *testing.T) {
+	body := `f("fragment B on U { ...Missing }"),f("fragment C on U { ...B }"),q("query Q0 { ...C }"),q("query Q1 { ...C } fragment B on U { id }")`
+	operations := GraphQLOperations(body)
+	require.Len(t, operations, 1)
+	require.Equal(t, "Q1", operations[0].Name)
+	require.Contains(t, operations[0].Query, "fragment C on U { ...B }")
+	require.NotContains(t, operations[0].Query, "Missing")
+}
+
+func TestWithFragmentsChargesBeforeCachedFailure(t *testing.T) {
+	fragments := map[string]string{
+		"H0":  strings.Repeat("a ", 30<<10),
+		"H1":  strings.Repeat("b ", 30<<10),
+		"Big": strings.Repeat("c ", 30<<10),
+		"Bad": "fragment Bad on U { ...Missing }",
+	}
+	failed := map[string]bool{}
+	_, ok, charged := withFragments("query Seed { ...Bad }", fragments, failed)
+	require.False(t, ok)
+	require.Positive(t, charged)
+	require.True(t, failed["Bad"])
+
+	for _, tc := range []struct {
+		query   string
+		earlier []string
+	}{
+		{query: "query Q0 { ...Big ...Bad }", earlier: []string{"Big"}},
+		{query: "query Q1 { ...H0 ...H1 ...Bad }", earlier: []string{"H0", "H1"}},
+	} {
+		_, ok, charged = withFragments(tc.query, fragments, failed)
+		require.False(t, ok)
+		want := len(tc.query)
+		for _, name := range tc.earlier {
+			want += len(fragments[name]) + 1
+		}
+		require.Equal(t, want, charged, tc.query)
+	}
+}
+
 func TestGraphQLOperationsReadsDocumentSyntax(t *testing.T) {
 	t.Run("fragment defined in the same document", func(t *testing.T) {
 		operations := GraphQLOperations(`q("query Q { viewer { ...F } } fragment F on User { id }")`)

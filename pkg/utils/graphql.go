@@ -384,8 +384,10 @@ func balancedBraces(text string) bool {
 
 // withFragments appends the fragments query spreads, and those they spread in
 // turn, in the order they are first used. A fragment the query text defines
-// itself, as a generated document does, is already there. A failed root
-// fragment is cached, and its bytes are returned once to charge the query total.
+// itself, as a generated document does, is already there. A query that defines
+// fragments itself expands them fresh, since they can satisfy a fragment that
+// failed before. A failed root fragment is cached, and the bytes already
+// assembled are returned to charge the query total.
 func withFragments(query string, fragments map[string]string, failed map[string]bool) (string, bool, int) {
 	var parts []string
 	added := map[string]bool{}
@@ -396,6 +398,7 @@ func withFragments(query string, fragments map[string]string, failed map[string]
 	}
 	type pendingFragment struct{ text, root string }
 	define(query)
+	hasLocalDefinitions := len(added) > 0
 	size := len(query)
 	rootSizes := map[string]int{}
 	pending := []pendingFragment{{text: query}}
@@ -411,8 +414,8 @@ func withFragments(query string, fragments map[string]string, failed map[string]
 			if root == "" {
 				root = name
 			}
-			if failed[root] {
-				return "", false, 0
+			if failed[root] && !hasLocalDefinitions {
+				return "", false, size
 			}
 			fragment, ok := fragments[name]
 			if !ok {
