@@ -123,3 +123,62 @@ func TestCrawledBodyKeepsADeclaredCharsetsLastCharacter(t *testing.T) {
 	}
 	require.True(t, kept, "the last character of the declared charset was dropped")
 }
+
+// A UTF-8 page served with a legacy latin-1 label still ends inside a
+// character when -mrs cuts it there. The bytes before the torn tail are valid
+// UTF-8, so the torn byte goes and the reported body stays valid UTF-8.
+func TestCrawledUTF8BodyDropsATornTailWithALegacyLabel(t *testing.T) {
+	const prefix = `<html><body><p>caf`
+	const middle = "\xc3\xa9</p><p>"
+	const valid = prefix + middle
+	body := valid + "\xc3\xa0b</p></body></html>"
+	limit := len(valid) + 1
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=iso-8859-1")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+
+	var mu sync.Mutex
+	var results []output.Result
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:     1,
+		FieldScope:   "rdn",
+		BodyReadSize: limit,
+		Timeout:      5,
+		Retries:      1,
+		Concurrency:  1,
+		Parallelism:  1,
+		RateLimit:    150,
+		Strategy:     "breadth-first",
+		Silent:       true,
+		OnResult: func(r output.Result) {
+			mu.Lock()
+			results = append(results, r)
+			mu.Unlock()
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, results, "the page is reported")
+	var bodies []string
+	for _, result := range results {
+		if result.Response == nil {
+			continue
+		}
+		require.True(t, utf8.ValidString(result.Response.Body),
+			"a labeled UTF-8 body cut by the limit must stay valid UTF-8: %q", result.Response.Body)
+		bodies = append(bodies, result.Response.Body)
+	}
+	require.NotEmpty(t, bodies, "the page is reported with a response")
+	require.Contains(t, bodies, valid,
+		"the capped body is the bytes that were read, without the torn character")
+}

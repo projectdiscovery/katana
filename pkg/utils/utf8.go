@@ -91,24 +91,49 @@ func bodyIsText(content, contentType string) bool {
 	return IsTextualMediaType(mediaType)
 }
 
+// tornUTF8Prefix returns s without its torn UTF-8 tail when the bytes before
+// the tail are valid UTF-8 and already hold a non-ASCII character. A page
+// served with a legacy label can still be UTF-8, and its torn tail is then
+// half a character, not a whole one in the declared charset.
+func tornUTF8Prefix(s string) (string, bool) {
+	drop, torn := tornRuneTail(s)
+	if !torn {
+		return s, false
+	}
+	prefix := s[:len(s)-drop]
+	if !hasNonASCIIByte(prefix) || !utf8.ValidString(prefix) {
+		return s, false
+	}
+	return prefix, true
+}
+
 // TrimCappedBody drops a character a byte cap cut in half from a body read to
 // a byte limit. A body that declares another charset is left as it is: a lone
 // high byte at the end is a whole character there (latin-1's "caf\xe9"), and
-// dropping it would lose the last character of the page. A body that is not
-// text is left as it is too: the cut is not between characters there, so the
-// bytes the cap kept are the ones the read produced.
+// dropping it would lose the last character of the page. A page whose bytes
+// before the torn tail are already valid UTF-8 is still cut as UTF-8. A body
+// that is not text is left as it is too: the cut is not between characters
+// there, so the bytes the cap kept are the ones the read produced.
 func TrimCappedBody(body []byte, contentType string) []byte {
 	content := string(body)
-	if content == "" || !bodyIsText(content, contentType) || declaredBodyCharset(content, contentType) != "" {
+	if content == "" || !bodyIsText(content, contentType) {
 		return body
+	}
+	if declaredBodyCharset(content, contentType) != "" {
+		prefix, ok := tornUTF8Prefix(content)
+		if !ok {
+			return body
+		}
+		return []byte(prefix)
 	}
 	return []byte(TrimIncompleteRune(content))
 }
 
 // TrimCappedBodyToLimit returns s cut to at most limit bytes. A body that
 // declares another charset is cut at the limit as it is, because a byte there
-// is a character, and a body that is not text is cut the same way because the
-// cut is not between characters; a UTF-8 body is cut without splitting one.
+// is a character, unless the bytes before the cut are valid UTF-8 with a torn
+// tail. A body that is not text is cut the same way, since the cut is not
+// between characters. A UTF-8 body is cut without splitting one.
 func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit >= len(s) {
 		return s
@@ -116,8 +141,15 @@ func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit < 0 {
 		return ""
 	}
-	if !bodyIsText(s, contentType) || declaredBodyCharset(s, contentType) != "" {
+	if !bodyIsText(s, contentType) {
 		return s[:limit]
+	}
+	if declaredBodyCharset(s, contentType) != "" {
+		prefix, ok := tornUTF8Prefix(s[:limit])
+		if !ok {
+			return s[:limit]
+		}
+		return prefix
 	}
 	return TrimToRuneBoundary(s, limit)
 }

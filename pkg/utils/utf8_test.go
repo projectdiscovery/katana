@@ -102,6 +102,19 @@ func TestTrimCappedBodyLeavesAnotherCharsetAlone(t *testing.T) {
 		"an unlabelled body is cut on the character boundary like any UTF-8 page")
 }
 
+// A UTF-8 page can still be served with a legacy label. If the cap cuts a
+// character in half, the bytes before the torn tail are valid UTF-8, so the
+// torn byte is still half a character and goes.
+func TestTrimCappedBodyTrimsATornTailOnALabeledUTF8Page(t *testing.T) {
+	const label = "text/html; charset=iso-8859-1"
+	const valid = "<p>caf\xc3\xa9</p><p>"
+	torn := valid + "\xc3"
+	require.Equal(t, []byte(valid), TrimCappedBody([]byte(torn), label),
+		"a labeled UTF-8 page drops the torn byte")
+	require.Equal(t, valid, TrimCappedBodyToLimit(torn+"\xa0x", len(torn), label),
+		"the cap trims the torn byte of a labeled UTF-8 page")
+}
+
 func TestTrimCappedBodyToLimitLeavesAnotherCharsetAlone(t *testing.T) {
 	// 0xc3 is a whole character in latin-1 and the lead byte of a two-byte UTF-8
 	// character, so a UTF-8 reading backs off over it and drops it.
