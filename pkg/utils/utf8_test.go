@@ -84,10 +84,10 @@ func TestTrimCappedBodyLeavesAnotherCharsetAlone(t *testing.T) {
 }
 
 func TestTrimCappedBodyToLimitLeavesAnotherCharsetAlone(t *testing.T) {
-	// 0xe9 is the last byte kept, and the byte after it is a continuation byte,
-	// so a UTF-8 reading backs off and drops the 0xe9 as well.
-	body := "caf\xe9\x80rest"
-	require.Equal(t, "caf\xe9", TrimCappedBodyToLimit(body, 4, "text/html; charset=iso-8859-1"))
+	// 0xc3 is a whole character in latin-1 and the lead byte of a two-byte UTF-8
+	// character, so a UTF-8 reading backs off over it and drops it.
+	body := "caf\xe9 \xc3\xb0x"
+	require.Equal(t, "caf\xe9 \xc3", TrimCappedBodyToLimit(body, 6, "text/html; charset=iso-8859-1"))
 
 	// the same cut on a UTF-8 body still stops before the split character
 	utf8Body := "caf\xc3\xa9rest"

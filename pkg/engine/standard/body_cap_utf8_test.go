@@ -58,13 +58,18 @@ func TestCrawledBodyStaysValidUTF8WhenTheReadLimitSplitsACharacter(t *testing.T)
 	mu.Lock()
 	defer mu.Unlock()
 	require.NotEmpty(t, results, "the page is reported")
+	var bodies []string
 	for _, result := range results {
 		if result.Response == nil {
 			continue
 		}
 		require.True(t, utf8.ValidString(result.Response.Body),
 			"a body read to a byte limit must stay valid UTF-8: %q", result.Response.Body)
+		bodies = append(bodies, result.Response.Body)
 	}
+	require.NotEmpty(t, bodies, "the page is reported with a response")
+	require.Contains(t, bodies, "<html><body><p>aaaaaaaaa",
+		"the capped body is the bytes that were read, without the torn character")
 }
 
 // A page that declares a one-byte charset keeps its last character when the

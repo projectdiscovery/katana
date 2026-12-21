@@ -23,4 +23,6 @@ func TestCappedBodyDoesNotSplitACharacter(t *testing.T) {
 	require.True(t, utf8.ValidString(result.Response.Body), "a capped body must stay valid UTF-8: %q", result.Response.Body)
 	require.Equal(t, strings.Repeat("a", 9), result.Response.Body)
 	require.True(t, utf8.ValidString(result.Response.Raw), "a capped raw response must stay valid UTF-8")
+	require.Equal(t, "HTTP/1.1 200 OK\r\n\r\n"+strings.Repeat("a", 9), result.Response.Raw,
+		"the raw dump keeps its headers and the same body bytes the body field carries")
 }
