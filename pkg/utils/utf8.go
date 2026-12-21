@@ -16,9 +16,18 @@ func TrimToRuneBoundary(s string, limit int) string {
 	// utf8.UTFMax-1 bytes back. Past that the bytes are not a torn UTF-8
 	// character but another charset, and the limit is left where it was.
 	for back := 0; back < utf8.UTFMax && limit-back >= 0; back++ {
-		if utf8.RuneStart(s[limit-back]) {
-			return s[:limit-back]
+		at := limit - back
+		if !utf8.RuneStart(s[at]) {
+			continue
 		}
+		// Only a character that runs past the limit is torn. A rune start whose
+		// character ends at or before the limit means the byte at the limit
+		// belongs to no character, so the limit stays where it fell and the
+		// text before it is kept.
+		if _, size := utf8.DecodeRuneInString(s[at:]); at+size > limit {
+			return s[:at]
+		}
+		return s[:limit]
 	}
 	return s[:limit]
 }

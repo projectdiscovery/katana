@@ -63,3 +63,10 @@ func TestTrimRulesShareTheTornTailDecision(t *testing.T) {
 	require.Equal(t, "caf", TrimIncompleteRune(latin1), "the body is written out, so half a character goes")
 	require.Equal(t, latin1, trimPartialRune(latin1), "the body is classified, so the byte can be latin-1's e-acute")
 }
+
+// A byte at the cut that belongs to no character is not a torn character: the
+// limit stays where it fell, and the complete text before it is kept.
+func TestTrimToRuneBoundaryKeepsACompleteCharacterAtTheCut(t *testing.T) {
+	require.Equal(t, "A", TrimToRuneBoundary("A\x89B", 1), "the stray byte is not part of A")
+	require.Equal(t, "A\x89", TrimToRuneBoundary("A\x89B", 2), "the stray byte is kept when the cut is past it")
+}
