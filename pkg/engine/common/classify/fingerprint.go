@@ -142,13 +142,12 @@ func visibleText(body string) string {
 func stripElement(body, tag string) string {
 	var builder strings.Builder
 	lower := lowerASCII(body)
-	offset := 0
+	offset, search := 0, 0
 	for {
-		open := strings.Index(lower[offset:], "<"+tag)
+		open := indexElement(lower, "<"+tag, search)
 		if open < 0 {
 			break
 		}
-		open += offset
 		// the element may be self-closing or carry attributes
 		start := strings.IndexByte(lower[open:], '>')
 		if start < 0 {
@@ -156,22 +155,49 @@ func stripElement(body, tag string) string {
 		}
 		start += open + 1
 		closeTag := "</" + tag
-		end := strings.Index(lower[start:], closeTag)
+		end := indexElement(lower, closeTag, start)
 		if end < 0 {
 			break
 		}
-		end += start
 		builder.WriteString(body[offset:open])
 		offset = end + len(closeTag)
 		if gt := strings.IndexByte(lower[offset:], '>'); gt >= 0 {
 			offset += gt + 1
 		}
+		search = offset
 	}
 	if offset == 0 {
 		return body
 	}
 	builder.WriteString(body[offset:])
 	return builder.String()
+}
+
+// indexElement returns the offset of prefix in text at or after from where the
+// element name ends right after the prefix: "<head" is not "<header".
+func indexElement(text, prefix string, from int) int {
+	for {
+		at := strings.Index(text[from:], prefix)
+		if at < 0 {
+			return -1
+		}
+		at += from
+		after := at + len(prefix)
+		if after >= len(text) || isTagNameEnd(text[after]) {
+			return at
+		}
+		from = after
+	}
+}
+
+// isTagNameEnd reports whether b ends an element name: an attribute or the end
+// of the tag itself.
+func isTagNameEnd(b byte) bool {
+	switch b {
+	case '>', '/', ' ', '\t', '\n', '\r', '\f':
+		return true
+	}
+	return false
 }
 
 // lowerASCII folds the ASCII letters of s to lower case and leaves every other

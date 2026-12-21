@@ -134,13 +134,14 @@ func challengeProtection(in Input, body string) string {
 	// A marker in the body is not enough on its own: a page that talks about
 	// bot protection carries the same words. The interstitial is a page with
 	// nothing else on it, so a marker counts when the request was rejected or
-	// when the title or heading says the page is a check.
+	// when the title or heading says the page is a check and the page is short:
+	// an article titled "Security check" is still an article.
 	lower := strings.ToLower(body)
 	for _, entry := range challengeBodyMarkers {
 		if !strings.Contains(lower, entry.marker) {
 			continue
 		}
-		if rejectedStatus(in.StatusCode) || phraseInHeading(body, challengePhrases) != "" {
+		if rejectedStatus(in.StatusCode) || (phraseInHeading(body, challengePhrases) != "" && shortPage(body)) {
 			return entry.name
 		}
 	}
