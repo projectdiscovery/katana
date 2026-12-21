@@ -100,8 +100,8 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 	}
 	if options.Options.PageClassify {
 		shared.pageClassifier = classify.New(classify.Options{})
+		shared.pageWarned = newPageWarningMap()
 	}
-	shared.pageWarned = newPageWarningMap()
 	if options.Options.KnownFiles != "" {
 		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
