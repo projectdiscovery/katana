@@ -28,7 +28,7 @@ const (
 // give a wrong url, and a footnote, [^1]: text, is not a definition.
 var llmsTxtLinkRegex = regexp.MustCompile(
 	`\[` + markdownText + `\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+` + markdownTitle + `)?\s*\)` +
-		`|(?m:^[ \t]*\[[^\[\]\n^][^\[\]\n]*\]:[ \t]*<?([^\s<>\[\]]+)>?(?:[ \t]+` + markdownTitle + `)?[ \t]*\r?\n)`)
+		`|(?m:^[ \t]*\[[^\[\]\n^][^\[\]\n]*\]:[ \t]*(?:<([^\s<>\[\]]+)>|((?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\))+))(?:[ \t]+` + markdownTitle + `)?[ \t]*\r?\n)`)
 
 // llmsTxtCrawler reads the /llms.txt a site publishes for language models: a
 // Markdown index of its pages, often pointing at Markdown copies of them that
@@ -69,10 +69,7 @@ func llmsTxtLinks(body string) []string {
 	var links []string
 	seen := map[string]bool{}
 	for _, match := range llmsTxtLinkRegex.FindAllStringSubmatch(body, -1) {
-		link := match[1]
-		if link == "" {
-			link = match[2]
-		}
+		link := match[1] + match[2] + match[3] // only one is set
 		u, err := url.Parse(link)
 		if err != nil || seen[link] || strings.HasPrefix(link, "#") || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
 			continue

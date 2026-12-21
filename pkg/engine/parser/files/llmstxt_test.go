@@ -53,6 +53,10 @@ func TestLLMsTxtLinksForms(t *testing.T) {
 		"[see [Docs](/docs.md)](/other.md)":                  {"/docs.md"},
 		"- API\n    - [a](/a.md)\n\n    - [b](/b.md)":        {"/a.md", "/b.md"},
 		"[^1]: https://example.com/footnote\n":               nil,
+		"[Note]: /broken( \"See [Docs](/docs.md)\"\n":        {"/docs.md"},
+		"[Note]: </broken \"See [Docs](/docs.md)\"\n":        {"/docs.md"},
+		"[Docs]: /wiki/Foo_(bar)\n":                          {"/wiki/Foo_(bar)"},
+		"[Note]: ([Docs][d])\n":                              nil,
 		"[Note]: this is not a definition\n":                 nil,
 	} {
 		require.Equal(t, want, llmsTxtLinks(body), body)
