@@ -77,7 +77,14 @@ func harSensitiveParam(name string) bool {
 func harRedactURL(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return raw
+		return harRedactRawURL(raw)
+	}
+	changed := false
+	if user := parsed.User; user != nil {
+		if _, hasPassword := user.Password(); hasPassword {
+			parsed.User = url.UserPassword(user.Username(), harRedacted)
+			changed = true
+		}
 	}
 	// url.ParseQuery rejects ";" separators and drops pairs with invalid
 	// percent-escapes, so a secret in such a query would survive. Redact
@@ -86,15 +93,131 @@ func harRedactURL(raw string) string {
 	if err != nil {
 		if redacted := harRedactRawQuery(parsed.RawQuery); redacted != parsed.RawQuery {
 			parsed.RawQuery = redacted
-			return parsed.String()
+			changed = true
 		}
+	} else if harRedactValues(query) {
+		parsed.RawQuery = query.Encode()
+		changed = true
+	}
+	if fragment, ok := harRedactFragment(parsed.Fragment); ok {
+		parsed.Fragment = fragment
+		parsed.RawFragment = ""
+		changed = true
+	}
+	if !changed {
 		return raw
 	}
-	if !harRedactValues(query) {
-		return raw
-	}
-	parsed.RawQuery = query.Encode()
 	return parsed.String()
+}
+
+func harRedactFragment(fragment string) (string, bool) {
+	if fragment == "" {
+		return fragment, false
+	}
+	prefix, query := "", fragment
+	if head, tail, ok := strings.Cut(fragment, "?"); ok {
+		prefix, query = head+"?", tail
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		redacted := harRedactRawQuery(query)
+		if redacted == query {
+			return fragment, false
+		}
+		decoded := strings.ReplaceAll(redacted, url.QueryEscape(harRedacted), harRedacted)
+		return prefix + decoded, true
+	}
+	if !harRedactValues(values) {
+		return fragment, false
+	}
+	encoded := strings.ReplaceAll(values.Encode(), "+", "%20")
+	if decoded, err := url.PathUnescape(encoded); err == nil {
+		return prefix + decoded, true
+	}
+	return prefix + encoded, true
+}
+
+func harRedactRawURL(raw string) string {
+	base, fragment, hasFragment := strings.Cut(raw, "#")
+	path, query, hasQuery := strings.Cut(base, "?")
+	changed := false
+	if hasQuery {
+		if redacted := harRedactRawQuery(query); redacted != query {
+			query = redacted
+			changed = true
+		}
+	}
+	if hasFragment {
+		if redacted := harRedactRawFragment(fragment); redacted != fragment {
+			fragment = redacted
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out := path
+	if hasQuery {
+		out += "?" + query
+	}
+	if hasFragment {
+		out += "#" + fragment
+	}
+	return out
+}
+
+func harRedactRawFragment(fragment string) string {
+	if head, query, ok := strings.Cut(fragment, "?"); ok {
+		if redacted := harRedactRawQuery(query); redacted != query {
+			return head + "?" + redacted
+		}
+		return fragment
+	}
+	return harRedactRawQuery(fragment)
+}
+
+func harRedactRefresh(value string) string {
+	lower := strings.ToLower(value)
+	idx := strings.Index(lower, "url=")
+	if idx < 0 {
+		return value
+	}
+	start := idx + len("url=")
+	rest := value[start:]
+	if strings.HasPrefix(rest, "\"") {
+		if end := strings.Index(rest[1:], "\""); end >= 0 {
+			end += 1
+			return value[:start+1] + harRedactURL(rest[1:end]) + rest[end:]
+		}
+	}
+	return value[:start] + harRedactURL(rest)
+}
+
+func harRedactLink(value string) string {
+	if !strings.Contains(value, "<") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	rest := value
+	for {
+		open := strings.IndexByte(rest, '<')
+		if open < 0 {
+			b.WriteString(rest)
+			break
+		}
+		closing := strings.IndexByte(rest[open+1:], '>')
+		if closing < 0 {
+			b.WriteString(rest)
+			break
+		}
+		closing += open + 1
+		b.WriteString(rest[:open+1])
+		b.WriteString(harRedactURL(rest[open+1 : closing]))
+		b.WriteByte('>')
+		rest = rest[closing+1:]
+	}
+	return b.String()
 }
 
 func harRedactValues(values url.Values) bool {
@@ -458,6 +581,10 @@ func harHeaders(header http.Header) []harNameValue {
 		for _, value := range header[name] {
 			if _, ok := harSensitiveHeaders[lower]; ok {
 				value = harRedacted
+			} else if lower == "refresh" {
+				value = harRedactRefresh(value)
+			} else if lower == "link" {
+				value = harRedactLink(value)
 			} else if _, ok := harURLHeaders[lower]; ok {
 				value = harRedactURL(value)
 			}
