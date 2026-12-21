@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +35,7 @@ const hoverDropdownPage = `<!doctype html><html><head><title>home</title><base h
 func TestE2E_Crawl_FollowsHiddenDropdownLinks(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	var mu sync.Mutex
 	hits := map[string]int{}
