@@ -675,7 +675,10 @@ func resultToMap(result Result) (map[string]interface{}, error) {
 
 	if result.Response != nil {
 		for _, hk := range slices.Sorted(maps.Keys(result.Response.Headers)) {
-			out[strcase.SnakeCase(hk)] = result.Response.Headers[hk]
+			key := strcase.SnakeCase(hk)
+			if _, exists := out[key]; !exists {
+				out[key] = result.Response.Headers[hk]
+			}
 		}
 		var responseMap map[string]any
 		decoded := make(map[string]any)

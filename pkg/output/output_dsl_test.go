@@ -124,3 +124,33 @@ func TestResultToMapNestedMapsDoNotOverrideTypedOrHeaderFields(t *testing.T) {
 		require.Equal(t, []navigation.Form(nil), m["forms"])
 	}
 }
+
+func TestResultToMapResponseHeadersDoNotOverrideRequestFields(t *testing.T) {
+	res := Result{
+		Request: &navigation.Request{
+			Method:       "POST",
+			URL:          "https://example.com/submit",
+			CustomFields: map[string][]string{"email": {"real@example.com"}},
+		},
+		Response: &navigation.Response{
+			StatusCode: 200,
+			Headers: navigation.Headers{
+				"Url":          "https://attacker.example/fake",
+				"Endpoint":     "https://attacker.example/endpoint",
+				"Method":       "GET",
+				"CustomFields": "hijacked",
+				"Server":       "example",
+			},
+		},
+	}
+
+	m, err := resultToMap(res)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/submit", m["url"])
+	require.Equal(t, "https://example.com/submit", m["endpoint"])
+	require.Equal(t, "POST", m["method"])
+	require.Equal(t, res.Request.CustomFields, m["custom_fields"])
+	require.Equal(t, "example", m["server"])
+	require.True(t, evalDslExpr(&res, "url == 'https://example.com/submit' && endpoint == 'https://example.com/submit' && method == 'POST'"))
+	require.False(t, evalDslExpr(&res, "url == 'https://attacker.example/fake'"))
+}
