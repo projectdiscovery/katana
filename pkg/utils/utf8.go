@@ -29,6 +29,12 @@ func TrimToRuneBoundary(s string, limit int) string {
 		// belongs to no character, so the limit stays where it fell and the
 		// text before it is kept.
 		if _, size := utf8.DecodeRuneInString(s[at:]); at+size > limit {
+			// A character is only torn when the text before it is UTF-8: an
+			// invalid byte earlier in the cap means the bytes here are not a
+			// character at all, and the byte cap the base kept stands.
+			if !utf8.ValidString(s[:at]) {
+				return s[:limit]
+			}
 			return s[:at]
 		}
 		return s[:limit]

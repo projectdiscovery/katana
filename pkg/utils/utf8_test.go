@@ -19,6 +19,18 @@ func TestTrimToRuneBoundaryDoesNotSplitACharacter(t *testing.T) {
 		"a limit inside a run of two-byte characters still cuts on a boundary")
 }
 
+// An invalid byte before the cut means the bytes at the cut are not a torn
+// character: the byte cap the base kept stands, rather than dropping a byte the
+// cap had kept.
+func TestTrimToRuneBoundaryKeepsTheCapAfterAnInvalidByte(t *testing.T) {
+	body := "A\xffB\xc3\xa9Z"
+	require.Equal(t, "A\xffB\xc3", TrimToRuneBoundary(body, 4),
+		"an invalid byte earlier in the cap leaves the byte cap in place")
+
+	// the same cut without the invalid byte still lands on the boundary
+	require.Equal(t, "caf", TrimToRuneBoundary("caf\xc3\xa9rest", 4))
+}
+
 // A run of bytes that is not UTF-8 is not a torn character: the back-off stops
 // after utf8.UTFMax-1 bytes, so a long invalid run is cut where the limit fell
 // instead of collapsing to nothing.
