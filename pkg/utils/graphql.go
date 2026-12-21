@@ -83,12 +83,14 @@ func GraphQLOperations(body string) []GraphQLOperation {
 			continue
 		}
 		doc := document{kind: body[loc[4]:loc[5]], name: body[loc[6]:loc[7]], text: text}
+		// take the name from the decoded document, since escapes in the raw
+		// script can cut a name short or spell another operation
+		if name, ok := topLevelQueryName(syntax); ok {
+			doc.kind = "query"
+			doc.name = name
+		}
 		if doc.kind == "query" {
 			queries = append(queries, doc)
-		} else if name, ok := topLevelQueryName(syntax); ok {
-			// a document that defines fragments before its operation starts
-			// with fragment, but still holds the query to send
-			queries = append(queries, document{kind: "query", name: name, text: text})
 		}
 		for _, def := range graphqlFragmentDefinitions(text, syntax) {
 			if _, seen := fragments[def.name]; !seen {

@@ -115,6 +115,13 @@ func TestGraphQLOperations(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationsDecodedOperationName(t *testing.T) {
+	operations := GraphQLOperations(`q("query Q\u0078 { a } mutation Q { b }")`)
+	require.Len(t, operations, 1)
+	require.Equal(t, "Qx", operations[0].Name)
+	require.Equal(t, "query Qx { a } mutation Q { b }", operations[0].Query)
+}
+
 func TestGraphQLOperationsNestedFragmentDefinitions(t *testing.T) {
 	const nested = "fragment Outer on U { fragment Inner on U { id } }"
 	defs := graphqlFragmentDefinitions(nested, nested)
