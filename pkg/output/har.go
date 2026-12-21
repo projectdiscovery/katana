@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/projectdiscovery/katana/pkg/utils"
 )
 
 const harRedacted = "[REDACTED]"
@@ -99,9 +101,9 @@ func harRedactURL(raw string) string {
 		parsed.RawQuery = query.Encode()
 		changed = true
 	}
-	if fragment, ok := harRedactFragment(parsed.Fragment); ok {
+	if fragment, escaped, ok := harRedactFragment(parsed.EscapedFragment()); ok {
 		parsed.Fragment = fragment
-		parsed.RawFragment = ""
+		parsed.RawFragment = escaped
 		changed = true
 	}
 	if !changed {
@@ -110,37 +112,59 @@ func harRedactURL(raw string) string {
 	return parsed.String()
 }
 
-func harRedactFragment(fragment string) (string, bool) {
+// harRedactFragment redacts sensitive parameters in an escaped fragment and
+// returns both the decoded and the escaped forms. A plain anchor such as
+// #password carries no value, so it is left alone.
+func harRedactFragment(fragment string) (string, string, bool) {
 	if fragment == "" {
-		return fragment, false
+		return "", "", false
 	}
-	prefix, query := "", fragment
-	if head, tail, ok := strings.Cut(fragment, "?"); ok {
-		prefix, query = head+"?", tail
+	prefix, query := harSplitFragment(fragment)
+	if !strings.Contains(query, "=") {
+		return "", "", false
 	}
 	values, err := url.ParseQuery(query)
 	if err != nil {
 		redacted := harRedactRawQuery(query)
 		if redacted == query {
-			return fragment, false
+			return "", "", false
 		}
-		decoded := strings.ReplaceAll(redacted, url.QueryEscape(harRedacted), harRedacted)
-		return prefix + decoded, true
+		escaped := prefix + redacted
+		decoded, err := url.PathUnescape(escaped)
+		if err != nil {
+			return "", "", false
+		}
+		return decoded, escaped, true
 	}
 	if !harRedactValues(values) {
-		return fragment, false
+		return "", "", false
 	}
 	encoded := strings.ReplaceAll(values.Encode(), "+", "%20")
-	if decoded, err := url.PathUnescape(encoded); err == nil {
-		return prefix + decoded, true
+	escaped := prefix + encoded
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", "", false
 	}
-	return prefix + encoded, true
+	return decoded, escaped, true
+}
+
+// harSplitFragment separates a route prefix from the parameter list. A "?"
+// inside a parameter value is part of the value, not a route boundary.
+func harSplitFragment(fragment string) (string, string) {
+	if head, tail, ok := strings.Cut(fragment, "?"); ok && (strings.HasPrefix(fragment, "/") || !strings.Contains(head, "=")) {
+		return head + "?", tail
+	}
+	return "", fragment
 }
 
 func harRedactRawURL(raw string) string {
 	base, fragment, hasFragment := strings.Cut(raw, "#")
 	path, query, hasQuery := strings.Cut(base, "?")
 	changed := false
+	if redacted, ok := harRedactRawUserinfo(path); ok {
+		path = redacted
+		changed = true
+	}
 	if hasQuery {
 		if redacted := harRedactRawQuery(query); redacted != query {
 			query = redacted
@@ -166,10 +190,35 @@ func harRedactRawURL(raw string) string {
 	return out
 }
 
+func harRedactRawUserinfo(raw string) (string, bool) {
+	scheme := strings.Index(raw, "://")
+	if scheme < 0 {
+		return raw, false
+	}
+	start := scheme + len("://")
+	end := len(raw)
+	if slash := strings.IndexByte(raw[start:], '/'); slash >= 0 {
+		end = start + slash
+	}
+	authority := raw[start:end]
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return raw, false
+	}
+	userinfo := authority[:at]
+	colon := strings.IndexByte(userinfo, ':')
+	if colon < 0 {
+		return raw, false
+	}
+	redacted := raw[:start] + userinfo[:colon+1] + url.QueryEscape(harRedacted) + authority[at:] + raw[end:]
+	return redacted, true
+}
+
 func harRedactRawFragment(fragment string) string {
-	if head, query, ok := strings.Cut(fragment, "?"); ok {
+	prefix, query := harSplitFragment(fragment)
+	if prefix != "" {
 		if redacted := harRedactRawQuery(query); redacted != query {
-			return head + "?" + redacted
+			return prefix + redacted
 		}
 		return fragment
 	}
@@ -177,20 +226,19 @@ func harRedactRawFragment(fragment string) string {
 }
 
 func harRedactRefresh(value string) string {
-	lower := strings.ToLower(value)
-	idx := strings.Index(lower, "url=")
+	target := utils.ParseRefreshTag(value)
+	if target == "" {
+		return value
+	}
+	idx := strings.Index(value, target)
 	if idx < 0 {
 		return value
 	}
-	start := idx + len("url=")
-	rest := value[start:]
-	if strings.HasPrefix(rest, "\"") {
-		if end := strings.Index(rest[1:], "\""); end >= 0 {
-			end += 1
-			return value[:start+1] + harRedactURL(rest[1:end]) + rest[end:]
-		}
+	redacted := harRedactURL(target)
+	if redacted == target {
+		return value
 	}
-	return value[:start] + harRedactURL(rest)
+	return value[:idx] + redacted + value[idx+len(target):]
 }
 
 func harRedactLink(value string) string {
@@ -201,7 +249,7 @@ func harRedactLink(value string) string {
 	b.Grow(len(value))
 	rest := value
 	for {
-		open := strings.IndexByte(rest, '<')
+		open := harNextLinkOpen(rest)
 		if open < 0 {
 			b.WriteString(rest)
 			break
@@ -218,6 +266,32 @@ func harRedactLink(value string) string {
 		rest = rest[closing+1:]
 	}
 	return b.String()
+}
+
+func harNextLinkOpen(value string) int {
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '"':
+			if closing := harClosingQuote(value, i+1); closing >= 0 {
+				i = closing
+			}
+		case '<':
+			return i
+		}
+	}
+	return -1
+}
+
+func harClosingQuote(value string, from int) int {
+	for i := from; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
 }
 
 func harRedactValues(values url.Values) bool {

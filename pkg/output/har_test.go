@@ -452,6 +452,34 @@ func TestHARWriterRedactsSensitiveURLFragments(t *testing.T) {
 	require.NotContains(t, entry.Response.RedirectURL, "locsecret")
 }
 
+func TestHARWriterKeepsBareAnchorsAndEscapedFragmentDelimiters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{"https://example.com/start#password", "https://example.com/start#password"},
+		{"https://example.com/start#token", "https://example.com/start#token"},
+		{"https://example.com/start#password=alpha%26omega&state=ok", "https://example.com/start#password=%5BREDACTED%5D&state=ok"},
+		{"https://example.com/start#state=a%26b%3Dc&token=fragsecret", "https://example.com/start#state=a%26b%3Dc&token=%5BREDACTED%5D"},
+		{"https://example.com/start#token=abc?def&state=ok", "https://example.com/start#state=ok&token=%5BREDACTED%5D"},
+	}
+	for _, tc := range cases {
+		require.NoError(t, writer.Write(harResult(tc.url, "ok")))
+	}
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, len(cases))
+	for i, tc := range cases {
+		require.Equal(t, tc.want, entries[i].Request.URL)
+		require.NotContains(t, entries[i].Request.URL, "fragsecret")
+	}
+}
+
 func TestHARWriterRedactsQueryOfUnparseableURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crawl.har")
 	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
@@ -477,6 +505,67 @@ func TestHARWriterRedactsQueryOfUnparseableURL(t *testing.T) {
 	require.NotContains(t, first.Response.RedirectURL, "locsecret")
 
 	require.Contains(t, entries[1].Response.Headers, harNameValue{Name: "Content-Location", Value: "/bad%zz?page=2"})
+}
+
+func TestHARWriterRedactsSupportedRefreshForms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"0; url = /cb?token=spaced&page=2", "0; url = /cb?page=2&token=%5BREDACTED%5D"},
+		{"0; /cb?token=bare&page=2", "0; /cb?page=2&token=%5BREDACTED%5D"},
+		{"0; url='/cb?token=single&page=2'", "0; url='/cb?page=2&token=%5BREDACTED%5D'"},
+		{"0; url='/cb?page=2'", "0; url='/cb?page=2'"},
+	}
+	for _, tc := range cases {
+		result := harResult("https://example.com/start", "ok")
+		result.Response.Resp.Header.Set("Refresh", tc.in)
+		require.NoError(t, writer.Write(result))
+	}
+	require.NoError(t, writer.Close())
+
+	entries := readHAR(t, path).Log.Entries
+	require.Len(t, entries, len(cases))
+	for i, tc := range cases {
+		require.Contains(t, entries[i].Response.Headers, harNameValue{Name: "Refresh", Value: tc.want})
+	}
+}
+
+func TestHARWriterSkipsQuotedLinkParameters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	result := harResult("https://example.com/start", "ok")
+	result.Response.Resp.Header.Set("Link", `</one>; title="<?", </two?token=linksecret>; rel="next"`)
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	entry := readHAR(t, path).Log.Entries[0]
+	require.Contains(t, entry.Response.Headers, harNameValue{Name: "Link", Value: `</one>; title="<?", </two?token=%5BREDACTED%5D>; rel="next"`})
+	require.NotContains(t, entry.Response.Headers, harNameValue{Name: "Link", Value: `</one>; title="<?", </two?token=linksecret>; rel="next"`})
+}
+
+func TestHARWriterRedactsUserinfoPasswordInUnparseableURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crawl.har")
+	writer, err := New(Options{HARFile: path, ExtensionValidator: extensions.NewValidator(nil, nil, true)})
+	require.NoError(t, err)
+
+	result := harResult("https://example.com/start", "ok")
+	result.Response.Resp.Header.Set("Location", "http://user:malformed@example.com/bad%zz?token=locsecret&page=2")
+	result.Response.Resp.Header.Set("Content-Location", "http://user:p@ss@example.com/bad%zz")
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	entry := readHAR(t, path).Log.Entries[0]
+	require.Equal(t, "http://user:%5BREDACTED%5D@example.com/bad%zz?token=%5BREDACTED%5D&page=2", entry.Response.RedirectURL)
+	require.Contains(t, entry.Response.Headers, harNameValue{Name: "Location", Value: "http://user:%5BREDACTED%5D@example.com/bad%zz?token=%5BREDACTED%5D&page=2"})
+	require.Contains(t, entry.Response.Headers, harNameValue{Name: "Content-Location", Value: "http://user:%5BREDACTED%5D@example.com/bad%zz"})
+	require.NotContains(t, entry.Response.RedirectURL, "malformed")
 }
 
 func TestHARWriterRedactsRefreshAndLinkHeaderURLs(t *testing.T) {
