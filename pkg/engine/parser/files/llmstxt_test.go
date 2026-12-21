@@ -39,6 +39,26 @@ func TestLLMsTxtLinks(t *testing.T) {
 	}, llmsTxtLinks(llmsTxt))
 }
 
+func TestLLMsTxtLinksForms(t *testing.T) {
+	for body, want := range map[string][]string{
+		"[Page](/wiki/Foo_(bar))":                            {"/wiki/Foo_(bar)"},
+		"[GET /users/[id]](/docs/users.md)":                  {"/docs/users.md"},
+		"[GET /users/[id]/posts](/docs/posts.md)":            {"/docs/posts.md"},
+		"[Docs](/docs.md 'Docs')":                            {"/docs.md"},
+		"[Docs](/docs.md (Docs))":                            {"/docs.md"},
+		"[Docs][d]\n\n[d]: /docs.md\n":                       {"/docs.md"},
+		"[Docs]\r\n\r\n[Docs]: </docs.md> 'Docs'\r\n":        {"/docs.md"},
+		"[![Docs](badge.svg)](https://docs.example.com)":     {"https://docs.example.com"},
+		"[![Docs](badge_(1).svg)](https://docs.example.com)": {"https://docs.example.com"},
+		"[see [Docs](/docs.md)](/other.md)":                  {"/docs.md"},
+		"- API\n    - [a](/a.md)\n\n    - [b](/b.md)":        {"/a.md", "/b.md"},
+		"[^1]: https://example.com/footnote\n":               nil,
+		"[Note]: this is not a definition\n":                 nil,
+	} {
+		require.Equal(t, want, llmsTxtLinks(body), body)
+	}
+}
+
 func TestLLMsTxtCrawlerVisit(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/llms.txt" {
@@ -65,6 +85,32 @@ func TestLLMsTxtCrawlerVisit(t *testing.T) {
 		server.URL + "/docs/errors.md",
 		server.URL + "/changelog",
 	}, got)
+}
+
+func TestLLMsTxtCrawlerTruncatedFile(t *testing.T) {
+	body := "[Pricing](/pricing.md) and [plans][p]\n\n[p]: /plans.md"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	for maxBodySize, want := range map[int][]string{
+		// cut after a complete link, which is kept
+		len("[Pricing](/pricing.md) and"): {server.URL + "/pricing.md"},
+		// cut inside the definition, which would otherwise read as /pla
+		len(body) - 5: {server.URL + "/pricing.md"},
+		// a file exactly at the cap is complete
+		len(body): {server.URL + "/pricing.md", server.URL + "/plans.md"},
+	} {
+		crawler := &llmsTxtCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), maxBodySize: maxBodySize}
+		navigationRequests, err := crawler.Visit(context.Background(), server.URL)
+		require.NoError(t, err)
+		var got []string
+		for _, req := range navigationRequests {
+			got = append(got, req.URL)
+		}
+		require.Equal(t, want, got)
+	}
 }
 
 func TestLLMsTxtCrawlerSkipsHTMLPages(t *testing.T) {
