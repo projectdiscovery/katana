@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/rod/lib/launcher/flags"
+	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -406,4 +407,25 @@ func TestLauncherCloseCancelsTrackedEventPages(t *testing.T) {
 	}
 
 	require.Error(t, ctx.Err(), "Close must cancel tracked event page context")
+}
+
+func TestNetHTTPResponseFromProtoPreservesMultiValueHeaders(t *testing.T) {
+	status := 200
+	resp := netHTTPResponseFromProto(&proto.FetchRequestPaused{
+		ResponseStatusCode: &status,
+		ResponseStatusText: "OK",
+		ResponseHeaders: []*proto.FetchHeaderEntry{
+			{Name: "Link", Value: "</a.js>; rel=preload"},
+			{Name: "link", Value: "</b.css>; rel=preload"},
+			{Name: "Set-Cookie", Value: "a=1; Path=/"},
+			{Name: "Set-Cookie", Value: "b=2; HttpOnly"},
+			nil,
+			{Name: "Content-Type", Value: "text/html"},
+		},
+	}, []byte("ok"))
+
+	require.Equal(t, 200, resp.StatusCode)
+	require.Equal(t, []string{"</a.js>; rel=preload", "</b.css>; rel=preload"}, resp.Header.Values("Link"))
+	require.Equal(t, []string{"a=1; Path=/", "b=2; HttpOnly"}, resp.Header.Values("Set-Cookie"))
+	require.Equal(t, "text/html", resp.Header.Get("Content-Type"))
 }
