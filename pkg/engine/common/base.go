@@ -409,11 +409,22 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 		return
 	}
 	response := *result.Response
-	// A body in another charset is cut at the limit as it is: its last byte is
-	// a whole character there, and backing off would drop it.
+	// A body in another charset is cut at the limit as it is, unless its own
+	// bytes are UTF-8 with a torn tail: its last byte is a whole character
+	// there, and backing off would drop it.
 	contentType := ""
 	if response.Resp != nil {
 		contentType = response.Resp.Header.Get("Content-Type")
+		// Hybrid keeps header names as the browser reports them, which is
+		// lower case over HTTP/2, so Get can miss a lower-case content-type.
+		if contentType == "" {
+			for name, values := range response.Resp.Header {
+				if strings.EqualFold(name, "Content-Type") && len(values) > 0 {
+					contentType = values[0]
+					break
+				}
+			}
+		}
 	}
 	changed := false
 	if len(response.Body) > maxBodySize {

@@ -51,3 +51,42 @@ func TestCappedBodyFollowsTheBodyEncodingNotTheDeclaredCharset(t *testing.T) {
 	// is cut at the byte limit, not on a rune boundary.
 	require.Equal(t, body[:10], result.Response.Raw[strings.Index(result.Response.Raw, "\r\n\r\n")+4:])
 }
+
+// A response that declares another charset keeps the last byte of the cap.
+// Hybrid reports response header names as the browser sends them, which is
+// lower case over HTTP/2, so the lookup has to ignore case too.
+func TestCappedBodyReadsContentTypeRegardlessOfCase(t *testing.T) {
+	body := "<p>Stra\xdf\xa0Nr.</p>"
+	for _, header := range []string{"Content-Type", "content-type"} {
+		t.Run(header, func(t *testing.T) {
+			result := &output.Result{Response: &navigation.Response{
+				Body: body,
+				Raw:  "HTTP/1.1 200 OK\r\n" + header + ": text/html; charset=iso-8859-1\r\n\r\n" + body,
+				Resp: &http.Response{Header: http.Header{header: {"text/html; charset=iso-8859-1"}}},
+			}}
+
+			CapResponseBody(result, 8)
+
+			require.Equal(t, body[:8], result.Response.Body,
+				"a latin-1 body cut after its last character keeps that character")
+			require.Equal(t, "HTTP/1.1 200 OK\r\n"+header+": text/html; charset=iso-8859-1\r\n\r\n"+body[:8], result.Response.Raw,
+				"the raw dump keeps the same body bytes as the body field")
+		})
+	}
+}
+
+// A binary body whose type is on the response keeps the bytes the cap read,
+// as the base did: a cut is not between characters there.
+func TestCappedBinaryBodyKeepsItsBytes(t *testing.T) {
+	body := "abc\xc3\xa9xyz"
+	result := &output.Result{Response: &navigation.Response{
+		Body: body,
+		Raw:  "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n" + body,
+		Resp: &http.Response{Header: http.Header{"Content-Type": {"image/png"}}},
+	}}
+
+	CapResponseBody(result, 4)
+
+	require.Equal(t, body[:4], result.Response.Body)
+	require.Equal(t, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"+body[:4], result.Response.Raw)
+}
