@@ -115,6 +115,48 @@ func TestGraphQLOperations(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationsNestedFragmentDefinitions(t *testing.T) {
+	const nested = "fragment Outer on U { fragment Inner on U { id } }"
+	defs := graphqlFragmentDefinitions(nested, nested)
+	require.Len(t, defs, 1)
+	require.Equal(t, "Outer", defs[0].name)
+
+	const n = 4000
+	literal := strings.Repeat("fragment a on {", n) + strings.Repeat("}", n)
+	body := strings.Repeat(`f("`+literal+`"),`, 40) + `q("query Q { a }")`
+	done := make(chan []GraphQLOperation, 1)
+	go func() { done <- GraphQLOperations(body) }()
+	select {
+	case operations := <-done:
+		require.Len(t, operations, 1)
+	case <-time.After(10 * time.Second):
+		t.Fatal("nested fragment headers took quadratic time")
+	}
+}
+
+func TestGraphQLOperationsRepeatedFailedFragmentExpansion(t *testing.T) {
+	chunk := strings.Repeat("a ", 30<<10)
+	var b strings.Builder
+	for i := range 12 {
+		fmt.Fprintf(&b, "f(\"fragment F%d on U { %s ...F%d }\"),", i, chunk, i+1)
+	}
+	b.WriteString(`f("fragment F12 on U { id }"),`)
+	for i := range 1000 {
+		fmt.Fprintf(&b, `q("query Q%d { ...F0 }"),`, i)
+	}
+	b.WriteString(`f("fragment Good on U { id }"),q("query GoodQ { u { ...Good } }")`)
+	done := make(chan []GraphQLOperation, 1)
+	go func() { done <- GraphQLOperations(b.String()) }()
+	select {
+	case operations := <-done:
+		require.Len(t, operations, 1)
+		require.Equal(t, "GoodQ", operations[0].Name)
+		require.Contains(t, operations[0].Query, "fragment Good")
+	case <-time.After(2 * time.Second):
+		t.Fatal("distinct oversized fragment expansions were not bounded")
+	}
+}
+
 func TestGraphQLOperationsReadsDocumentSyntax(t *testing.T) {
 	t.Run("fragment defined in the same document", func(t *testing.T) {
 		operations := GraphQLOperations(`q("query Q { viewer { ...F } } fragment F on User { id }")`)

@@ -100,13 +100,20 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	var operations []GraphQLOperation
 	seen := map[string]bool{}
 	seenQuery := map[string]bool{}
+	failedFragments := map[string]bool{}
 	total := 0
 	for _, query := range queries {
 		if seenQuery[query.text] {
 			continue
 		}
 		seenQuery[query.text] = true
-		full, ok := withFragments(query.text, fragments)
+		full, ok, charged := withFragments(query.text, fragments, failedFragments)
+		if charged > 0 {
+			total += charged
+			if total > maxGraphQLOperationsLen {
+				break
+			}
+		}
 		if !ok || seen[full] {
 			continue
 		}
@@ -310,25 +317,41 @@ func topLevelQueryName(syntax string) (string, bool) {
 	return "", false
 }
 
-// graphqlFragmentDefinitions lists each fragment a document defines with its
-// own definition text, so a query appends only the fragments it uses.
+// graphqlFragmentDefinitions lists each top-level fragment a document defines
+// with its own definition text, so a query appends only the fragments it uses.
 func graphqlFragmentDefinitions(text, syntax string) []graphqlFragmentDefinition {
 	var defs []graphqlFragmentDefinition
+	depth := 0
+	pos := 0
 	for _, loc := range graphqlFragmentRegex.FindAllStringSubmatchIndex(syntax, -1) {
+		if loc[0] < pos {
+			continue
+		}
+		for ; pos < loc[0]; pos++ {
+			switch syntax[pos] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		if depth != 0 {
+			continue
+		}
 		open := strings.IndexByte(syntax[loc[1]:], '{')
 		if open < 0 {
 			continue
 		}
 		open += loc[1]
-		depth := 0
+		braceDepth := 0
 		end := -1
 		for i := open; i < len(syntax); i++ {
 			switch syntax[i] {
 			case '{':
-				depth++
+				braceDepth++
 			case '}':
-				depth--
-				if depth == 0 {
+				braceDepth--
+				if braceDepth == 0 {
 					end = i
 					i = len(syntax)
 				}
@@ -338,6 +361,7 @@ func graphqlFragmentDefinitions(text, syntax string) []graphqlFragmentDefinition
 			continue
 		}
 		defs = append(defs, graphqlFragmentDefinition{name: text[loc[2]:loc[3]], text: strings.TrimSpace(text[loc[0] : end+1])})
+		pos = end + 1
 	}
 	return defs
 }
@@ -360,8 +384,9 @@ func balancedBraces(text string) bool {
 
 // withFragments appends the fragments query spreads, and those they spread in
 // turn, in the order they are first used. A fragment the query text defines
-// itself, as a generated document does, is already there.
-func withFragments(query string, fragments map[string]string) (string, bool) {
+// itself, as a generated document does, is already there. A failed root
+// fragment is cached, and its bytes are returned once to charge the query total.
+func withFragments(query string, fragments map[string]string, failed map[string]bool) (string, bool, int) {
 	var parts []string
 	added := map[string]bool{}
 	define := func(text string) {
@@ -369,30 +394,45 @@ func withFragments(query string, fragments map[string]string) (string, bool) {
 			added[name] = true
 		}
 	}
+	type pendingFragment struct{ text, root string }
 	define(query)
 	size := len(query)
-	pending := []string{query}
+	rootSizes := map[string]int{}
+	pending := []pendingFragment{{text: query}}
 	for len(pending) > 0 {
-		text := pending[0]
+		item := pending[0]
 		pending = pending[1:]
-		for _, match := range graphqlSpreadRegex.FindAllStringSubmatch(graphqlSyntax(text), -1) {
+		for _, match := range graphqlSpreadRegex.FindAllStringSubmatch(graphqlSyntax(item.text), -1) {
 			name := match[1]
 			if name == "on" || added[name] {
 				continue
 			}
+			root := item.root
+			if root == "" {
+				root = name
+			}
+			if failed[root] {
+				return "", false, 0
+			}
 			fragment, ok := fragments[name]
 			if !ok {
-				return "", false
+				failed[root] = true
+				return "", false, size
 			}
-			if size += len(fragment) + 1; size > maxGraphQLQueryLen {
-				return "", false
+			step := len(fragment) + 1
+			rootSizes[root] += step
+			if size += step; size > maxGraphQLQueryLen {
+				if rootSizes[root] > maxGraphQLQueryLen {
+					failed[root] = true
+				}
+				return "", false, size
 			}
 			define(fragment)
 			parts = append(parts, fragment)
-			pending = append(pending, fragment)
+			pending = append(pending, pendingFragment{text: fragment, root: root})
 		}
 	}
-	return strings.Join(append([]string{query}, parts...), "\n"), true
+	return strings.Join(append([]string{query}, parts...), "\n"), true, 0
 }
 
 // placeholderVariables gives each variable a value of its type where the type
