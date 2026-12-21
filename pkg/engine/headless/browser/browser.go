@@ -1115,7 +1115,10 @@ func netHTTPResponseFromProto(e *proto.FetchRequestPaused, body []byte) *http.Re
 		ContentLength: int64(len(body)),
 	}
 	for _, header := range e.ResponseHeaders {
-		httpresp.Header.Set(header.Name, header.Value)
+		if header == nil {
+			continue
+		}
+		httpresp.Header.Add(header.Name, header.Value)
 	}
 	return httpresp
 }
