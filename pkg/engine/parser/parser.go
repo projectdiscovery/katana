@@ -1183,6 +1183,11 @@ func deciderContext(resp *navigation.Response) context.Context {
 }
 
 func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider, allowDestructive bool) (navigationRequests []*navigation.Request) {
+	if resp == nil || resp.SkipForms {
+		// A sign-in wall's form is the wall: submitting it would send the
+		// crawl's credentials to the page that refused them.
+		return nil
+	}
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
 		href, _ := item.Attr("action")
 		encType, ok := item.Attr("enctype")

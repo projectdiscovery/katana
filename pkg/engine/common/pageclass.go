@@ -47,9 +47,20 @@ func (s *Shared) skipVerdict(req *navigation.Request, resp *navigation.Response,
 // PageParsePlan says how much of resp is left to parse. An error document, a
 // soft 404 and a challenge page have no links of their own, so nothing of them
 // is parsed. The one exception is an unqueried .asmx or .svc answer: its ?wsdl
-// probe is built from the URL rather than from the body, so that request
-// survives whatever the status, and only that request does.
+// probe is built from the URL rather than from the body, so the probe a 200 or
+// 5xx answer still builds survives, and only that request does.
+//
+// A sign-in wall is different: its links are the site's, but its form is the
+// wall itself, so the response is marked for the parser and the form dropped.
 func (s *Shared) PageParsePlan(req *navigation.Request, resp *navigation.Response, verdict classify.Verdict) (skip, wsdlOnly bool) {
+	if resp != nil && verdict.SkipForms() {
+		// A sign-in page's form is the wall itself, not something the crawl
+		// found: it is neither submitted nor written out. The parser reads the
+		// form from the document rather than from resp.Forms, so it has to be
+		// told as well.
+		resp.SkipForms = true
+		resp.Forms = nil
+	}
 	if !verdict.SkipParse() {
 		return false, false
 	}
