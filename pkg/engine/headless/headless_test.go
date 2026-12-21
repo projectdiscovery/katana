@@ -202,7 +202,53 @@ func TestPerformAdditionalAnalysisRespectsScopeValidator(t *testing.T) {
 			"https://external.test/out-of-scope",
 		}, got)
 		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "http://10.0.0.1/excluded")))
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+		require.True(t, h.options.UniqueFilter.HasURL("oos\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
 	})
+}
+
+func TestOutOfScopeDiscoveryDoesNotSuppressOtherSeed(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	h.options.OutputWriter = writer
+	h.options.Options.DisplayOutScope = true
+	sm, err := scope.NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+	np, err := networkpolicy.New(networkpolicy.Options{})
+	require.NoError(t, err)
+	h.options.ScopeManager = sm
+	h.options.NetworkPolicy = np
+
+	pageA := "https://a.test/"
+	rrA := &output.Result{
+		Request:  &navigation.Request{URL: pageA},
+		Response: makeResponse(t, pageA, `<a href="https://b.test/x">X</a><a href="https://b.test/fetched">F</a>`),
+	}
+	resultsA := h.performAdditionalAnalysis(rrA, "", validateScopeFunc(h, pageA))
+	require.Len(t, resultsA, 2)
+	require.True(t, resultsA[0].Request.OutOfScope)
+	h.writeUnfetched("", resultsA)
+	require.ElementsMatch(t, []string{"https://b.test/x", "https://b.test/fetched"}, writer.urls)
+
+	// A repeated out-of-scope discovery is still reported once.
+	require.Empty(t, h.performAdditionalAnalysis(rrA, "", validateScopeFunc(h, pageA)))
+
+	// The out-of-scope row must not consume the fetched keys of the URL.
+	require.True(t, h.registerFetched("", "https://b.test/fetched"))
+
+	// Another seed finding the URL in scope must still report it.
+	pageB := "https://b.test/"
+	rrB := &output.Result{
+		Request:  &navigation.Request{URL: pageB},
+		Response: makeResponse(t, pageB, `<a href="https://b.test/x">X</a>`),
+	}
+	inScopeB := validateScopeFunc(h, pageB)
+	require.True(t, inScopeB("https://b.test/x"))
+	resultsB := h.performAdditionalAnalysis(rrB, "", inScopeB)
+	require.Len(t, resultsB, 1)
+	require.False(t, resultsB[0].Request.OutOfScope)
+	h.writeUnfetched("", resultsB)
+	require.ElementsMatch(t, []string{"https://b.test/x", "https://b.test/fetched", "https://b.test/x"}, writer.urls)
 }
 
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {

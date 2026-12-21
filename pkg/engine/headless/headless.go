@@ -520,7 +520,7 @@ func (h *Headless) newCrawlFound(dedupScope string) *foundRows {
 			if row == nil || row.Request == nil {
 				return ""
 			}
-			return h.fetchedKey(dedupScope, row.Request.URL)
+			return h.foundURLKey(dedupScope, row.Request.URL, row.Request.OutOfScope)
 		},
 	)
 
@@ -594,7 +594,7 @@ func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
 		if result == nil || result.Request == nil {
 			continue
 		}
-		key := h.fetchedKey(dedupScope, result.Request.URL)
+		key := h.foundURLKey(dedupScope, result.Request.URL, result.Request.OutOfScope)
 		if h.options.UniqueFilter.HasURL(key) ||
 			h.options.UniqueFilter.HasURL(h.writtenFoundKey(key)) {
 			continue
@@ -697,6 +697,18 @@ func (h *Headless) fetchedKey(dedupScope, rawURL string) string {
 	return "fetched\x00" + dedupScope + rawURL
 }
 
+// foundURLKey is the key a held found row is tracked and written under. An
+// out-of-scope row uses its own namespace so another seed's in-scope or fetched
+// row for the same URL is not suppressed.
+func (h *Headless) foundURLKey(dedupScope, rawURL string, outOfScope bool) string {
+	key := h.fetchedKey(dedupScope, rawURL)
+	if outOfScope {
+		return "oos\x00" + key
+	}
+
+	return key
+}
+
 // dedupKey is the key rawURL is deduplicated by within dedupScope.
 func (h *Headless) dedupKey(dedupScope, rawURL string) string {
 	dedupKey := rawURL
@@ -769,6 +781,19 @@ func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope strin
 		// the fetched one so that finding a URL does not drop the row of its
 		// later fetch.
 		key := h.dedupKey(dedupScope, resp.URL)
+		if displayOutScope && inScope != nil && !inScope(resp.URL) {
+			// An out-of-scope URL kept under -display-out-scope may still be in
+			// scope for another seed, so it uses its own key and does not consume
+			// the found, fetched, or written keys of that URL.
+			if !h.options.UniqueFilter.UniqueURL("oos\x00" + key) {
+				continue
+			}
+			resp.OutOfScope = true
+			navigationRequests = append(navigationRequests, &output.Result{
+				Request: resp,
+			})
+			continue
+		}
 		if h.options.UniqueFilter.HasURL(h.fetchedKey(dedupScope, resp.URL)) ||
 			h.options.UniqueFilter.HasURL(key) ||
 			!h.options.UniqueFilter.UniqueURL("found\x00"+key) {
