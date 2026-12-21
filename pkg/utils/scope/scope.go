@@ -2,7 +2,7 @@ package scope
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -123,18 +123,36 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	// a trailing dot marks the root of the DNS tree: example.com. is example.com
 	hostname = strings.TrimSuffix(hostname, ".")
 	rootHostname = strings.TrimSuffix(rootHostname, ".")
-	parsed := net.ParseIP(hostname)
+	// netip parses zoned IPv6 literals, which net.ParseIP rejects, so the host
+	// of http://[::1%25.example.com]/ is the address ::1, not a name under
+	// example.com. An IP has no domain name: an IP host or root matches only
+	// the same address.
+	hostAddr, hostIsIP := parseIPAddr(hostname)
 	if m.fieldScope == customDNSScopeField {
-		// If we have a custom regex, we need to match it against the full hostname
-		return m.fieldScopePattern.MatchString(originalHostname), nil
+		// Match custom regexes against the original hostname (preserving any
+		// trailing dot), but strip any IPv6 zone identifier so a crafted zone
+		// like [::1%25.example.com] cannot spoof a domain match.
+		target := originalHostname
+		if hostIsIP && hostAddr.Zone() != "" {
+			// Drop only the zone suffix so the host text stays as written,
+			// keeping its case, expanded form, and any trailing dot.
+			target = strings.TrimSuffix(hostname, "%"+hostAddr.Zone())
+			if strings.HasSuffix(originalHostname, ".") {
+				target += "."
+			}
+		}
+		return m.fieldScopePattern.MatchString(target), nil
 	}
-	if m.fieldScope == fqdnDNSScopeField || parsed != nil {
+	rootAddr, rootIsIP := parseIPAddr(rootHostname)
+	if hostIsIP || rootIsIP {
+		if !hostIsIP || !rootIsIP {
+			return false, nil
+		}
+		return hostAddr.Zone() == rootAddr.Zone() && hostAddr.WithZone("").Unmap() == rootAddr.WithZone("").Unmap(), nil
+	}
+	if m.fieldScope == fqdnDNSScopeField {
 		matched := strings.EqualFold(hostname, rootHostname)
 		return matched, nil
-	}
-	// an IP root has no domain name, so no host name is in its rdn or dn scope
-	if net.ParseIP(rootHostname) != nil {
-		return false, nil
 	}
 
 	rdn, dn, err := getDomainRDNandRDN(rootHostname)
@@ -159,6 +177,14 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		return matchesDomainOrSubdomain(hostname, rdn), nil
 	}
 	return false, nil
+}
+
+func parseIPAddr(host string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr, true
 }
 
 // matchesDomainOrSubdomain reports whether host equals domain or is one of its
