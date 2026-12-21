@@ -79,14 +79,14 @@ func declaredBodyCharset(content, contentType string) string {
 	return ""
 }
 
-// declaredBodyIsText reports whether the Content-Type a response declares says
-// its body is text. A binary type means the cut is not between characters, so
-// the bytes the cap kept are left as the read produced them; a response that
-// declares no type is judged on its own by the caller.
-func declaredBodyIsText(contentType string) bool {
+// bodyIsText reports whether a response body is text. A declared media type
+// decides it, so a binary type means the cut is not between characters and the
+// bytes the cap kept are left as the read produced them. A response that
+// declares no type is sniffed, the way the charset prescan reads it.
+func bodyIsText(content, contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType == "" {
-		return true
+		return IsTextualBody(content, contentType)
 	}
 	return IsTextualMediaType(mediaType)
 }
@@ -99,7 +99,7 @@ func declaredBodyIsText(contentType string) bool {
 // bytes the cap kept are the ones the read produced.
 func TrimCappedBody(body []byte, contentType string) []byte {
 	content := string(body)
-	if content == "" || !declaredBodyIsText(contentType) || declaredBodyCharset(content, contentType) != "" {
+	if content == "" || !bodyIsText(content, contentType) || declaredBodyCharset(content, contentType) != "" {
 		return body
 	}
 	return []byte(TrimIncompleteRune(content))
@@ -116,7 +116,7 @@ func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
 	if limit < 0 {
 		return ""
 	}
-	if !declaredBodyIsText(contentType) || declaredBodyCharset(s, contentType) != "" {
+	if !bodyIsText(s, contentType) || declaredBodyCharset(s, contentType) != "" {
 		return s[:limit]
 	}
 	return TrimToRuneBoundary(s, limit)

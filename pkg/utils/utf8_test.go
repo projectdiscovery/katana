@@ -122,6 +122,12 @@ func TestTrimCappedBodyLeavesBinaryAlone(t *testing.T) {
 	require.Equal(t, body, TrimCappedBody(body, "application/octet-stream"))
 	require.Equal(t, body, TrimCappedBody(body, "image/png"))
 
-	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3rest", 4, "application/octet-stream"))
-	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3rest", 4, "image/png"))
+	// a complete character across the limit is what the guard has to keep
+	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3\xa9rest", 4, "application/octet-stream"))
+	require.Equal(t, "caf\xc3", TrimCappedBodyToLimit("caf\xc3\xa9rest", 4, "image/png"))
+
+	// an untyped body that sniffs as binary keeps its bytes too
+	nul := []byte("A\x00\xc3")
+	require.Equal(t, nul, TrimCappedBody(nul, ""))
+	require.Equal(t, "A\x00\xc3", TrimCappedBodyToLimit("A\x00\xc3\xa9Z", 3, ""))
 }
