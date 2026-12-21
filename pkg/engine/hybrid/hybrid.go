@@ -325,19 +325,26 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 	if len(agents) <= 1 {
 		for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
 			if crawlSession.Ctx.Err() != nil {
-				crawlSession.Queue.DoneItem(item)
+				crawlSession.Queue.Done()
 				return crawlSession.Err()
 			}
+			requested := true
 			if req, inScope, ok := c.AcceptRequest(crawlSession, item); ok {
 				if utils.IsWebSocketURL(req.URL) {
 					if inScope {
 						c.Output(req, nil, nil)
 					}
 				} else {
-					c.visit(crawlSession, req, inScope, doRequest)
+					requested = c.visit(crawlSession, req, inScope, doRequest)
 				}
 			}
-			crawlSession.Queue.DoneItem(item)
+			if requested {
+				crawlSession.Queue.DoneItem(item)
+			} else {
+				// Done alone keeps an unfetched request active so a checkpoint
+				// still reports it as pending.
+				crawlSession.Queue.Done()
+			}
 		}
 		return nil
 	}
@@ -359,7 +366,7 @@ func (c *Crawler) Do(crawlSession *common.CrawlSession, doRequest common.DoReque
 func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.DoRequestFunc, browserCh chan *rod.Browser, wg *sizedwaitgroup.SizedWaitGroup) {
 	for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
 		if ctxErr := crawlSession.Ctx.Err(); ctxErr != nil {
-			crawlSession.Queue.DoneItem(item)
+			crawlSession.Queue.Done()
 			break
 		}
 
@@ -378,7 +385,16 @@ func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.Do
 		wg.Add()
 		go func(req *navigation.Request, inScope bool) {
 			defer wg.Done()
-			defer crawlSession.Queue.DoneItem(item)
+			requested := false
+			defer func() {
+				if requested {
+					crawlSession.Queue.DoneItem(item)
+				} else {
+					// Done alone keeps an unfetched request active so a
+					// checkpoint still reports it as pending.
+					crawlSession.Queue.Done()
+				}
+			}()
 
 			select {
 			case <-crawlSession.Ctx.Done():
@@ -388,14 +404,16 @@ func (c *Crawler) consume(crawlSession *common.CrawlSession, doRequest common.Do
 
 				session := crawlSession.Clone()
 				session.Browser = browser
-				c.visit(session, req, inScope, doRequest)
+				requested = c.visit(session, req, inScope, doRequest)
 			}
 		}(req, inScope)
 	}
 }
 
-// visit requests one page and enqueues its links.
-func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Request, inScope bool, doRequest common.DoRequestFunc) {
+// visit requests one page and enqueues its links. It reports whether the
+// request was made, so a request dropped before it was sent stays tracked as
+// pending for a checkpoint.
+func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Request, inScope bool, doRequest common.DoRequestFunc) bool {
 	// Race Take() against the session context so the loop doesn't
 	// block on a limiter tick when the crawl has been cancelled.
 	//
@@ -405,7 +423,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	// called by CrawlerOptions.Close(). The leak is bounded by
 	// Close() and acceptable.
 	if crawlSession.Ctx.Err() != nil {
-		return
+		return false
 	}
 	reqHost := common.RequestHost(req.URL, crawlSession.Hostname)
 	takeDone := make(chan struct{})
@@ -415,19 +433,19 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}()
 	select {
 	case <-crawlSession.Ctx.Done():
-		return
+		return false
 	case <-takeDone:
 	}
 	c.ApplyBackoff(reqHost)
 
 	if crawlSession.Ctx.Err() != nil {
-		return
+		return false
 	}
 
 	if c.Options.Options.Delay > 0 {
 		select {
 		case <-crawlSession.Ctx.Done():
-			return
+			return false
 		case <-time.After(time.Duration(c.Options.Options.Delay) * time.Second):
 		}
 	}
@@ -435,7 +453,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	if c.Options.Options.MaxDomainPages > 0 {
 		counter := c.DomainCounter(crawlSession.Hostname)
 		if counter.Add(1) > int64(c.Options.Options.MaxDomainPages) {
-			return
+			return false
 		}
 	}
 
@@ -454,7 +472,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	}
 
 	if resp != nil && c.StopForBlock(resp.Resp, req.URL) {
-		return
+		return true
 	}
 	if err != nil {
 		gologger.Warning().Msgf("Could not request seed URL %s: %s\n", req.URL, err)
@@ -465,18 +483,19 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 			Error:     err.Error(),
 		}
 		_ = c.Options.OutputWriter.WriteErr(outputError)
-		return
+		return true
 	}
 	if resp == nil || resp.Resp == nil || resp.Reader == nil {
-		return
+		return true
 	}
 	if c.Options.Options.DisableRedirects && resp.IsRedirect() {
-		return
+		return true
 	}
 
 	navigationRequests := c.Options.Parser.ParseResponse(resp)
 	c.ObservePage(crawlSession, navigationRequests)
 	c.Enqueue(crawlSession.Queue, navigationRequests...)
+	return true
 }
 
 // buildChromeLauncher builds a new chrome launcher instance

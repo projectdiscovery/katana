@@ -2,6 +2,7 @@ package hybrid
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/rod"
+	"github.com/remeh/sizedwaitgroup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,4 +170,274 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 			require.Empty(t, state.Pending, "a checkpoint should not report finished requests as pending")
 		})
 	}
+}
+
+func waitForTrackedActive(t *testing.T, snapshot func() ([]interface{}, []interface{}), count int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, active := snapshot()
+		if len(active) == count {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tracked queue never reached %d active items, last count %d", count, len(active))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A request cancelled while it waits to be fetched is unfinished: a checkpoint
+// has to keep it pending so a resumed crawl still requests it.
+func TestDoKeepsCancelledRequestPendingInCheckpoint(t *testing.T) {
+	for _, agents := range []int{1, 3} {
+		t.Run(map[int]string{1: "single", 3: "agents"}[agents], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			opts := hookTestOptions(nil)
+			opts.Context = ctx
+			opts.Timeout = 5
+			opts.MaxDepth = 2
+			opts.Delay = 1
+			options, err := types.NewCrawlerOptions(opts)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = options.Close() })
+
+			shared, err := common.NewShared(options)
+			require.NoError(t, err)
+			shared.EnableCheckpoint()
+
+			c := &Crawler{Shared: shared}
+			for i := 0; i < agents; i++ {
+				c.agents = append(c.agents, &browserAgent{browser: &rod.Browser{}})
+			}
+			session, err := c.NewCrawlSessionWithURL("http://example.test/")
+			require.NoError(t, err)
+			defer session.CancelFunc()
+
+			var mu sync.Mutex
+			var requested []string
+			doRequest := func(s *common.CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+				mu.Lock()
+				requested = append(requested, req.URL)
+				mu.Unlock()
+				return nil, nil
+			}
+
+			done := make(chan struct{})
+			go func() {
+				_ = c.Do(session, doRequest)
+				close(done)
+			}()
+			waitForTrackedActive(t, session.Queue.Snapshot, 1)
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("crawl did not stop after cancellation")
+			}
+
+			mu.Lock()
+			require.Empty(t, requested, "the cancelled request must not be fetched")
+			mu.Unlock()
+			state := shared.Checkpoint()["http://example.test/"]
+			require.NotNil(t, state)
+			var pending []string
+			for _, r := range state.Pending {
+				pending = append(pending, r.URL)
+			}
+			require.Contains(t, pending, "http://example.test/", "a request cancelled before it was made must stay pending")
+		})
+	}
+}
+
+func TestDoKeepsPageLimitSkippedRequestPendingInCheckpoint(t *testing.T) {
+	opts := hookTestOptions(nil)
+	opts.Timeout = 5
+	opts.MaxDepth = 2
+	opts.MaxDomainPages = 1
+	options, err := types.NewCrawlerOptions(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	shared, err := common.NewShared(options)
+	require.NoError(t, err)
+	shared.EnableCheckpoint()
+
+	c := &Crawler{Shared: shared}
+	session, err := c.NewCrawlSessionWithURL("http://example.test/")
+	require.NoError(t, err)
+	defer session.CancelFunc()
+	session.Queue.Push(&navigation.Request{
+		Method:         http.MethodGet,
+		URL:            "http://example.test/second",
+		Depth:          1,
+		RootHostname:   "example.test",
+		SkipValidation: true,
+	}, 1)
+
+	var mu sync.Mutex
+	var requested []string
+	doRequest := func(s *common.CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+		mu.Lock()
+		requested = append(requested, req.URL)
+		mu.Unlock()
+		httpReq, _ := http.NewRequest(http.MethodGet, req.URL, nil)
+		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(nil))
+		return &navigation.Response{
+			Resp:         &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}}, Request: httpReq},
+			Reader:       reader,
+			StatusCode:   http.StatusOK,
+			Depth:        req.Depth + 1,
+			RootHostname: s.Hostname,
+		}, nil
+	}
+
+	require.NoError(t, c.Do(session, doRequest))
+	mu.Lock()
+	require.Len(t, requested, 1)
+	requestedURL := requested[0]
+	mu.Unlock()
+
+	state := shared.Checkpoint()["http://example.test/"]
+	require.NotNil(t, state)
+	require.Len(t, state.Pending, 1, "the request skipped by the page limit must stay pending")
+	require.NotEqual(t, requestedURL, state.Pending[0].URL)
+}
+
+func TestDoKeepsRateLimitedRequestPendingInCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := hookTestOptions(nil)
+	opts.Context = ctx
+	opts.Timeout = 5
+	opts.MaxDepth = 2
+	opts.HostRateLimit = 1
+	opts.RateLimit = 0
+	options, err := types.NewCrawlerOptions(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	shared, err := common.NewShared(options)
+	require.NoError(t, err)
+	shared.EnableCheckpoint()
+
+	c := &Crawler{Shared: shared}
+	session, err := c.NewCrawlSessionWithURL("http://example.test/")
+	require.NoError(t, err)
+	defer session.CancelFunc()
+	session.Queue.Push(&navigation.Request{
+		Method:         http.MethodGet,
+		URL:            "http://example.test/second",
+		Depth:          1,
+		RootHostname:   "example.test",
+		SkipValidation: true,
+	}, 1)
+
+	var mu sync.Mutex
+	var requested []string
+	doRequest := func(s *common.CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+		mu.Lock()
+		requested = append(requested, req.URL)
+		mu.Unlock()
+		return nil, nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = c.Do(session, doRequest)
+		close(done)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		first := ""
+		if len(requested) == 1 {
+			first = requested[0]
+		}
+		requestedCount := len(requested)
+		mu.Unlock()
+		_, active := session.Queue.Snapshot()
+		if requestedCount == 1 && len(active) == 1 {
+			if req, ok := active[0].(*navigation.Request); ok && req.URL != first {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the second request never waited on the rate limit, requested %d active %d", requestedCount, len(active))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("crawl did not stop after cancellation")
+	}
+
+	mu.Lock()
+	require.Len(t, requested, 1, "the rate-limited request must not be fetched")
+	requestedURL := requested[0]
+	mu.Unlock()
+	state := shared.Checkpoint()["http://example.test/"]
+	require.NotNil(t, state)
+	require.Len(t, state.Pending, 1, "the request cancelled while waiting on the rate limit must stay pending")
+	require.NotEqual(t, requestedURL, state.Pending[0].URL)
+}
+
+func TestConsumeKeepsCancelledBrowserWaitPendingInCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := hookTestOptions(nil)
+	opts.Context = ctx
+	opts.Timeout = 5
+	opts.MaxDepth = 2
+	options, err := types.NewCrawlerOptions(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	shared, err := common.NewShared(options)
+	require.NoError(t, err)
+	shared.EnableCheckpoint()
+
+	c := &Crawler{Shared: shared}
+	session, err := c.NewCrawlSessionWithURL("http://example.test/")
+	require.NoError(t, err)
+	defer session.CancelFunc()
+
+	var mu sync.Mutex
+	var requested []string
+	doRequest := func(s *common.CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+		mu.Lock()
+		requested = append(requested, req.URL)
+		mu.Unlock()
+		return nil, nil
+	}
+
+	browserCh := make(chan *rod.Browser, 1)
+	wg := sizedwaitgroup.New(1)
+	consumeDone := make(chan struct{})
+	go func() {
+		c.consume(session, doRequest, browserCh, &wg)
+		close(consumeDone)
+	}()
+	waitForTrackedActive(t, session.Queue.Snapshot, 1)
+	cancel()
+	select {
+	case <-consumeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("consume did not stop after cancellation")
+	}
+	wg.Wait()
+
+	mu.Lock()
+	require.Empty(t, requested, "the request waiting for a browser must not be fetched")
+	mu.Unlock()
+	state := shared.Checkpoint()["http://example.test/"]
+	require.NotNil(t, state)
+	var pending []string
+	for _, r := range state.Pending {
+		pending = append(pending, r.URL)
+	}
+	require.Contains(t, pending, "http://example.test/", "a request cancelled while waiting for a browser must stay pending")
 }
