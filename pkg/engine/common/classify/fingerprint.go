@@ -141,7 +141,7 @@ func visibleText(body string) string {
 // stripElement removes every occurrence of an element and its content.
 func stripElement(body, tag string) string {
 	var builder strings.Builder
-	lower := strings.ToLower(body)
+	lower := lowerASCII(body)
 	offset := 0
 	for {
 		open := strings.Index(lower[offset:], "<"+tag)
@@ -172,6 +172,22 @@ func stripElement(body, tag string) string {
 	}
 	builder.WriteString(body[offset:])
 	return builder.String()
+}
+
+// lowerASCII folds the ASCII letters of s to lower case and leaves every other
+// byte alone, so an offset found in the result is an offset in s.
+//
+// strings.ToLower cannot be used for that: a character whose lower case takes
+// more bytes (Ⱥ becomes ⱥ) makes the folded string longer, and slicing s at an
+// offset past its end panics on the page that carries it.
+func lowerASCII(s string) string {
+	lower := []byte(s)
+	for i, char := range lower {
+		if char >= 'A' && char <= 'Z' {
+			lower[i] = char + ('a' - 'A')
+		}
+	}
+	return string(lower)
 }
 
 // stripTags removes every tag, leaving the text between them.
