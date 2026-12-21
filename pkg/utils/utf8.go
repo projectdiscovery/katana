@@ -45,6 +45,33 @@ func TrimIncompleteRune(s string) string {
 	return s[:len(s)-drop]
 }
 
+// TrimCappedBody drops a character a byte cap cut in half from a body read to
+// a byte limit. A body in another charset is left as it is: a lone high byte at
+// the end is a whole character there (latin-1's "caf\xe9"), and dropping it
+// would lose the last character of the page.
+func TrimCappedBody(body []byte, contentType string) []byte {
+	if len(body) == 0 || TextBodyCharset(string(body), contentType) != "" {
+		return body
+	}
+	return []byte(TrimIncompleteRune(string(body)))
+}
+
+// TrimCappedBodyToLimit returns s cut to at most limit bytes. A body in another
+// charset is cut at the limit as it is, because a byte there is a character;
+// a UTF-8 body is cut without splitting a character.
+func TrimCappedBodyToLimit(s string, limit int, contentType string) string {
+	if limit >= len(s) {
+		return s
+	}
+	if limit < 0 {
+		return ""
+	}
+	if TextBodyCharset(s, contentType) != "" {
+		return s[:limit]
+	}
+	return TrimToRuneBoundary(s, limit)
+}
+
 // tornRuneTail reports how many bytes at the end of s belong to a UTF-8
 // character the cut left incomplete. It is the one place that tail is read:
 // TrimIncompleteRune writes a body out with it, and trimPartialRune in

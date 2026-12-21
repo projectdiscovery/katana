@@ -409,12 +409,18 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 		return
 	}
 	response := *result.Response
+	// A body in another charset is cut at the limit as it is: its last byte is
+	// a whole character there, and backing off would drop it.
+	contentType := ""
+	if response.Resp != nil {
+		contentType = response.Resp.Header.Get("Content-Type")
+	}
 	changed := false
 	if len(response.Body) > maxBodySize {
-		response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		response.Body = utils.TrimCappedBodyToLimit(response.Body, maxBodySize, contentType)
 		changed = true
 	}
-	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+	if raw, cut := capRawBody(response.Raw, maxBodySize, contentType); cut {
 		response.Raw = raw
 		changed = true
 	}
@@ -426,7 +432,7 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 
 // capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
 // leaving the status line and headers whole.
-func capRawBody(raw string, maxBodySize int) (string, bool) {
+func capRawBody(raw string, maxBodySize int, contentType string) (string, bool) {
 	if raw == "" {
 		return raw, false
 	}
@@ -439,7 +445,7 @@ func capRawBody(raw string, maxBodySize int) (string, bool) {
 	if len(raw)-bodyStart <= maxBodySize {
 		return raw, false
 	}
-	return raw[:bodyStart] + utils.TrimToRuneBoundary(raw[bodyStart:], maxBodySize), true
+	return raw[:bodyStart] + utils.TrimCappedBodyToLimit(raw[bodyStart:], maxBodySize, contentType), true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -915,9 +921,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
-		// only a body the limit cut can end inside a character
+		// only a body the limit cut can end inside a character, and a body in
+		// another charset is left alone: its last byte is a whole character there
 		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
-			body = []byte(utils.TrimIncompleteRune(string(body)))
+			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
 		}
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string

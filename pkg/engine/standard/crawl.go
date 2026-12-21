@@ -102,9 +102,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		return response, err
 	}
 	// The read stops wherever the limit falls, which can be inside a character.
-	// A body shorter than the limit was read whole, so it is left as it is.
+	// A body shorter than the limit was read whole, so it is left as it is, and
+	// a body in another charset is left alone too: its last byte is a whole
+	// character there, and the decode below is what reads it.
 	if int64(len(data)) == int64(c.Options.Options.BodyReadSize) {
-		data = []byte(utils.TrimIncompleteRune(string(data)))
+		data = utils.TrimCappedBody(data, resp.Header.Get("Content-Type"))
 	}
 
 	// The text a page is read as is the body decoded with the charset it

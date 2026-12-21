@@ -70,3 +70,26 @@ func TestTrimToRuneBoundaryKeepsACompleteCharacterAtTheCut(t *testing.T) {
 	require.Equal(t, "A", TrimToRuneBoundary("A\x89B", 1), "the stray byte is not part of A")
 	require.Equal(t, "A\x89", TrimToRuneBoundary("A\x89B", 2), "the stray byte is kept when the cut is past it")
 }
+
+// A byte cap is a byte count, and a lone high byte at the end of a body is a
+// whole character in a charset that uses one byte per character. Trimming it as
+// a torn UTF-8 character loses the last character of the page.
+func TestTrimCappedBodyLeavesAnotherCharsetAlone(t *testing.T) {
+	latin1 := []byte("caf\xe9")
+	require.Equal(t, latin1, TrimCappedBody(latin1, "text/html; charset=iso-8859-1"))
+
+	// a body read as UTF-8 still loses a character the cut left in half
+	torn := []byte("caf\xc3")
+	require.Equal(t, []byte("caf"), TrimCappedBody(torn, "text/html; charset=utf-8"))
+}
+
+func TestTrimCappedBodyToLimitLeavesAnotherCharsetAlone(t *testing.T) {
+	// 0xe9 is the last byte kept, and the byte after it is a continuation byte,
+	// so a UTF-8 reading backs off and drops the 0xe9 as well.
+	body := "caf\xe9\x80rest"
+	require.Equal(t, "caf\xe9", TrimCappedBodyToLimit(body, 4, "text/html; charset=iso-8859-1"))
+
+	// the same cut on a UTF-8 body still stops before the split character
+	utf8Body := "caf\xc3\xa9rest"
+	require.Equal(t, "caf", TrimCappedBodyToLimit(utf8Body, 4, "text/html; charset=utf-8"))
+}
