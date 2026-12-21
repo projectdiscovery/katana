@@ -1226,7 +1226,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
 			if wsdlOnly {
-				navigationRequests = wsdlProbes(navigationRequests)
+				navigationRequests = wsdlProbes(navigationRequests, req.URL)
 			}
 			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
@@ -1237,8 +1237,14 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 }
 
 // wsdlProbes keeps the requests that ask a service for its WSDL, which is the
-// only request an error document of a .asmx or .svc URL still carries.
-func wsdlProbes(requests []*navigation.Request) []*navigation.Request {
+// only request an error document of a .asmx or .svc URL still carries. Only the
+// probe for the URL that was requested is kept: an error body's own link to
+// another path or another host with ?wsdl is not this service's probe.
+func wsdlProbes(requests []*navigation.Request, requestURL string) []*navigation.Request {
+	service, err := url.Parse(requestURL)
+	if err != nil {
+		return nil
+	}
 	kept := make([]*navigation.Request, 0, len(requests))
 	for _, nr := range requests {
 		if nr == nil {
@@ -1248,11 +1254,23 @@ func wsdlProbes(requests []*navigation.Request) []*navigation.Request {
 		if err != nil {
 			continue
 		}
-		if _, ok := parsed.Query()["wsdl"]; ok {
-			kept = append(kept, nr)
+		if _, ok := parsed.Query()["wsdl"]; !ok {
+			continue
 		}
+		if !sameService(parsed, service) {
+			continue
+		}
+		kept = append(kept, nr)
 	}
 	return kept
+}
+
+// sameService reports whether u addresses the service the response came from:
+// the same scheme, host and path.
+func sameService(u, service *url.URL) bool {
+	return strings.EqualFold(u.Scheme, service.Scheme) &&
+		strings.EqualFold(u.Host, service.Host) &&
+		u.EscapedPath() == service.EscapedPath()
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

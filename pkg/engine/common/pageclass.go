@@ -61,11 +61,14 @@ func (s *Shared) PageParsePlan(req *navigation.Request, resp *navigation.Respons
 		resp.SkipForms = true
 		resp.Forms = nil
 	}
-	if !verdict.SkipParse() {
-		return false, false
-	}
+	// An unqueried service is asked for its WSDL whatever the page says: the
+	// probe is built from the URL, so a 200 service page gets it too, and the
+	// body's own links are not part of what the crawl found.
 	if isUnqueriedService(resp) {
 		return true, true
+	}
+	if !verdict.SkipParse() {
+		return false, false
 	}
 	return true, false
 }
