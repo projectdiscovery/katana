@@ -886,6 +886,6 @@ func TestLoginFormPresentOnUnreadablePage(t *testing.T) {
 	submitted := forms[0]
 	require.True(t, loginFormPresent(page, submitted))
 
-	require.NoError(t, page.Page.Close())
+	require.NoError(t, page.Close())
 	require.True(t, loginFormPresent(page, submitted), "a read error is not proof the form is gone")
 }
