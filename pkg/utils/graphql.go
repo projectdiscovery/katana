@@ -306,9 +306,9 @@ func topLevelQueryName(syntax string) (string, bool) {
 	for _, loc := range graphqlQueryRegex.FindAllStringSubmatchIndex(syntax, -1) {
 		for ; pos < loc[0]; pos++ {
 			switch syntax[pos] {
-			case '{':
+			case '{', '(', '[':
 				depth++
-			case '}':
+			case '}', ')', ']':
 				depth--
 			}
 		}
@@ -331,9 +331,9 @@ func graphqlFragmentDefinitions(text, syntax string) []graphqlFragmentDefinition
 		}
 		for ; pos < loc[0]; pos++ {
 			switch syntax[pos] {
-			case '{':
+			case '{', '(', '[':
 				depth++
-			case '}':
+			case '}', ')', ']':
 				depth--
 			}
 		}

@@ -122,6 +122,16 @@ func TestGraphQLOperationsDecodedOperationName(t *testing.T) {
 	require.Equal(t, "query Qx { a } mutation Q { b }", operations[0].Query)
 }
 
+func TestGraphQLOperationsDirectiveArguments(t *testing.T) {
+	const doc = "fragment F on Query @d(arg: [query Q]) { id } query Real { ...F } mutation Q { b }"
+	operations := GraphQLOperations(`q("` + doc + `")`)
+	require.Len(t, operations, 1)
+	require.Equal(t, "Real", operations[0].Name)
+
+	const frag = "query Real @d(arg: [fragment G on T { x }]) { ...G }"
+	require.Empty(t, graphqlFragmentDefinitions(frag, frag))
+}
+
 func TestGraphQLOperationsNestedFragmentDefinitions(t *testing.T) {
 	const nested = "fragment Outer on U { fragment Inner on U { id } }"
 	defs := graphqlFragmentDefinitions(nested, nested)
