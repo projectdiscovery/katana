@@ -1403,7 +1403,7 @@ func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*n
 		return
 	}
 
-	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
+	endpointsItems := utils.ExtractRelativeEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
@@ -1503,6 +1503,103 @@ func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, lit
 		return origin + scriptDir + file
 	}
 	return ""
+}
+
+// viteDeps reads the __vite__mapDeps lists of a JavaScript response and the
+// app base they resolve against. ok is false when the base cannot be told
+// from the bundle path; the lists are then left to the ordinary parsers.
+func viteDeps(resp *navigation.Response) (base string, deps []string, spans [][2]int, ok bool) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return "", nil, nil, false
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return "", nil, nil, false
+	}
+	deps, spans = utils.ViteMapDeps(resp.Body)
+	// the escaped path, so a %23 in a folder name stays a path character
+	base, ok = viteBase(resp.Resp.Request.URL.EscapedPath(), deps)
+	return base, deps, spans, ok
+}
+
+// withoutViteDeps blanks the __vite__mapDeps lists viteMapDepsParser places,
+// as their base-relative entries read against the bundle's folder are wrong.
+// Equal strings elsewhere in the body are kept.
+func withoutViteDeps(resp *navigation.Response) string {
+	_, _, spans, ok := viteDeps(resp)
+	if !ok {
+		return resp.Body
+	}
+	body := []byte(resp.Body)
+	for _, span := range spans {
+		for i := span[0]; i < span[1]; i++ {
+			body[i] = ' '
+		}
+	}
+	return string(body)
+}
+
+// viteMapDepsParser queues the files a Vite bundle lists in __vite__mapDeps.
+func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	base, deps, _, ok := viteDeps(resp)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	seen := make(map[string]struct{}, len(deps))
+	for _, dep := range deps {
+		target := dep
+		if utils.IsBaseRelativeViteDep(dep) {
+			target = base + dep
+		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "vite-mapdeps", resp))
+	}
+	return
+}
+
+// viteBase finds the app base from the bundle's own path: a bundle in
+// /docs/assets/chunks/ listing assets/chunks/x.js means a base of /docs/.
+// Entries that point to different bases leave it unknown.
+func viteBase(scriptPath string, deps []string) (string, bool) {
+	scriptDir := scriptPath[:strings.LastIndex(scriptPath, "/")+1]
+	base := ""
+	for _, dep := range deps {
+		i := strings.LastIndex(dep, "/")
+		if i < 0 || !utils.IsBaseRelativeViteDep(dep) {
+			continue
+		}
+		depDir := dep[:i+1]
+		if !strings.HasSuffix(scriptDir, "/"+depDir) {
+			// A bundle can sit outside the chunk folder it lists, for example
+			// assets/index.js listing assets/chunks/a.js. Match the leading
+			// folder both paths share under the app base.
+			matched := ""
+			for end := 0; end < len(depDir); {
+				slash := strings.IndexByte(depDir[end:], '/')
+				if slash < 0 {
+					break
+				}
+				end += slash + 1
+				if strings.HasSuffix(scriptDir, "/"+depDir[:end]) {
+					matched = depDir[:end]
+				}
+			}
+			if matched == "" {
+				continue
+			}
+			depDir = matched
+		}
+		candidate := strings.TrimSuffix(scriptDir, depDir)
+		if base != "" && base != candidate {
+			return "", false
+		}
+		base = candidate
+	}
+	return base, base != ""
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its
@@ -1687,7 +1784,7 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 
-	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
+	endpoints := utils.ExtractBodyEndpoints(withoutViteDeps(resp))
 	for _, item := range endpoints {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}
