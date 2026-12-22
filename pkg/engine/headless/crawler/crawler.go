@@ -1256,10 +1256,13 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	if err := page.WaitPageLoadHeurisitics(); err != nil {
 		return err
 	}
-	if !hasPasswordField(page) {
+	// another password form on the target, such as a change-password page, is
+	// no sign of a rejected login: only the form that was submitted is
+	forms, formsErr := page.GetAllForms()
+	if formsErr != nil || !loginFormListed(forms, nil, submittedForm) {
 		return nil
 	}
-	// the reloaded page still shows a login form
+	// the reloaded page still lists the submitted login form
 	if !sameStateURL(target, pageURL) {
 		// the app sent the target to its login page again, so the form that
 		// vanished was a rejection page, not a session: stop sending the password
