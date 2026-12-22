@@ -3,6 +3,7 @@ package crawler
 import (
 	"testing"
 
+	"github.com/happyhackingspace/dit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -157,4 +158,28 @@ func TestCanSignInStaysOnLoginHostUntilRejected(t *testing.T) {
 
 	c.loginRejected = true
 	require.False(t, c.canSignIn("https://app.example.com/login"), "rejected credentials are not sent again")
+}
+
+func TestLoginFormForMatchesFieldsAcrossTemplateForms(t *testing.T) {
+	templateForm := &types.HTMLForm{
+		ID: "template-login",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "tpl_email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "tpl_password"}},
+		},
+	}
+	loginForm := &types.HTMLForm{
+		ID: "login",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "password"}},
+		},
+	}
+	forms := []*types.HTMLForm{templateForm, loginForm}
+
+	login := dit.FormResult{Type: "login", Fields: map[string]string{"email": "username", "password": "password"}}
+	require.Same(t, loginForm, loginFormFor(login, forms), "the browser form is matched by field names, not index")
+
+	missing := dit.FormResult{Type: "login", Fields: map[string]string{"other": "username"}}
+	require.Nil(t, loginFormFor(missing, forms), "a form whose fields are absent is not matched")
 }

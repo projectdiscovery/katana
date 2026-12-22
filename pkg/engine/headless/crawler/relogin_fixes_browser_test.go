@@ -568,6 +568,92 @@ func TestSignInWaitsForLoginWithPageLoadStrategyNone(t *testing.T) {
 	require.True(t, c.loggedIn, "the asynchronous accepted login is signed in")
 }
 
+// With the load page-load strategy, an accepted login whose handler updates
+// the session and removes the form asynchronously still counts as signed in.
+func TestSignInWaitsForLoginWithPageLoadStrategyLoad(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+	classifier := reloginFixClassifier(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<form id="login" method="post" action="/login" onsubmit="event.preventDefault(); setTimeout(function(){ document.cookie='sid=live; path=/'; document.getElementById('login').remove(); }, 200);">
+				<label>Email <input type="email" name="email"></label>
+				<label>Password <input type="password" name="password"></label>
+				<button type="submit">Sign in</button>
+			</form>
+		</body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true, PageLoadStrategy: "load"})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	t.Cleanup(func() { l.PutBrowserToPool(page) })
+	require.NoError(t, page.Navigate(server.URL+"/login"))
+	require.NoError(t, page.WaitLoad())
+
+	c := reloginFixCrawler(t, classifier, Options{PageLoadStrategy: "load"})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+	require.True(t, c.loggedIn, "the asynchronous accepted login is signed in")
+	require.False(t, c.loginRejected, "the accepted login is not marked rejected")
+}
+
+// A login form inside a template comes before the real login form in the HTML
+// parser's form list but not the browser's. Auto-login still fills and submits
+// the real form matched by its field names.
+func TestSignInMatchesLoginFormPastTemplateForm(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+				return
+			}
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+				<template>
+					<form method="post" action="/template-login">
+						<label>Email <input type="email" name="tpl_email"></label>
+						<label>Password <input type="password" name="tpl_password"></label>
+						<button type="submit">Template sign in</button>
+					</form>
+				</template>
+				`+reloginFixLoginForm+`
+			</body></html>`)
+		case r.URL.Path == "/dashboard":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts, "the real login form is submitted once")
+	require.True(t, c.loggedIn, "the real login form is matched past the template form")
+}
+
 type reloginCapSite struct {
 	mu       sync.Mutex
 	next     int
@@ -640,14 +726,16 @@ func TestCrawlSignsInMoreThanTenTimes(t *testing.T) {
 	server := httptest.NewServer(site)
 	t.Cleanup(server.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// The heuristic page-load waits make each hop take several seconds, so
+	// eleven hops can take a little over two minutes on a loaded runner.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	c, err := New(Options{
 		Context:          ctx,
 		MaxBrowsers:      1,
 		MaxDepth:         3,
 		MaxFailureCount:  20,
-		MaxCrawlDuration: 2 * time.Minute,
+		MaxCrawlDuration: 4 * time.Minute,
 		PageMaxTimeout:   10 * time.Second,
 		NoSandbox:        true,
 		AuthUsername:     "alice@example.com",

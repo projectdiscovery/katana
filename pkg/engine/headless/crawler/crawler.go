@@ -1209,9 +1209,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		return nil
 	}
 	_ = page.WaitPageLoadHeurisitics()
-	if c.options.PageLoadStrategy == "none" {
-		c.waitForLoginResult(page)
-	}
+	c.waitForLoginResult(page)
 	if hasPasswordField(page) {
 		c.markLoginRejected()
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
@@ -1250,7 +1248,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 }
 
 // waitForLoginResult gives an asynchronous login handler time to replace the
-// login form when the page load strategy does not wait for it.
+// login form before the crawl judges whether sign-in worked.
 func (c *Crawler) waitForLoginResult(page *browser.BrowserPage) {
 	timeout := 2 * time.Second
 	if c.options.PageMaxTimeout > 0 && c.options.PageMaxTimeout < timeout {
@@ -1303,8 +1301,12 @@ func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, h
 		return false, nil
 	}
 
-	for index, form := range pageResult.Forms {
-		if form.Type != "login" || index >= len(forms) {
+	for _, form := range pageResult.Forms {
+		if form.Type != "login" {
+			continue
+		}
+		htmlForm := loginFormFor(form, forms)
+		if htmlForm == nil {
 			continue
 		}
 
@@ -1316,7 +1318,6 @@ func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, h
 			slog.String("url", pageURL),
 		)
 
-		htmlForm := forms[index]
 		filled := false
 		for fieldName, fieldType := range form.Fields {
 			var value string
@@ -1353,6 +1354,38 @@ func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, h
 		}
 	}
 	return false, nil
+}
+
+// loginFormFor returns the browser form whose fields match the form the HTML
+// classifier found. Index pairing fails when the parser sees a form inside
+// <template>, which the browser does not include in document.querySelectorAll,
+// and when the browser appends div.form pseudoforms after the real forms.
+func loginFormFor(form dit.FormResult, forms []*types.HTMLForm) *types.HTMLForm {
+	if len(form.Fields) == 0 {
+		return nil
+	}
+	for _, candidate := range forms {
+		if candidate != nil && formHasFields(candidate, form.Fields) {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func formHasFields(form *types.HTMLForm, fields map[string]string) bool {
+	for name := range fields {
+		found := false
+		for _, field := range form.Elements {
+			if field != nil && field.Attributes["name"] == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // loginField returns the input fieldName in form, so a page with another form
