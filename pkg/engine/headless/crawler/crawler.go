@@ -1256,7 +1256,8 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 // submitted login form before the crawl judges whether sign-in worked.
 func (c *Crawler) waitForLoginResult(page *browser.BrowserPage, submitted *types.HTMLForm) {
 	timeout := 2 * time.Second
-	if c.options.PageMaxTimeout > 0 && c.options.PageMaxTimeout < timeout {
+	// a slow login handler is judged by the page, up to the page timeout
+	if c.options.PageMaxTimeout > timeout {
 		timeout = c.options.PageMaxTimeout
 	}
 	deadline := time.Now().Add(timeout)

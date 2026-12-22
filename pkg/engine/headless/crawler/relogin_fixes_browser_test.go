@@ -834,6 +834,42 @@ func TestCrawlSignsInMoreThanTenTimes(t *testing.T) {
 	require.Greater(t, site.logins, 10, "the crawl signs in again beyond ten attempts")
 }
 
+// A login handler slower than two seconds is waited for: the result is read
+// from the page, not from a fixed delay.
+func TestSignInWaitsForSlowLoginResult(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	authenticated := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			time.Sleep(3 * time.Second)
+			mu.Lock()
+			authenticated = true
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{PageMaxTimeout: 15 * time.Second})
+	require.NoError(t, c.signIn(context.Background(), page, &types.Action{}, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, authenticated)
+	loggedIn, rejected, _ := c.loginState()
+	require.True(t, loggedIn, "a slow accepted login is signed in")
+	require.False(t, rejected)
+}
+
 // A page that cannot be read does not confirm the login form is gone, so a
 // read error mid-navigation never counts as an accepted sign-in.
 func TestLoginFormPresentOnUnreadablePage(t *testing.T) {
