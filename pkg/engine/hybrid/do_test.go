@@ -3,6 +3,7 @@ package hybrid
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -440,6 +441,121 @@ func TestConsumeKeepsCancelledBrowserWaitPendingInCheckpoint(t *testing.T) {
 		pending = append(pending, r.URL)
 	}
 	require.Contains(t, pending, "http://example.test/", "a request cancelled while waiting for a browser must stay pending")
+}
+
+func TestDoKeepsEarlyNavigationFailurePendingInCheckpoint(t *testing.T) {
+	hookErr := &earlyNavigationError{err: errors.New("hybrid: BeforeNavigate hook failed")}
+	cases := []struct {
+		name        string
+		err         error
+		cancelInReq bool
+		wantPending bool
+	}{
+		{
+			name:        "before-navigate-hook-error",
+			err:         hookErr,
+			wantPending: true,
+		},
+		{
+			name:        "cancelled-before-navigation",
+			err:         context.Canceled,
+			cancelInReq: true,
+			wantPending: true,
+		},
+		{
+			name:        "cancelled-with-transport-error",
+			err:         errors.New("net::ERR_ABORTED"),
+			cancelInReq: true,
+			wantPending: true,
+		},
+		{
+			name:        "regular-navigation-error",
+			err:         errors.New("net::ERR_CONNECTION_REFUSED"),
+			wantPending: false,
+		},
+	}
+
+	for _, tc := range cases {
+		for _, agents := range []int{1, 3} {
+			t.Run(tc.name+"/"+map[int]string{1: "single", 3: "agents"}[agents], func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				opts := hookTestOptions(nil)
+				opts.Context = ctx
+				opts.Timeout = 5
+				opts.MaxDepth = 2
+				options, err := types.NewCrawlerOptions(opts)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = options.Close() })
+
+				shared, err := common.NewShared(options)
+				require.NoError(t, err)
+				shared.EnableCheckpoint()
+
+				c := &Crawler{Shared: shared}
+				for i := 0; i < agents; i++ {
+					c.agents = append(c.agents, &browserAgent{browser: &rod.Browser{}})
+				}
+				session, err := c.NewCrawlSessionWithURL("http://example.test/")
+				require.NoError(t, err)
+				defer session.CancelFunc()
+
+				doRequest := func(s *common.CrawlSession, req *navigation.Request) (*navigation.Response, error) {
+					if tc.cancelInReq {
+						cancel()
+					}
+					return nil, tc.err
+				}
+
+				_ = c.Do(session, doRequest)
+
+				state := shared.Checkpoint()["http://example.test/"]
+				require.NotNil(t, state)
+				var pending []string
+				for _, r := range state.Pending {
+					pending = append(pending, r.URL)
+				}
+				if tc.wantPending {
+					require.Contains(t, pending, "http://example.test/", "early navigation failure must stay pending for checkpoint resume")
+				} else {
+					require.NotContains(t, pending, "http://example.test/", "post-navigation failure should not remain pending")
+				}
+			})
+		}
+	}
+}
+
+func TestNewSharedEnablesCheckpoint(t *testing.T) {
+	options, err := types.NewCrawlerOptions(hookTestOptions(nil))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	shared, err := newShared(options)
+	require.NoError(t, err)
+	require.NotNil(t, shared.Checkpoint(), "hybrid crawler must checkpoint so -resume keeps pending requests")
+}
+
+func TestNavigateRequestKeepsExpiredTimeoutPending(t *testing.T) {
+	opts := hookTestOptions(nil)
+	opts.Timeout = 0
+	options, err := types.NewCrawlerOptions(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+
+	crawler, err := New(options)
+	if err != nil {
+		t.Skipf("browser unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	session, err := crawler.NewCrawlSessionWithURL("http://example.test/")
+	require.NoError(t, err)
+	defer session.CancelFunc()
+	session.Browser = crawler.browser
+
+	_, err = crawler.navigateRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://example.test/", Depth: 0})
+	var earlyErr *earlyNavigationError
+	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout must keep the request pending")
 }
 
 func TestDoCancelsDuringBackoff(t *testing.T) {
