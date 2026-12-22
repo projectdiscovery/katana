@@ -139,9 +139,20 @@ func TestActionTarget(t *testing.T) {
 	require.Equal(t, "https://app.example/next", c.actionTarget(&types.Action{Type: types.ActionTypeFillForm, Form: form}), "a fill form recovers to its submit target")
 }
 
+func TestOriginOfURL(t *testing.T) {
+	require.Equal(t, "https://app.example.com", originOfURL("https://app.example.com/a?b=1#c"))
+	require.Equal(t, "http://127.0.0.1:8080", originOfURL("http://127.0.0.1:8080/x"))
+	require.Equal(t, "http://[::1]:8080", originOfURL("http://[::1]:8080/x"))
+	require.Empty(t, originOfURL("/relative"))
+	require.Empty(t, originOfURL(""))
+}
+
 func TestCanSignInStaysOnLoginHostUntilRejected(t *testing.T) {
-	c := &Crawler{loggedIn: true, loginHost: "app.example.com"}
+	c := &Crawler{loggedIn: true, loginHost: "https://app.example.com"}
 	require.True(t, c.canSignIn("https://app.example.com/login"))
+	require.True(t, c.canSignIn("https://APP.example.com:443/login"), "the default port is the same origin")
+	require.False(t, c.canSignIn("http://app.example.com/login"), "plain HTTP does not get the credentials")
+	require.False(t, c.canSignIn("https://app.example.com:8443/login"), "another port does not get the credentials")
 	require.False(t, c.canSignIn("https://community.example.com/login"), "another in-scope host does not get the credentials")
 
 	c.loginRejected = true

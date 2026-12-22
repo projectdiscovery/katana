@@ -54,9 +54,9 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
-	// loginHost is the host that established the session. Relogin stays on
-	// that host, so an in-scope form on another subdomain never gets the
-	// credentials.
+	// loginHost is the origin (scheme, host and port) that established the
+	// session. Relogin stays on that origin, so an in-scope form on another
+	// subdomain, port or plain-HTTP URL never gets the credentials.
 	loginHost string
 	// loginRejected stops auto-login after the app rejected the credentials,
 	// so a wrong password is not sent again on every later login page.
@@ -1084,7 +1084,7 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	if auth.SessionStateChanged(before, after) || auth.HasTerminalVisibleAssertion(replaySteps) {
 		c.loggedIn = true
 		if c.loginHost == "" {
-			c.loginHost = hostOfURL(loginURL)
+			c.loginHost = originOfURL(loginURL)
 		}
 		c.logger.Info("Recorded auth flow established an authenticated session")
 		return nil
@@ -1109,10 +1109,10 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 				if auth.SessionStateChanged(before, fallback) {
 					c.loggedIn = true
 					if c.loginHost == "" {
-						c.loginHost = hostOfURL(loginURL)
+						c.loginHost = originOfURL(loginURL)
 						if c.loginHost == "" {
 							if info, infoErr := page.Info(); infoErr == nil {
-								c.loginHost = hostOfURL(info.URL)
+								c.loginHost = originOfURL(info.URL)
 							}
 						}
 					}
@@ -1157,7 +1157,7 @@ func (c *Crawler) canSignIn(pageURL string) bool {
 	if c.loginRejected {
 		return false
 	}
-	if c.loggedIn && c.loginHost != "" && hostOfURL(pageURL) != c.loginHost {
+	if c.loggedIn && c.loginHost != "" && originOfURL(pageURL) != c.loginHost {
 		return false
 	}
 	return true
@@ -1203,7 +1203,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
 	}
 	if c.loginHost == "" {
-		c.loginHost = hostOfURL(pageURL)
+		c.loginHost = originOfURL(pageURL)
 	}
 	c.loggedIn = true
 	target := c.actionTarget(action)
@@ -1262,8 +1262,17 @@ func (c *Crawler) actionTarget(action *types.Action) string {
 }
 
 func hasPasswordField(page *browser.BrowserPage) bool {
-	has, _, err := page.Has(`input[type="password"]`)
-	return err == nil && has
+	// a hidden input, such as a closed login modal, is not a login form
+	elements, err := page.Elements(`input[type="password"]`)
+	if err != nil {
+		return false
+	}
+	for _, element := range elements {
+		if visible, visErr := element.Visible(); visErr == nil && visible {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, html string) (bool, error) {

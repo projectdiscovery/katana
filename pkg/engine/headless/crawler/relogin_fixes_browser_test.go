@@ -449,6 +449,26 @@ func TestSignInRecoversProtectedURLLoginForm(t *testing.T) {
 	}
 }
 
+// A password input hidden in the DOM, such as a closed login modal, is not a
+// login form, so it does not mark an accepted login as rejected.
+func TestHasPasswordFieldIgnoresHiddenInput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/hidden" {
+			_, _ = fmt.Fprint(w, `<html><body><div style="display:none"><input type="password" name="p"></div></body></html>`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `<html><body><input type="password" name="p"></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/hidden")
+	require.False(t, hasPasswordField(page))
+	require.NoError(t, page.Navigate(server.URL+"/visible"))
+	require.NoError(t, page.WaitLoad())
+	require.True(t, hasPasswordField(page))
+}
+
 // A rejected password is submitted once, even when the response re-sets a
 // cookie and leaves the login form on the page.
 func TestSignInDoesNotRetryRejectedPassword(t *testing.T) {
@@ -505,7 +525,7 @@ func TestSignInStaysOnLoginHost(t *testing.T) {
 	page := reloginFixPage(t, server.URL+"/login")
 	c := reloginFixCrawler(t, classifier, Options{})
 	c.loggedIn = true
-	c.loginHost = "app.example.com"
+	c.loginHost = "https://app.example.com"
 
 	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
 

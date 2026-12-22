@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 )
@@ -16,6 +17,27 @@ func hostOfURL(rawURL string) string {
 		return ""
 	}
 	return parsed.Hostname()
+}
+
+// originOfURL returns the scheme, host and port of a URL, or "" when it does
+// not parse or names no host.
+func originOfURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	port := parsed.Port()
+	if (parsed.Scheme == "http" && port == "80") || (parsed.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + host
 }
 
 // navigationTarget returns the URL an action sends the browser to, or "" when
