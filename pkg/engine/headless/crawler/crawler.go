@@ -1233,8 +1233,12 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	// a protected URL can serve the login form and redirect elsewhere after
 	// login, so only the post-login location tells whether target is already
 	// loaded
-	if info, infoErr := page.Info(); infoErr == nil && sameStateURL(info.URL, target) {
-		return nil
+	postLoginURL := ""
+	if info, infoErr := page.Info(); infoErr == nil {
+		if sameStateURL(info.URL, target) {
+			return nil
+		}
+		postLoginURL = info.URL
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1247,6 +1251,28 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		return err
 	}
 	if err := c.navigateWithRetries(ctx, page, target); err != nil {
+		return err
+	}
+	if err := page.WaitPageLoadHeurisitics(); err != nil {
+		return err
+	}
+	if !hasPasswordField(page) {
+		return nil
+	}
+	// the reloaded page still shows a login form
+	if !sameStateURL(target, pageURL) {
+		// the app sent the target to its login page again, so the form that
+		// vanished was a rejection page, not a session: stop sending the password
+		c.markLoginRejected()
+		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
+		return nil
+	}
+	if postLoginURL == "" {
+		return nil
+	}
+	// the target is the login page itself, which the app serves to a signed-in
+	// browser too: continue from the page the login landed on
+	if err := c.navigateWithRetries(ctx, page, postLoginURL); err != nil {
 		return err
 	}
 	return page.WaitPageLoadHeurisitics()

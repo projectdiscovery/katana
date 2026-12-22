@@ -889,3 +889,79 @@ func TestLoginFormPresentOnUnreadablePage(t *testing.T) {
 	require.NoError(t, page.Close())
 	require.True(t, loginFormPresent(page, submitted), "a read error is not proof the form is gone")
 }
+
+// Seeding the login URL on an app that serves its form to a signed-in browser
+// continues from the page the login landed on, not from the login form.
+func TestSignInSeededLoginURLContinuesFromPostLoginPage(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		case r.URL.Path == "/dashboard":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/login"}
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
+
+	loggedIn, rejected, _ := c.loginState()
+	require.True(t, loggedIn)
+	require.False(t, rejected)
+	info, err := page.Info()
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"/dashboard", info.URL, "the crawl goes on from the post-login page")
+}
+
+// A rejection page without the login form is not a session: the target still
+// lands on the login form after it, so the password is not sent again.
+func TestSignInRejectionPageWithoutFormStopsSignIn(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Invalid credentials</h1></body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		case r.URL.Path == "/report":
+			http.Redirect(w, r, "/login", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/report")
+	c := reloginFixCrawler(t, classifier, Options{})
+	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
+
+	_, rejected, _ := c.loginState()
+	require.True(t, rejected, "the target still shows the login form after sign-in")
+
+	require.NoError(t, page.Navigate(server.URL+"/report"))
+	require.NoError(t, page.WaitLoad())
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+}
