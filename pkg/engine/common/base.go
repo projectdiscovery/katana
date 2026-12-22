@@ -260,15 +260,20 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 // uniqueKey is the key a request is deduplicated by, after the query,
 // similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
-	reqUrl := nr.RequestURL()
-	if reqUrl == "" {
+	if nr.RequestURL() == "" {
 		return ""
 	}
+	// Normalize only the URL so query stripping and similarity fingerprinting
+	// never treat a non-GET request body as part of the URL.
+	reqUrl := nr.URL
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
 	if s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
+	}
+	if nr.Method != http.MethodGet {
+		reqUrl += ":" + nr.Body
 	}
 	return nr.RequestKeyFor(reqUrl)
 }
