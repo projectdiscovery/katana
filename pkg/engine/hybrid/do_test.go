@@ -557,3 +557,44 @@ func TestNavigateRequestKeepsExpiredTimeoutPending(t *testing.T) {
 	var earlyErr *earlyNavigationError
 	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout must keep the request pending")
 }
+
+func TestDoCancelsDuringBackoff(t *testing.T) {
+	for _, agents := range []int{1, 3} {
+		t.Run(map[int]string{1: "single", 3: "agents"}[agents], func(t *testing.T) {
+			opts := hookTestOptions(nil)
+			opts.Timeout = 1
+			opts.MaxDepth = 2
+			options, err := types.NewCrawlerOptions(opts)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = options.Close() })
+
+			shared, err := common.NewShared(options)
+			require.NoError(t, err)
+			for i := 0; i < 8; i++ {
+				shared.RecordThrottle("throttled.example.test", 429)
+			}
+
+			c := &Crawler{Shared: shared}
+			for i := 0; i < agents; i++ {
+				c.agents = append(c.agents, &browserAgent{browser: &rod.Browser{}})
+			}
+
+			session, err := c.NewCrawlSessionWithURL("http://throttled.example.test/")
+			require.NoError(t, err)
+			defer session.CancelFunc()
+
+			ctx, cancel := context.WithTimeout(session.Ctx, 50*time.Millisecond)
+			defer cancel()
+			session.Ctx = ctx
+
+			called := false
+			start := time.Now()
+			_ = c.Do(session, func(_ *common.CrawlSession, _ *navigation.Request) (*navigation.Response, error) {
+				called = true
+				return &navigation.Response{StatusCode: http.StatusOK}, nil
+			})
+			require.False(t, called)
+			require.Less(t, time.Since(start), 2*time.Second)
+		})
+	}
+}

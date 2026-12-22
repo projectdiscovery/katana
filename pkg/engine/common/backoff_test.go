@@ -7,6 +7,9 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils/queue"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,5 +79,30 @@ func TestApplyBackoffContextCancelled(t *testing.T) {
 	start := time.Now()
 	err := shared.ApplyBackoffContext(ctx, "slow-host.com")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestDoCancelsDuringBackoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	shared, _ := newTestShared(2, func(o *types.Options) { o.Concurrency = 1 })
+	shared.hostBackoffs = newTestBackoffCache()
+	for i := 0; i < 8; i++ {
+		shared.RecordThrottle("throttled.example.com", 429)
+	}
+	q, err := queue.New("depth-first")
+	require.NoError(t, err)
+	q.Push(&navigation.Request{Method: http.MethodGet, URL: "https://throttled.example.com/page", SkipValidation: true}, 0)
+	session := &CrawlSession{Ctx: ctx, CancelFunc: cancel, Hostname: "throttled.example.com", Queue: q}
+
+	called := false
+	start := time.Now()
+	err = shared.Do(session, func(_ *CrawlSession, _ *navigation.Request) (*navigation.Response, error) {
+		called = true
+		return &navigation.Response{StatusCode: http.StatusOK}, nil
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, called)
 	require.Less(t, time.Since(start), 2*time.Second)
 }

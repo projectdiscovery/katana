@@ -217,7 +217,7 @@ func firstBaseHref(node *html.Node) (string, bool) {
 func isScriptOrStyleResponse(resp *navigation.Response) bool {
 	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
 	return stringsutil.HasSuffixAny(strings.ToLower(resp.Resp.Request.URL.Path), ".js", ".css") ||
-		strings.Contains(contentType, "/javascript") || strings.Contains(contentType, "text/css")
+		isJavaScriptContentType(contentType) || strings.Contains(contentType, "text/css")
 }
 
 // documentResponse returns resp with its request URL replaced by the document
@@ -1393,8 +1393,9 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// Only process javascript file based on path or content type
 	// CSS, JS are supported for relative endpoint extraction.
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	contentType := resp.Resp.Header.Get("Content-Type")
-	if !stringsutil.HasSuffixAny(resp.Resp.Request.URL.Path, ".js", ".css") && !strings.Contains(contentType, "/javascript") {
+	if !stringsutil.HasSuffixAny(path, ".js", ".css") && !isJavaScriptContentType(contentType) {
 		return
 	}
 
@@ -1743,13 +1744,15 @@ func isJavaScriptContentType(contentType string) bool {
 	if err != nil {
 		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
 	}
-	switch strings.ToLower(mediaType) {
+	mediaType = strings.ToLower(mediaType)
+	switch mediaType {
 	case "application/javascript", "text/javascript",
 		"application/x-javascript", "text/x-javascript",
 		"application/ecmascript", "text/ecmascript":
 		return true
 	}
-	return false
+	// old types with a version, such as text/javascript1.5
+	return stringsutil.HasPrefixAny(mediaType, "text/javascript1", "application/javascript1")
 }
 
 // isTextualResponse reports whether resp's body should be regex-scraped for
