@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/rod/lib/launcher"
@@ -24,6 +25,7 @@ func TestCustomHeadersKeepSeedOriginDespiteURLPatterns(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	browserlimit.Acquire(t)
 
 	var mu sync.Mutex
 	seen := map[string]string{}
@@ -82,6 +84,7 @@ func TestHostHeaderOverrideDoesNotStallNavigation(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	browserlimit.Acquire(t)
 	var mu sync.Mutex
 	var tokens []string
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +127,7 @@ func TestCustomHeadersSkipOtherPortOutsideScope(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	browserlimit.Acquire(t)
 
 	var mu sync.Mutex
 	seen := map[string]string{}

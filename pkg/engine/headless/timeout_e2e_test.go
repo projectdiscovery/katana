@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,8 @@ import (
 // wait the engine chose.
 func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	t.Parallel()
+	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 	wsURL := sharedBrowserWSURL(t)
 
 	// the wait is timed from the first request, not from the crawl start:
