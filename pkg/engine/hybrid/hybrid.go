@@ -496,7 +496,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 
 	if c.SkipPageParse(req, resp) {
 		c.ObservePage(crawlSession, nil)
-		return
+		return true
 	}
 
 	navigationRequests := c.Options.Parser.ParseResponse(resp)
