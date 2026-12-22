@@ -1279,7 +1279,9 @@ func loginFormPresent(page *browser.BrowserPage, submitted *types.HTMLForm) bool
 	}
 	forms, err := page.GetAllForms()
 	if err != nil {
-		return false
+		// a page that cannot be read, such as mid-navigation after a submit,
+		// does not confirm the form is gone, so the caller keeps waiting
+		return true
 	}
 	for _, form := range forms {
 		if sameLoginForm(form, submitted) {

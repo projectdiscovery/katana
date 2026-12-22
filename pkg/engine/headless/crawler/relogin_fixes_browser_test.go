@@ -833,3 +833,23 @@ func TestCrawlSignsInMoreThanTenTimes(t *testing.T) {
 	require.Len(t, site.reached, reloginCapPages, "every page is reached signed in")
 	require.Greater(t, site.logins, 10, "the crawl signs in again beyond ten attempts")
 }
+
+// A page that cannot be read does not confirm the login form is gone, so a
+// read error mid-navigation never counts as an accepted sign-in.
+func TestLoginFormPresentOnUnreadablePage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, reloginFixLoginPage)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	forms, err := page.GetAllForms()
+	require.NoError(t, err)
+	require.NotEmpty(t, forms)
+	submitted := forms[0]
+	require.True(t, loginFormPresent(page, submitted))
+
+	require.NoError(t, page.Page.Close())
+	require.True(t, loginFormPresent(page, submitted), "a read error is not proof the form is gone")
+}
