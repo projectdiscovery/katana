@@ -1751,8 +1751,8 @@ func isJavaScriptContentType(contentType string) bool {
 		"application/ecmascript", "text/ecmascript":
 		return true
 	}
-	// old types with a version, text/javascript1.0 to text/javascript1.5
-	return strings.HasPrefix(mediaType, "text/javascript1.")
+	// old types with a version, such as text/javascript1.5
+	return strings.HasPrefix(mediaType, "text/javascript1")
 }
 
 // isTextualResponse reports whether resp's body should be regex-scraped for
