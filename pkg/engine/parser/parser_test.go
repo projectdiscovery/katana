@@ -652,6 +652,42 @@ func TestScriptParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/script/body-content-type.do", navigationRequests[0].URL, "could not get correct url")
 
 	})
+
+	t.Run("case and ecmascript types", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			rawURL      string
+			contentType string
+			wantFound   bool
+		}{
+			{"uppercase js extension", "https://example.com/APP.JS", "application/octet-stream", true},
+			{"uppercase css extension", "https://example.com/STYLE.CSS", "application/octet-stream", true},
+			{"mixed case javascript content-type", "https://example.com/script", "Application/JavaScript; charset=utf-8", true},
+			{"text ecmascript content-type", "https://example.com/script", "text/ecmascript", true},
+			{"application ecmascript content-type", "https://example.com/script", "application/ecmascript", true},
+			{"non-js media type with javascript parameter", "https://example.com/plain", "text/plain; note=foo/javascript", false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u, err := urlutil.Parse(tc.rawURL)
+				require.NoError(t, err)
+				resp := &navigation.Response{
+					Resp: &http.Response{
+						Request: &http.Request{URL: u.URL},
+						Header:  http.Header{"Content-Type": []string{tc.contentType}},
+					},
+					Body: "var endpoint='/api/found.do';",
+				}
+				got := scriptJSFileRegexParser(resp)
+				if tc.wantFound {
+					require.NotEmpty(t, got)
+					require.Equal(t, "https://example.com/api/found.do", got[0].URL)
+				} else {
+					require.Empty(t, got)
+				}
+			})
+		}
+	})
 }
 
 func TestWebpackChunkParser(t *testing.T) {

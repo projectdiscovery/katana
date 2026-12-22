@@ -1393,8 +1393,9 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// Only process javascript file based on path or content type
 	// CSS, JS are supported for relative endpoint extraction.
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	contentType := resp.Resp.Header.Get("Content-Type")
-	if !stringsutil.HasSuffixAny(resp.Resp.Request.URL.Path, ".js", ".css") && !strings.Contains(contentType, "/javascript") {
+	if !stringsutil.HasSuffixAny(path, ".js", ".css") && !isJavaScriptContentType(contentType) {
 		return
 	}
 
