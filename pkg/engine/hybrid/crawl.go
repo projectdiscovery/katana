@@ -469,7 +469,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		waitNavigation = waitAnyLifecycleEvent(page, proto.PageLifecycleEventNameFirstMeaningfulPaint, proto.PageLifecycleEventNameNetworkIdle)
 	}
 
-	if err := s.Ctx.Err(); err != nil {
+	if err := timeoutCtx.Err(); err != nil {
 		return nil, &earlyNavigationError{err: err}
 	}
 	err = page.Navigate(request.URL)
