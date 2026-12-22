@@ -665,6 +665,7 @@ func TestScriptParsers(t *testing.T) {
 			{"mixed case javascript content-type", "https://example.com/script", "Application/JavaScript; charset=utf-8", true},
 			{"text ecmascript content-type", "https://example.com/script", "text/ecmascript", true},
 			{"application ecmascript content-type", "https://example.com/script", "application/ecmascript", true},
+			{"javascript content-type with version", "https://example.com/script", "text/javascript1.5", true},
 			{"non-js media type with javascript parameter", "https://example.com/plain", "text/plain; note=foo/javascript", false},
 		}
 		for _, tc := range cases {
