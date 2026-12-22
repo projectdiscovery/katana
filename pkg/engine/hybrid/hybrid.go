@@ -2,6 +2,7 @@ package hybrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -483,6 +484,10 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 			Error:     err.Error(),
 		}
 		_ = c.Options.OutputWriter.WriteErr(outputError)
+		var earlyErr *earlyNavigationError
+		if errors.As(err, &earlyErr) || (resp == nil && (errors.Is(err, context.Canceled) || crawlSession.Ctx.Err() != nil)) {
+			return false
+		}
 		return true
 	}
 	if resp == nil || resp.Resp == nil || resp.Reader == nil {
