@@ -1179,7 +1179,6 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	if err != nil {
 		return nil
 	}
-	_, beforeErr := auth.CaptureSessionState(page.Page)
 	submitted, err := c.tryAutoLogin(ctx, page, html)
 	if err != nil {
 		return err
@@ -1191,8 +1190,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	if c.options.PageLoadStrategy == "none" {
 		c.waitForLoginResult(page)
 	}
-	_, afterErr := auth.CaptureSessionState(page.Page)
-	if beforeErr != nil || afterErr != nil || hasPasswordField(page) {
+	if hasPasswordField(page) {
 		c.loginRejected = true
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		return nil
