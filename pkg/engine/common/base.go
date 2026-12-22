@@ -1133,7 +1133,10 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				return
 			case <-takeDone:
 			}
-			s.ApplyBackoff(reqHost)
+			if err := s.ApplyBackoffContext(crawlSession.Ctx, reqHost); err != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
+			}
 
 			if crawlSession.Ctx.Err() != nil {
 				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
