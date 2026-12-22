@@ -1752,7 +1752,7 @@ func isJavaScriptContentType(contentType string) bool {
 		return true
 	}
 	// old types with a version, such as text/javascript1.5
-	return strings.Contains(mediaType, "/javascript1")
+	return stringsutil.HasPrefixAny(mediaType, "text/javascript1", "application/javascript1")
 }
 
 // isTextualResponse reports whether resp's body should be regex-scraped for
