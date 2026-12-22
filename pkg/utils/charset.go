@@ -313,59 +313,16 @@ func charsetDecoding(content, contentType string) (encoding.Encoding, string, bo
 // what -mrs leaves when it cuts a body inside a character. The body is still
 // UTF-8: the label does not get to decide how to read it because the last
 // character was cut in half.
+//
+// The tail itself is read by tornRuneTail, the same helper TrimIncompleteRune
+// uses. The one case the two answer differently is a lone high byte after an
+// ASCII prefix: it stays here, because it can be a whole character of another
+// charset (latin-1's "caf\xe9"), and a body being written out drops it because
+// no charset is left to read it.
 func trimPartialRune(s string) string {
-	n := len(s)
-	if n == 0 || s[n-1] < utf8.RuneSelf {
+	drop, torn := tornRuneTail(s)
+	if !torn || !hasNonASCIIByte(s[:len(s)-drop]) {
 		return s
 	}
-	// Walk back over at most utf8.UTFMax-1 trailing continuation bytes (0x80..0xBF)
-	// to locate a candidate UTF-8 lead byte.
-	i := n - 1
-	for i > 0 && n-1-i < utf8.UTFMax-1 && (s[i]&0xC0) == 0x80 {
-		i--
-	}
-	lead := s[i]
-	var expected int
-	switch {
-	case lead >= 0xC2 && lead <= 0xDF:
-		expected = 2
-	case lead >= 0xE0 && lead <= 0xEF:
-		expected = 3
-	case lead >= 0xF0 && lead <= 0xF4:
-		expected = 4
-	default:
-		return s
-	}
-	tail := s[i:]
-	if len(tail) >= expected {
-		return s
-	}
-	if len(tail) >= 2 {
-		switch lead {
-		case 0xE0:
-			if tail[1] < 0xA0 {
-				return s
-			}
-		case 0xED:
-			if tail[1] > 0x9F {
-				return s
-			}
-		case 0xF0:
-			if tail[1] < 0x90 {
-				return s
-			}
-		case 0xF4:
-			if tail[1] > 0x8F {
-				return s
-			}
-		}
-	}
-	// Only treat a trailing incomplete sequence as a truncated UTF-8 body when
-	// the prefix already contains valid non-ASCII UTF-8 bytes; otherwise a
-	// short single-byte-encoded string ending in a high byte (e.g. "caf\xe9")
-	// would be misclassified as UTF-8.
-	if !hasNonASCIIByte(s[:i]) {
-		return s
-	}
-	return s[:i]
+	return s[:len(s)-drop]
 }

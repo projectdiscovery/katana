@@ -37,7 +37,10 @@ type Response struct {
 	// Charset names the charset the body was read in when it is not UTF-8.
 	// References in a page carry their query in the page's charset, so the
 	// URL built from one has to put it back.
-	Charset            string         `json:"-"`
+	Charset string `json:"-"`
+	// BodyIsUTF8 is set when Body is the browser's serialized DOM, which is
+	// UTF-8 under any charset the response header or a meta element declares.
+	BodyIsUTF8         bool           `json:"-"`
 	ContentLength      int64          `json:"content_length,omitempty"`
 	RootHostname       string         `json:"-"`
 	Technologies       []string       `json:"technologies,omitempty"`

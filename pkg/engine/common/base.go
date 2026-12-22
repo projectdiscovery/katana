@@ -414,12 +414,34 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 		return
 	}
 	response := *result.Response
+	// A body in another charset is cut at the limit as it is, unless its own
+	// bytes are UTF-8 with a torn tail: its last byte is a whole character
+	// there, and backing off would drop it.
+	contentType := ""
+	if response.Resp != nil {
+		contentType = response.Resp.Header.Get("Content-Type")
+		// Hybrid keeps header names as the browser reports them, which is
+		// lower case over HTTP/2, so Get can miss a lower-case content-type.
+		if contentType == "" {
+			for name, values := range response.Resp.Header {
+				if strings.EqualFold(name, "Content-Type") && len(values) > 0 {
+					contentType = values[0]
+					break
+				}
+			}
+		}
+	}
 	changed := false
 	if len(response.Body) > maxBodySize {
-		response.Body = response.Body[:maxBodySize]
+		if response.BodyIsUTF8 {
+			// The serialized DOM is UTF-8 whatever the headers declare.
+			response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		} else {
+			response.Body = utils.TrimCappedBodyToLimit(response.Body, maxBodySize, contentType)
+		}
 		changed = true
 	}
-	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+	if raw, cut := capRawBody(response.Raw, maxBodySize, contentType); cut {
 		response.Raw = raw
 		changed = true
 	}
@@ -431,7 +453,7 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 
 // capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
 // leaving the status line and headers whole.
-func capRawBody(raw string, maxBodySize int) (string, bool) {
+func capRawBody(raw string, maxBodySize int, contentType string) (string, bool) {
 	if raw == "" {
 		return raw, false
 	}
@@ -444,7 +466,7 @@ func capRawBody(raw string, maxBodySize int) (string, bool) {
 	if len(raw)-bodyStart <= maxBodySize {
 		return raw, false
 	}
-	return raw[:bodyStart+maxBodySize], true
+	return raw[:bodyStart] + utils.TrimCappedBodyToLimit(raw[bodyStart:], maxBodySize, contentType), true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -920,6 +942,11 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		// only a body the limit cut can end inside a character, and a body in
+		// another charset is left alone: its last byte is a whole character there
+		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
+			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
+		}
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
