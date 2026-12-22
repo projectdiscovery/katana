@@ -666,7 +666,8 @@ func TestScriptParsers(t *testing.T) {
 			{"text ecmascript content-type", "https://example.com/script", "text/ecmascript", true},
 			{"application ecmascript content-type", "https://example.com/script", "application/ecmascript", true},
 			{"javascript content-type with version", "https://example.com/script", "text/javascript1.5", true},
-			{"non-js media type with javascript parameter", "https://example.com/plain", "text/plain; note=foo/javascript", false},
+			{"application javascript content-type with version", "https://example.com/script", "application/javascript1.5", true},
+			{"non-js media type with javascript parameter", "https://example.com/plain", `text/plain; note="foo/javascript"`, false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1883,10 +1884,14 @@ func TestScriptAndStyleResponsesIgnoreBaseHref(t *testing.T) {
 		url         string
 		contentType string
 	}{
-		"js path":                 {"https://example.com/dir/app.js", ""},
-		"css path":                {"https://example.com/dir/app.css", ""},
-		"javascript content type": {"https://example.com/dir/bundle", "application/javascript"},
-		"css content type":        {"https://example.com/dir/style", "text/css"},
+		"js path":                             {"https://example.com/dir/app.js", ""},
+		"css path":                            {"https://example.com/dir/app.css", ""},
+		"javascript content type":             {"https://example.com/dir/bundle", "application/javascript"},
+		"text ecmascript content type":        {"https://example.com/dir/bundle", "text/ecmascript"},
+		"application ecmascript content type": {"https://example.com/dir/bundle", "application/ecmascript"},
+		"x-javascript content type":           {"https://example.com/dir/bundle", "application/x-javascript"},
+		"versioned javascript content type":   {"https://example.com/dir/bundle", "text/javascript1.5"},
+		"css content type":                    {"https://example.com/dir/style", "text/css"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parsed, _ := urlutil.Parse(tc.url)

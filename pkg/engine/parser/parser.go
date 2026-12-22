@@ -217,7 +217,7 @@ func firstBaseHref(node *html.Node) (string, bool) {
 func isScriptOrStyleResponse(resp *navigation.Response) bool {
 	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
 	return stringsutil.HasSuffixAny(strings.ToLower(resp.Resp.Request.URL.Path), ".js", ".css") ||
-		strings.Contains(contentType, "/javascript") || strings.Contains(contentType, "text/css")
+		isJavaScriptContentType(contentType) || strings.Contains(contentType, "text/css")
 }
 
 // documentResponse returns resp with its request URL replaced by the document
