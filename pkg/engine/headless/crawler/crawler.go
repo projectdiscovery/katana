@@ -1279,9 +1279,15 @@ func loginFormPresent(page *browser.BrowserPage, submitted *types.HTMLForm) bool
 		return hasPasswordField(page)
 	}
 	forms, err := page.GetAllForms()
+	return loginFormListed(forms, err, submitted)
+}
+
+// loginFormListed reports whether forms still holds the submitted login form.
+// A failed form read, such as an execution context destroyed by the
+// navigation the submit started, counts as present: the result is not known
+// yet, so the wait goes on instead of calling the sign-in accepted.
+func loginFormListed(forms []*types.HTMLForm, err error, submitted *types.HTMLForm) bool {
 	if err != nil {
-		// a page that cannot be read, such as mid-navigation after a submit,
-		// does not confirm the form is gone, so the caller keeps waiting
 		return true
 	}
 	for _, form := range forms {
