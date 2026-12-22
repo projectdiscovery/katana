@@ -61,14 +61,16 @@ func (s *Shared) PageParsePlan(req *navigation.Request, resp *navigation.Respons
 		resp.SkipForms = true
 		resp.Forms = nil
 	}
-	// An unqueried service is asked for its WSDL whatever the page says: the
-	// probe is built from the URL, so a 200 service page gets it too, and the
-	// body's own links are not part of what the crawl found.
-	if isUnqueriedService(resp) {
-		return true, true
-	}
+	// A page no verdict skipped is parsed in full: the probe soapServiceParser
+	// builds on a 200 is already among its links, and a service help page's
+	// operation links are links the site made. Only a page the classifier took
+	// for an error document or a challenge has nothing to hand the crawl but
+	// the probe, which is built from the URL rather than from the body.
 	if !verdict.SkipParse() {
 		return false, false
+	}
+	if isUnqueriedService(resp) {
+		return true, true
 	}
 	return true, false
 }

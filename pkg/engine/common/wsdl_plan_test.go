@@ -23,16 +23,30 @@ func serviceResponse(t *testing.T, rawURL string, status int) *navigation.Respon
 	}
 }
 
-// TestPageParsePlanAsksAServiceForItsWsdlOnA200 pins that a service page that
-// is not an error document still takes the WSDL-only plan: the probe is built
-// from the URL, so the page's own links are not what the crawl wants.
-func TestPageParsePlanAsksAServiceForItsWsdlOnA200(t *testing.T) {
+// TestPageParsePlanParsesAServicePageNothingClassified pins that a service page
+// no verdict skipped keeps its own links. The probe is already among them,
+// built by soapServiceParser on a 200, and a help page's ?op= operation links
+// are links the site made: taking the WSDL-only plan here loses them on every
+// crawl, including the default one where no classifier runs.
+func TestPageParsePlanParsesAServicePageNothingClassified(t *testing.T) {
 	shared := &Shared{}
 	resp := serviceResponse(t, "https://shop.example/svc/Orders.asmx", http.StatusOK)
 
 	skip, wsdlOnly := shared.PageParsePlan(nil, resp, classify.Verdict{Kind: classify.KindPage})
-	require.True(t, skip, "a service page hands the crawl only its WSDL probe")
-	require.True(t, wsdlOnly)
+	require.False(t, skip, "a page nothing classified keeps its links")
+	require.False(t, wsdlOnly)
+}
+
+// TestPageParsePlanAsksAClassifiedServiceForItsWsdl pins that a service page
+// that is an error document still takes the WSDL-only plan: the probe is built
+// from the URL, so it is the only request the response leaves behind.
+func TestPageParsePlanAsksAClassifiedServiceForItsWsdl(t *testing.T) {
+	shared := &Shared{}
+	resp := serviceResponse(t, "https://shop.example/svc/Orders.asmx", http.StatusInternalServerError)
+
+	skip, wsdlOnly := shared.PageParsePlan(nil, resp, classify.Verdict{Kind: classify.KindError})
+	require.True(t, skip)
+	require.True(t, wsdlOnly, "an error document's only request is the probe")
 }
 
 // TestWsdlProbesKeepsOnlyTheRequestedService pins that an error body's own link

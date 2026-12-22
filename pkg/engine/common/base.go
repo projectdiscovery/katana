@@ -1226,7 +1226,10 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 			navigationRequests := s.Options.Parser.ParseResponse(resp)
 			if wsdlOnly {
-				navigationRequests = wsdlProbes(navigationRequests, req.URL)
+				// The probe was built from the URL the response came from, which
+				// is the URL after any redirect the client followed, not the URL
+				// that was asked for.
+				navigationRequests = wsdlProbes(navigationRequests, resp.Resp.Request.URL.String())
 			}
 			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
