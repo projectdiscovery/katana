@@ -53,7 +53,10 @@ type Crawler struct {
 	// explosionRejected holds the states that the explosion budget rejected.
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
-	loggedIn          bool
+	// loginMu guards loggedIn, loginHost and loginRejected, which every crawl
+	// worker reads and a sign-in writes.
+	loginMu  sync.Mutex
+	loggedIn bool
 	// loginHost is the origin (scheme, host and port) that established the
 	// session. Relogin stays on that origin, so an in-scope form on another
 	// subdomain, port or plain-HTTP URL never gets the credentials.
@@ -1082,10 +1085,7 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 		return err
 	}
 	if auth.SessionStateChanged(before, after) || auth.HasTerminalVisibleAssertion(replaySteps) {
-		c.loggedIn = true
-		if c.loginHost == "" {
-			c.loginHost = originOfURL(loginURL)
-		}
+		c.markLoggedIn(originOfURL(loginURL))
 		c.logger.Info("Recorded auth flow established an authenticated session")
 		return nil
 	}
@@ -1107,15 +1107,13 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 					return cookieErr
 				}
 				if auth.SessionStateChanged(before, fallback) {
-					c.loggedIn = true
-					if c.loginHost == "" {
-						c.loginHost = originOfURL(loginURL)
-						if c.loginHost == "" {
-							if info, infoErr := page.Info(); infoErr == nil {
-								c.loginHost = originOfURL(info.URL)
-							}
+					origin := originOfURL(loginURL)
+					if origin == "" {
+						if info, infoErr := page.Info(); infoErr == nil {
+							origin = originOfURL(info.URL)
 						}
 					}
+					c.markLoggedIn(origin)
 					c.logger.Info("Auto-login fallback established an authenticated session")
 					return nil
 				}
@@ -1124,6 +1122,29 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	}
 
 	return errors.New("recorded auth flow did not establish authenticated browser state")
+}
+
+// loginState returns the sign-in fields under the lock.
+func (c *Crawler) loginState() (loggedIn, rejected bool, host string) {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	return c.loggedIn, c.loginRejected, c.loginHost
+}
+
+// markLoggedIn records a session and keeps the first login origin.
+func (c *Crawler) markLoggedIn(origin string) {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	c.loggedIn = true
+	if c.loginHost == "" {
+		c.loginHost = origin
+	}
+}
+
+func (c *Crawler) markLoginRejected() {
+	c.loginMu.Lock()
+	c.loginRejected = true
+	c.loginMu.Unlock()
 }
 
 // signInIfNeeded signs in when this page is the first login page or a later
@@ -1141,7 +1162,7 @@ func (c *Crawler) signInIfNeeded(ctx context.Context, page *browser.BrowserPage,
 	}
 	// once signed in, a password field in scope means the session ended: the
 	// app sent a request without one to its login page
-	if c.loggedIn && !hasPasswordField(page) {
+	if loggedIn, _, _ := c.loginState(); loggedIn && !hasPasswordField(page) {
 		return nil
 	}
 	if !c.canSignIn(info.URL) {
@@ -1154,10 +1175,11 @@ func (c *Crawler) signInIfNeeded(ctx context.Context, page *browser.BrowserPage,
 // session is established, only its own host may receive the credentials, and
 // once the app rejects them they are not sent again.
 func (c *Crawler) canSignIn(pageURL string) bool {
-	if c.loginRejected {
+	loggedIn, rejected, host := c.loginState()
+	if rejected {
 		return false
 	}
-	if c.loggedIn && c.loginHost != "" && originOfURL(pageURL) != c.loginHost {
+	if loggedIn && host != "" && originOfURL(pageURL) != host {
 		return false
 	}
 	return true
@@ -1191,19 +1213,16 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		c.waitForLoginResult(page)
 	}
 	if hasPasswordField(page) {
-		c.loginRejected = true
+		c.markLoginRejected()
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		return nil
 	}
-	if c.loggedIn {
+	if wasLoggedIn, _, _ := c.loginState(); wasLoggedIn {
 		c.logger.Info("Session ended, signed in again", slog.String("url", pageURL))
 	} else {
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
 	}
-	if c.loginHost == "" {
-		c.loginHost = originOfURL(pageURL)
-	}
-	c.loggedIn = true
+	c.markLoggedIn(originOfURL(pageURL))
 	target := c.actionTarget(action)
 	if target == "" || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
 		return nil
