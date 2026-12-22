@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/projectdiscovery/katana/pkg/utils"
 )
 
 const harRedacted = "[REDACTED]"
@@ -26,6 +28,13 @@ var harSensitiveHeaders = map[string]struct{}{
 	"proxy-authorization": {},
 	"cookie":              {},
 	"set-cookie":          {},
+}
+
+// harURLHeaders carry URLs whose query parameters can contain credentials.
+var harURLHeaders = map[string]struct{}{
+	"location":         {},
+	"referer":          {},
+	"content-location": {},
 }
 
 // harSensitiveParams name credentials that travel in a query string or a
@@ -70,7 +79,14 @@ func harSensitiveParam(name string) bool {
 func harRedactURL(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return raw
+		return harRedactRawURL(raw)
+	}
+	changed := false
+	if user := parsed.User; user != nil {
+		if _, hasPassword := user.Password(); hasPassword {
+			parsed.User = url.UserPassword(user.Username(), harRedacted)
+			changed = true
+		}
 	}
 	// url.ParseQuery rejects ";" separators and drops pairs with invalid
 	// percent-escapes, so a secret in such a query would survive. Redact
@@ -79,15 +95,217 @@ func harRedactURL(raw string) string {
 	if err != nil {
 		if redacted := harRedactRawQuery(parsed.RawQuery); redacted != parsed.RawQuery {
 			parsed.RawQuery = redacted
-			return parsed.String()
+			changed = true
 		}
+	} else if harRedactValues(query) {
+		parsed.RawQuery = query.Encode()
+		changed = true
+	}
+	fragment, escaped, ok := harRedactFragment(parsed.EscapedFragment())
+	if !ok && parsed.Fragment != parsed.EscapedFragment() {
+		// Percent-encoded delimiters (%3D, %3F) hide a pair from the escaped
+		// form; read the decoded fragment as well.
+		fragment, escaped, ok = harRedactFragment(parsed.Fragment)
+	}
+	if ok {
+		parsed.Fragment = fragment
+		parsed.RawFragment = escaped
+		changed = true
+	}
+	if !changed {
 		return raw
 	}
-	if !harRedactValues(query) {
-		return raw
-	}
-	parsed.RawQuery = query.Encode()
 	return parsed.String()
+}
+
+// harRedactFragment redacts sensitive parameters in an escaped fragment and
+// returns both the decoded and the escaped forms. A plain anchor such as
+// #password carries no value, so it is left alone.
+func harRedactFragment(fragment string) (string, string, bool) {
+	if fragment == "" {
+		return "", "", false
+	}
+	prefix, query := harSplitFragment(fragment)
+	if decoded, escaped, ok := harRedactFragmentQuery(prefix, query); ok || prefix == "" {
+		return decoded, escaped, ok
+	}
+	// A "?" may sit inside a parameter value (#access_token=a?b): read the
+	// whole fragment as parameters when the route split found nothing.
+	return harRedactFragmentQuery("", fragment)
+}
+
+func harRedactFragmentQuery(prefix, query string) (string, string, bool) {
+	if !strings.Contains(query, "=") {
+		return "", "", false
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		redacted := harRedactRawQuery(query)
+		if redacted == query {
+			return "", "", false
+		}
+		escaped := prefix + redacted
+		decoded, err := url.PathUnescape(escaped)
+		if err != nil {
+			return "", "", false
+		}
+		return decoded, escaped, true
+	}
+	if !harRedactValues(values) {
+		return "", "", false
+	}
+	encoded := strings.ReplaceAll(values.Encode(), "+", "%20")
+	escaped := prefix + encoded
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", "", false
+	}
+	return decoded, escaped, true
+}
+
+// harSplitFragment separates a route or parameter prefix from the query that
+// follows the first "?".
+func harSplitFragment(fragment string) (string, string) {
+	if head, tail, ok := strings.Cut(fragment, "?"); ok {
+		return head + "?", tail
+	}
+	return "", fragment
+}
+
+func harRedactRawURL(raw string) string {
+	base, fragment, hasFragment := strings.Cut(raw, "#")
+	path, query, hasQuery := strings.Cut(base, "?")
+	changed := false
+	if redacted, ok := harRedactRawUserinfo(path); ok {
+		path = redacted
+		changed = true
+	}
+	if hasQuery {
+		if redacted := harRedactRawQuery(query); redacted != query {
+			query = redacted
+			changed = true
+		}
+	}
+	if hasFragment {
+		if redacted := harRedactRawFragment(fragment); redacted != fragment {
+			fragment = redacted
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out := path
+	if hasQuery {
+		out += "?" + query
+	}
+	if hasFragment {
+		out += "#" + fragment
+	}
+	return out
+}
+
+func harRedactRawUserinfo(raw string) (string, bool) {
+	scheme := strings.Index(raw, "://")
+	if scheme < 0 {
+		return raw, false
+	}
+	start := scheme + len("://")
+	end := len(raw)
+	if slash := strings.IndexByte(raw[start:], '/'); slash >= 0 {
+		end = start + slash
+	}
+	authority := raw[start:end]
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return raw, false
+	}
+	userinfo := authority[:at]
+	colon := strings.IndexByte(userinfo, ':')
+	if colon < 0 {
+		return raw, false
+	}
+	redacted := raw[:start] + userinfo[:colon+1] + url.QueryEscape(harRedacted) + authority[at:] + raw[end:]
+	return redacted, true
+}
+
+func harRedactRawFragment(fragment string) string {
+	prefix, query := harSplitFragment(fragment)
+	if prefix != "" {
+		if redacted := harRedactRawQuery(query); redacted != query {
+			return prefix + redacted
+		}
+	}
+	return harRedactRawQuery(fragment)
+}
+
+func harRedactRefresh(value string) string {
+	target := utils.ParseRefreshTag(value)
+	if target == "" {
+		return value
+	}
+	idx := strings.Index(value, target)
+	if idx < 0 {
+		return value
+	}
+	redacted := harRedactURL(target)
+	if redacted == target {
+		return value
+	}
+	return value[:idx] + redacted + value[idx+len(target):]
+}
+
+func harRedactLink(value string) string {
+	if !strings.Contains(value, "<") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	rest := value
+	for {
+		open := harNextLinkOpen(rest)
+		if open < 0 {
+			b.WriteString(rest)
+			break
+		}
+		closing := strings.IndexByte(rest[open+1:], '>')
+		if closing < 0 {
+			b.WriteString(rest)
+			break
+		}
+		closing += open + 1
+		b.WriteString(rest[:open+1])
+		b.WriteString(harRedactURL(rest[open+1 : closing]))
+		b.WriteByte('>')
+		rest = rest[closing+1:]
+	}
+	return b.String()
+}
+
+func harNextLinkOpen(value string) int {
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '"':
+			if closing := harClosingQuote(value, i+1); closing >= 0 {
+				i = closing
+			}
+		case '<':
+			return i
+		}
+	}
+	return -1
+}
+
+func harClosingQuote(value string, from int) int {
+	for i := from; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
 }
 
 func harRedactValues(values url.Values) bool {
@@ -432,7 +650,7 @@ func (w *harWriter) entry(result *Result) harEntry {
 			Cookies:     []harNameValue{},
 			Headers:     harHeaders(resp.Header),
 			Content:     content,
-			RedirectURL: resp.Header.Get("Location"),
+			RedirectURL: harRedactURL(resp.Header.Get("Location")),
 			HeadersSize: -1,
 			BodySize:    len(body),
 		},
@@ -447,9 +665,16 @@ func harHeaders(header http.Header) []harNameValue {
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		lower := strings.ToLower(name)
 		for _, value := range header[name] {
-			if _, ok := harSensitiveHeaders[strings.ToLower(name)]; ok {
+			if _, ok := harSensitiveHeaders[lower]; ok {
 				value = harRedacted
+			} else if lower == "refresh" {
+				value = harRedactRefresh(value)
+			} else if lower == "link" {
+				value = harRedactLink(value)
+			} else if _, ok := harURLHeaders[lower]; ok {
+				value = harRedactURL(value)
 			}
 			values = append(values, harNameValue{Name: name, Value: value})
 		}
