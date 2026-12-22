@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,8 @@ import (
 // succeeds only when the crawler retries the queued page load.
 func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 	t.Parallel()
+	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 	wsURL := sharedBrowserWSURL(t)
 
 	deadListener, err := net.Listen("tcp", "127.0.0.1:0")

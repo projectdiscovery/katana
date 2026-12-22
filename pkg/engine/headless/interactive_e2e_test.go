@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,7 @@ import (
 func TestInteractiveCrawlFourLevelsWithScopedHeaders(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 	var thirdPartyAuth atomic.Bool
 	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -101,6 +103,8 @@ func TestInteractiveCrawlFourLevelsWithScopedHeaders(t *testing.T) {
 
 func TestInteractiveDurationContinuesQueuedCrawl(t *testing.T) {
 	t.Parallel()
+	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 	wsURL := sharedBrowserWSURL(t)
 	lab := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `<html><body>queued crawl</body></html>`)

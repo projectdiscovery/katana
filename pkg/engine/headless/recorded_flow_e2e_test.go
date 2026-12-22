@@ -13,6 +13,7 @@ import (
 
 	"github.com/happyhackingspace/dit"
 	"github.com/projectdiscovery/katana/internal/testutils/authlab"
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -106,6 +107,7 @@ func containsURL(urls []string, substr string) bool {
 func TestE2E_Crawl_WithRecordedFlow_DiscoversGatedPages(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -151,6 +153,7 @@ func TestE2E_Crawl_WithRecordedFlow_DiscoversGatedPages(t *testing.T) {
 func TestE2E_Crawl_WithoutAuth_CannotReachSecret(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -189,6 +192,7 @@ func TestE2E_Crawl_WithoutAuth_CannotReachSecret(t *testing.T) {
 func TestE2E_Crawl_UsernameFirstRecordedFlow(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -228,6 +232,7 @@ func TestE2E_Crawl_UsernameFirstRecordedFlow(t *testing.T) {
 func TestE2E_Crawl_RecordedFlowWithoutSessionFails(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -264,6 +269,7 @@ func TestE2E_Crawl_RecordedFlowWithoutSessionFails(t *testing.T) {
 func TestE2E_Crawl_RecordedFlowRejectsWrongCredentials(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -302,6 +308,7 @@ func TestE2E_Crawl_RecordedFlowRejectsWrongCredentials(t *testing.T) {
 func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
@@ -346,6 +353,7 @@ func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
 func TestE2E_Crawl_RecordedFlowRequiresNavigate(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -364,6 +372,7 @@ func TestE2E_Crawl_RecordedFlowRequiresNavigate(t *testing.T) {
 func TestE2E_Crawl_AuthDoesNotConsumeCrawlDuration(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	lab, err := authlab.Start()
 	require.NoError(t, err)
