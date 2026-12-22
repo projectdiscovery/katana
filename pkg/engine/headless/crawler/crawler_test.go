@@ -183,3 +183,71 @@ func TestLoginFormForMatchesFieldsAcrossTemplateForms(t *testing.T) {
 	missing := dit.FormResult{Type: "login", Fields: map[string]string{"other": "username"}}
 	require.Nil(t, loginFormFor(missing, forms), "a form whose fields are absent is not matched")
 }
+
+func TestSameLoginFormDistinguishesAnotherPasswordForm(t *testing.T) {
+	login := &types.HTMLForm{
+		Method:     "post",
+		Attributes: map[string]string{"action": "/login"},
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "password"}},
+		},
+	}
+	rejected := &types.HTMLForm{
+		Method:     "post",
+		Attributes: map[string]string{"action": "/login", "class": "has-error"},
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "password"}},
+		},
+	}
+	changePassword := &types.HTMLForm{
+		Method:     "post",
+		Attributes: map[string]string{"action": "/account/password"},
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "new_password"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "confirm_password"}},
+		},
+	}
+	sameWithoutAction := &types.HTMLForm{
+		Method: "post",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "password"}},
+		},
+	}
+	sameAfterRedirect := &types.HTMLForm{
+		Method: "post",
+		Action: "https://app.example.com/login?error=1",
+		Elements: []*types.HTMLElement{
+			{TagName: "INPUT", Attributes: map[string]string{"name": "email"}},
+			{TagName: "INPUT", Attributes: map[string]string{"name": "password"}},
+		},
+	}
+	require.True(t, sameLoginForm(rejected, login), "a rejected login form stays the same login form")
+	require.True(t, sameLoginForm(sameAfterRedirect, sameWithoutAction), "a response URL change does not hide a rejected login form")
+	require.False(t, sameLoginForm(changePassword, login), "a landing change-password form is not the login form")
+}
+
+func TestLoginSubmitAllowedStaysOnLoginOrigin(t *testing.T) {
+	form := func(action, formaction string) *types.HTMLForm {
+		return &types.HTMLForm{
+			Action: action,
+			Elements: []*types.HTMLElement{
+				{TagName: "BUTTON", Type: "submit", XPath: "//button", Attributes: map[string]string{"formaction": formaction}},
+			},
+		}
+	}
+	host := "https://app.example.com"
+	pageURL := "https://app.example.com/login"
+	require.True(t, loginSubmitAllowed(form("https://community.example.com/login", ""), pageURL, false, host), "the first sign-in is unchanged")
+	require.True(t, loginSubmitAllowed(form("/login", ""), pageURL, true, host))
+	require.True(t, loginSubmitAllowed(form("https://APP.example.com:443/login", ""), pageURL, true, host))
+	require.False(t, loginSubmitAllowed(form("https://community.example.com/login", ""), pageURL, true, host))
+	require.False(t, loginSubmitAllowed(form("https://app.example.com/login", "https://community.example.com/login"), pageURL, true, host), "a cross-origin formaction is kept off the credentials")
+}
+
+func TestPostLoginOriginUsesCurrentPage(t *testing.T) {
+	require.Equal(t, "https://app.example.com", postLoginOrigin("https://app.example.com/home", "https://sso.example.com/login"))
+	require.Equal(t, "https://sso.example.com", postLoginOrigin("", "https://sso.example.com/login"))
+}

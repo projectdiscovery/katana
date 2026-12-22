@@ -177,6 +177,85 @@ func TestSignInAcceptsSameCookieLogin(t *testing.T) {
 	require.Equal(t, 1, dashboardLoads, "the interrupted page is loaded again after sign-in")
 }
 
+// A valid login that lands on a page with a different password form, such as a
+// forced password change, still counts as signed in and is not rejected.
+func TestSignInLandingPasswordFormCountsAsSignedIn(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+				<h1>Choose a new password</h1>
+				<form method="post" action="/account/password">
+					<label>New password <input type="password" name="new_password"></label>
+					<button type="submit">Save</button>
+				</form>
+			</body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts)
+	require.True(t, c.loggedIn, "a landing change-password form is not the login form")
+	require.False(t, c.loginRejected, "the accepted login is not marked rejected")
+}
+
+// Once signed in, a login form on the login origin whose action posts to
+// another in-scope origin does not receive the credentials.
+func TestSignInSkipsCrossOriginLoginAction(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	otherPosts := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		otherPosts++
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Other</h1></body></html>`)
+	}))
+	t.Cleanup(other.Close)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
+			<form method="post" action="%s/login">
+				<label>Email <input type="email" name="email"></label>
+				<label>Password <input type="password" name="password"></label>
+				<button type="submit">Sign in</button>
+			</form>
+		</body></html>`, other.URL)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	c.loggedIn = true
+	c.loginHost = originOfURL(server.URL)
+
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Zero(t, otherPosts, "another origin does not receive the credentials")
+}
+
 // A fill-form action that landed on the login form is reloaded at its submit
 // target after sign-in, like a page load or a link click.
 func TestSignInRecoversToFillFormTarget(t *testing.T) {

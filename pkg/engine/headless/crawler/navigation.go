@@ -94,6 +94,26 @@ func formSubmitTarget(form *types.HTMLForm) string {
 	return base.ResolveReference(ref).String()
 }
 
+// loginSubmitAllowed reports whether a login form may receive the credentials.
+// Once a session is established, relogin keeps them on the login origin, so a
+// form on that origin whose action or formaction posts to another host is
+// skipped.
+func loginSubmitAllowed(form *types.HTMLForm, pageURL string, loggedIn bool, loginHost string) bool {
+	if !loggedIn || loginHost == "" {
+		return true
+	}
+	target := formSubmitTarget(form)
+	if target == "" {
+		target = pageURL
+	} else if parsed, err := url.Parse(target); err == nil && !parsed.IsAbs() {
+		if base, baseErr := url.Parse(pageURL); baseErr == nil {
+			target = base.ResolveReference(parsed).String()
+		}
+	}
+	origin := originOfURL(target)
+	return origin == "" || origin == loginHost
+}
+
 // firstSubmitControl returns the control processForm clicks to submit the form:
 // the first submit input or button in document order. A control without an XPath
 // is not clicked, so it is not the one that decides the destination.
