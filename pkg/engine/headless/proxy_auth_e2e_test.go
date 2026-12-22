@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,7 @@ func TestE2E_Crawl_AuthenticatesToUpstreamProxy(t *testing.T) {
 	if !found || browserPath == "" {
 		t.Skip("chrome/chromium not found, skipping proxy auth crawl e2e")
 	}
+	browserlimit.Acquire(t)
 
 	var targetSawHits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
