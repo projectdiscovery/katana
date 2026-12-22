@@ -24,6 +24,9 @@ type Request struct {
 	// Agent names the identity that found the request when a crawl runs as
 	// several identities. It is empty for a crawl as one identity.
 	Agent string `json:"agent,omitempty"`
+	// OutOfScope marks a discovered request kept only for -display-out-scope,
+	// so it does not consume the dedup keys of an in-scope discovery or fetch.
+	OutOfScope bool `json:"-"`
 }
 
 // RequestURL returns the request URL for the navigation
