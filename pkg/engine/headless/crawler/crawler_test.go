@@ -127,6 +127,7 @@ func TestActionTarget(t *testing.T) {
 	c := &Crawler{options: Options{AutomaticFormFill: true}}
 	require.Equal(t, "https://app.example/a", c.actionTarget(&types.Action{Type: types.ActionTypeLoadURL, Input: "https://app.example/a"}))
 	require.Equal(t, "https://app.example/b", c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "https://app.example/b"}}))
+	require.Equal(t, "https://app.example/b", c.actionTarget(&types.Action{Type: types.ActionTypeLeftClickDown, Element: &types.HTMLElement{Href: "https://app.example/b"}}), "a left click down recovers to its target")
 	require.Empty(t, c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{Href: "javascript:void(0)"}}), "a click that names no page has no target")
 	require.Empty(t, c.actionTarget(&types.Action{Type: types.ActionTypeLeftClick, Element: &types.HTMLElement{TagName: "button"}}))
 	form := &types.HTMLForm{
@@ -136,4 +137,13 @@ func TestActionTarget(t *testing.T) {
 		},
 	}
 	require.Equal(t, "https://app.example/next", c.actionTarget(&types.Action{Type: types.ActionTypeFillForm, Form: form}), "a fill form recovers to its submit target")
+}
+
+func TestCanSignInStaysOnLoginHostUntilRejected(t *testing.T) {
+	c := &Crawler{loggedIn: true, loginHost: "app.example.com"}
+	require.True(t, c.canSignIn("https://app.example.com/login"))
+	require.False(t, c.canSignIn("https://community.example.com/login"), "another in-scope host does not get the credentials")
+
+	c.loginRejected = true
+	require.False(t, c.canSignIn("https://app.example.com/login"), "rejected credentials are not sent again")
 }

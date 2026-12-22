@@ -54,7 +54,14 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
-	closeOnce         sync.Once
+	// loginHost is the host that established the session. Relogin stays on
+	// that host, so an in-scope form on another subdomain never gets the
+	// credentials.
+	loginHost string
+	// loginRejected stops auto-login after the app rejected the credentials,
+	// so a wrong password is not sent again on every later login page.
+	loginRejected bool
+	closeOnce     sync.Once
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
 }
@@ -585,14 +592,8 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 
-	if c.options.AuthUsername != "" && c.options.DitClassifier != nil {
-		if info, err := page.Info(); err == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
-			// once signed in, a password field in scope means the session
-			// ended: the app sent a request without one to its login page
-			if !c.loggedIn || hasPasswordField(page) {
-				c.signIn(page, action, info.URL)
-			}
-		}
+	if err := c.signInIfNeeded(ctx, page, action); err != nil {
+		return err
 	}
 
 	// Scrolling fires lazy requests, so skip it on out-of-scope pages.
@@ -1082,6 +1083,9 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	}
 	if auth.SessionStateChanged(before, after) || auth.HasTerminalVisibleAssertion(replaySteps) {
 		c.loggedIn = true
+		if c.loginHost == "" {
+			c.loginHost = hostOfURL(loginURL)
+		}
 		c.logger.Info("Recorded auth flow established an authenticated session")
 		return nil
 	}
@@ -1091,16 +1095,30 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	// page that rejected the recording before giving up.
 	c.logger.Warn("Recorded auth flow completed without establishing a session; trying auto-login fallback")
 	if c.options.AuthUsername != "" && c.options.DitClassifier != nil {
-		if html, htmlErr := page.HTML(); htmlErr == nil && c.tryAutoLogin(page, html) {
-			_ = page.WaitPageLoadHeurisitics()
-			fallback, cookieErr := auth.CaptureSessionState(page.Page)
-			if cookieErr != nil {
-				return cookieErr
+		if html, htmlErr := page.HTML(); htmlErr == nil {
+			submitted, loginErr := c.tryAutoLogin(ctx, page, html)
+			if loginErr != nil {
+				return loginErr
 			}
-			if auth.SessionStateChanged(before, fallback) {
-				c.loggedIn = true
-				c.logger.Info("Auto-login fallback established an authenticated session")
-				return nil
+			if submitted {
+				_ = page.WaitPageLoadHeurisitics()
+				fallback, cookieErr := auth.CaptureSessionState(page.Page)
+				if cookieErr != nil {
+					return cookieErr
+				}
+				if auth.SessionStateChanged(before, fallback) {
+					c.loggedIn = true
+					if c.loginHost == "" {
+						c.loginHost = hostOfURL(loginURL)
+						if c.loginHost == "" {
+							if info, infoErr := page.Info(); infoErr == nil {
+								c.loginHost = hostOfURL(info.URL)
+							}
+						}
+					}
+					c.logger.Info("Auto-login fallback established an authenticated session")
+					return nil
+				}
 			}
 		}
 	}
@@ -1108,39 +1126,127 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 	return errors.New("recorded auth flow did not establish authenticated browser state")
 }
 
+// signInIfNeeded signs in when this page is the first login page or a later
+// password field in scope means the session ended.
+func (c *Crawler) signInIfNeeded(ctx context.Context, page *browser.BrowserPage, action *types.Action) error {
+	if c.options.AuthUsername == "" || c.options.DitClassifier == nil {
+		return nil
+	}
+	info, err := page.Info()
+	if err != nil {
+		return nil
+	}
+	if c.options.ScopeValidator != nil && !c.options.ScopeValidator(info.URL) {
+		return nil
+	}
+	// once signed in, a password field in scope means the session ended: the
+	// app sent a request without one to its login page
+	if c.loggedIn && !hasPasswordField(page) {
+		return nil
+	}
+	if !c.canSignIn(info.URL) {
+		return nil
+	}
+	return c.signIn(ctx, page, action, info.URL)
+}
+
+// canSignIn reports whether auto-login may run on the page at pageURL. After a
+// session is established, only its own host may receive the credentials, and
+// once the app rejects them they are not sent again.
+func (c *Crawler) canSignIn(pageURL string) bool {
+	if c.loginRejected {
+		return false
+	}
+	if c.loggedIn && c.loginHost != "" && hostOfURL(pageURL) != c.loginHost {
+		return false
+	}
+	return true
+}
+
 // signIn fills and submits the login form on page, and counts the crawl as
-// signed in when the session state changed or the login form is gone, as a
-// rejected login leaves the form in place. The page the action was loading sent
-// the crawler here, so it is loaded again once signed in, when the action names
-// its URL.
-func (c *Crawler) signIn(page *browser.BrowserPage, action *types.Action, pageURL string) {
+// signed in when the login form is gone, so a rejected login that re-sets a
+// cookie is still rejected and an accepted login that keeps the same cookie
+// still counts. The page the action was loading sent the crawler here, so it is
+// loaded again once signed in, when the action names its URL.
+func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action *types.Action, pageURL string) error {
+	if !c.canSignIn(pageURL) {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	html, err := page.HTML()
 	if err != nil {
-		return
+		return nil
 	}
-	before, beforeErr := auth.CaptureSessionState(page.Page)
-	if !c.tryAutoLogin(page, html) {
-		return
+	_, beforeErr := auth.CaptureSessionState(page.Page)
+	submitted, err := c.tryAutoLogin(ctx, page, html)
+	if err != nil {
+		return err
+	}
+	if !submitted {
+		return nil
 	}
 	_ = page.WaitPageLoadHeurisitics()
-	after, afterErr := auth.CaptureSessionState(page.Page)
-	established := beforeErr == nil && afterErr == nil && auth.SessionStateChanged(before, after)
-	if beforeErr != nil || afterErr != nil || (!established && hasPasswordField(page)) {
+	if c.options.PageLoadStrategy == "none" {
+		c.waitForLoginResult(page)
+	}
+	_, afterErr := auth.CaptureSessionState(page.Page)
+	if beforeErr != nil || afterErr != nil || hasPasswordField(page) {
+		c.loginRejected = true
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
-		return
+		return nil
 	}
 	if c.loggedIn {
 		c.logger.Info("Session ended, signed in again", slog.String("url", pageURL))
 	} else {
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
 	}
+	if c.loginHost == "" {
+		c.loginHost = hostOfURL(pageURL)
+	}
 	c.loggedIn = true
 	target := c.actionTarget(action)
-	if target == "" || target == pageURL || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
-		return
+	if target == "" || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
+		return nil
 	}
-	if err := page.Timeout(c.options.PageMaxTimeout).Navigate(target); err == nil {
-		_ = page.WaitPageLoadHeurisitics()
+	// a protected URL can serve the login form and redirect elsewhere after
+	// login, so only the post-login location tells whether target is already
+	// loaded
+	if info, infoErr := page.Info(); infoErr == nil && sameStateURL(info.URL, target) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	recovery := &types.Action{Type: types.ActionTypeLoadURL, Input: target}
+	if err := c.waitForNavigation(ctx, recovery, page); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.navigateWithRetries(ctx, page, target); err != nil {
+		return err
+	}
+	return page.WaitPageLoadHeurisitics()
+}
+
+// waitForLoginResult gives an asynchronous login handler time to replace the
+// login form when the page load strategy does not wait for it.
+func (c *Crawler) waitForLoginResult(page *browser.BrowserPage) {
+	timeout := 2 * time.Second
+	if c.options.PageMaxTimeout > 0 && c.options.PageMaxTimeout < timeout {
+		timeout = c.options.PageMaxTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for hasPasswordField(page) && time.Now().Before(deadline) {
+		if page.Page != nil {
+			if ctx := page.GetContext(); ctx != nil && ctx.Err() != nil {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -1160,15 +1266,15 @@ func hasPasswordField(page *browser.BrowserPage) bool {
 	return err == nil && has
 }
 
-func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
+func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, html string) (bool, error) {
 	pageResult, err := c.options.DitClassifier.ExtractPageType(html)
 	if err != nil || pageResult == nil {
-		return false
+		return false, nil
 	}
 	forms, formsErr := page.GetAllForms()
 	if formsErr != nil {
 		c.logger.Debug("Could not collect forms for auto-login", slog.String("error", formsErr.Error()))
-		return false
+		return false, nil
 	}
 
 	for index, form := range pageResult.Forms {
@@ -1211,12 +1317,16 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 			continue
 		}
 
-		if submitted := c.submitLoginForm(page, htmlForm); submitted {
+		submitted, err := c.submitLoginForm(ctx, page, htmlForm)
+		if err != nil {
+			return false, err
+		}
+		if submitted {
 			c.logger.Debug("Auto-login form submitted")
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // loginField returns the input fieldName in form, so a page with another form
@@ -1233,27 +1343,44 @@ func loginField(page *browser.BrowserPage, form *types.HTMLForm, fieldName strin
 
 // submitLoginForm submits the form whose fields were filled, unless the
 // destructive guard refuses it or its live target.
-func (c *Crawler) submitLoginForm(page *browser.BrowserPage, form *types.HTMLForm) bool {
+func (c *Crawler) submitLoginForm(ctx context.Context, page *browser.BrowserPage, form *types.HTMLForm) (bool, error) {
 	submitter := firstSubmitControl(form)
 	if submitter == nil {
-		return false
+		return false, nil
 	}
 	if !c.options.AllowDestructiveActions && isDestructiveForm(form, submitter) {
 		c.logger.Debug("Skipping login form that looks destructive", slog.String("xpath", form.XPath))
-		return false
+		return false, nil
 	}
 	el, err := page.ElementX(submitter.XPath)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	if !c.options.AllowDestructiveActions && isDestructiveSubmitTarget(el) {
 		c.logger.Debug("Skipping login form whose submit target looks destructive", slog.String("xpath", form.XPath))
-		return false
+		return false, nil
+	}
+	if c.options.WaitRequest != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		host := hostOfURL(formSubmitTarget(form))
+		if host == "" {
+			if info, infoErr := page.Info(); infoErr == nil {
+				host = hostOfURL(info.URL)
+			}
+		}
+		if err := c.options.WaitRequest(ctx, host); err != nil {
+			return false, err
+		}
 	}
 	if err := el.Click(proto.InputMouseButtonLeft, 1); err != nil {
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 var logoutPattern = regexp.MustCompile(`(?i)(log[\s-]?out|sign[\s-]?out|signout|deconnexion|cerrar[\s-]?sesion|sair|abmelden|uitloggen|ausloggen|exit|disconnect|terminate|end[\s-]?session|salir|desconectar|afmelden|wyloguj|logout|sign[\s-]?off)`)

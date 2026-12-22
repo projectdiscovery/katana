@@ -111,18 +111,19 @@ func TestE2E_Crawl_SignsInAgainWhenTheSessionEnds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context:          ctx,
-		MaxBrowsers:      1,
-		MaxDepth:         3,
-		MaxFailureCount:  10,
-		MaxCrawlDuration: 3 * time.Minute,
-		PageMaxTimeout:   15 * time.Second,
-		NoSandbox:        true,
-		AuthUsername:     reloginUser,
-		AuthPassword:     reloginPassword,
-		DitClassifier:    classifier,
-		Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
+		Context:            ctx,
+		MaxBrowsers:        1,
+		UseInstalledChrome: true,
+		MaxDepth:           3,
+		MaxFailureCount:    10,
+		MaxCrawlDuration:   3 * time.Minute,
+		PageMaxTimeout:     15 * time.Second,
+		NoSandbox:          true,
+		AuthUsername:       reloginUser,
+		AuthPassword:       reloginPassword,
+		DitClassifier:      classifier,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, server.URL) },
 	})
 	require.NoError(t, err)
 	t.Cleanup(c.Close)

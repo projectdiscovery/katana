@@ -168,7 +168,7 @@ func TestSignInAcceptsSameCookieLogin(t *testing.T) {
 	c := reloginFixCrawler(t, classifier, Options{})
 	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/dashboard"}
 
-	c.signIn(page, action, server.URL+"/login")
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -217,7 +217,7 @@ func TestSignInRecoversToFillFormTarget(t *testing.T) {
 	}
 	action := &types.Action{Type: types.ActionTypeFillForm, Form: form}
 
-	c.signIn(page, action, server.URL+"/login")
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -287,7 +287,7 @@ func TestSignInRecoversToLiveLinkTarget(t *testing.T) {
 	require.Equal(t, server.URL+"/fresh", action.Element.Href, "the click carries the live href")
 	info, err := page.Info()
 	require.NoError(t, err)
-	c.signIn(page, action, info.URL)
+	require.NoError(t, c.signIn(context.Background(), page, action, info.URL))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -341,7 +341,7 @@ func TestSignInSubmitsLoginFormNotEarlierForm(t *testing.T) {
 
 	page := reloginFixPage(t, server.URL+"/login")
 	c := reloginFixCrawler(t, classifier, Options{AllowDestructiveActions: false})
-	c.signIn(page, nil, server.URL+"/login")
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -378,12 +378,174 @@ func TestSignInSkipsDestructiveLoginForm(t *testing.T) {
 
 	page := reloginFixPage(t, server.URL+"/login")
 	c := reloginFixCrawler(t, classifier, Options{AllowDestructiveActions: false})
-	c.signIn(page, nil, server.URL+"/login")
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
 
 	mu.Lock()
 	defer mu.Unlock()
 	require.False(t, c.loggedIn)
 	require.Zero(t, posts, "the destructive login form is not submitted")
+}
+
+// A protected URL can serve the login form and redirect elsewhere after
+// login. The interrupted URL is loaded again after sign-in, not skipped as if
+// it were the login page, and both login and recovery wait for request limits.
+func TestSignInRecoversProtectedURLLoginForm(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	reportLoads := 0
+	var waited []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		case r.URL.Path == "/dashboard":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		case r.URL.Path == "/report":
+			cookie, err := r.Cookie("sid")
+			if err != nil || cookie.Value != "live" {
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+				return
+			}
+			mu.Lock()
+			reportLoads++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Report</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/report")
+	c := reloginFixCrawler(t, classifier, Options{})
+	c.options.WaitRequest = func(_ context.Context, host string) error {
+		mu.Lock()
+		waited = append(waited, host)
+		mu.Unlock()
+		return nil
+	}
+	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
+
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/report"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn)
+	require.Equal(t, 1, loginPosts)
+	require.Equal(t, 1, reportLoads, "the protected URL is loaded again after login")
+	info, err := page.Info()
+	require.NoError(t, err)
+	require.Equal(t, server.URL+"/report", info.URL)
+	require.GreaterOrEqual(t, len(waited), 2, "login submit and recovery both wait for request limits")
+	for _, host := range waited {
+		require.Equal(t, hostOfURL(server.URL), host)
+	}
+}
+
+// A rejected password is submitted once, even when the response re-sets a
+// cookie and leaves the login form on the page.
+func TestSignInDoesNotRetryRejectedPassword(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			loginPosts++
+			n := loginPosts
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "flash", Value: fmt.Sprintf("%d", n), Path: "/"})
+		}
+		_, _ = fmt.Fprint(w, reloginFixLoginPage)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.False(t, c.loggedIn)
+	require.True(t, c.loginRejected)
+	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+}
+
+// The credentials stay on the host that established the session, so another
+// in-scope login form does not receive them.
+func TestSignInStaysOnLoginHost(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+			return
+		}
+		_, _ = fmt.Fprint(w, reloginFixLoginPage)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	c.loggedIn = true
+	c.loginHost = "app.example.com"
+
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Zero(t, loginPosts, "another host's login form does not get the credentials")
+}
+
+// With the none page-load strategy, an accepted login whose handler updates the
+// session and removes the form asynchronously still counts as signed in.
+func TestSignInWaitsForLoginWithPageLoadStrategyNone(t *testing.T) {
+	if path, _ := launcher.LookPath(); path == "" {
+		t.Skip("chrome/chromium not found, skipping browser test")
+	}
+	classifier := reloginFixClassifier(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+			<form id="login" method="post" action="/login" onsubmit="event.preventDefault(); setTimeout(function(){ document.cookie='sid=live; path=/'; document.getElementById('login').remove(); }, 200);">
+				<label>Email <input type="email" name="email"></label>
+				<label>Password <input type="password" name="password"></label>
+				<button type="submit">Sign in</button>
+			</form>
+		</body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true, PageLoadStrategy: "none"})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	t.Cleanup(func() { l.PutBrowserToPool(page) })
+	require.NoError(t, page.Navigate(server.URL+"/login"))
+	require.NoError(t, page.WaitLoad())
+
+	c := reloginFixCrawler(t, classifier, Options{PageLoadStrategy: "none"})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+	require.True(t, c.loggedIn, "the asynchronous accepted login is signed in")
 }
 
 type reloginCapSite struct {

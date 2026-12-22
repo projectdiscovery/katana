@@ -195,7 +195,7 @@ func (c *Crawler) navigateBackToStateOrigin(ctx context.Context, action *types.A
 	}
 
 	// Try to see if we can move back using the browser history
-	newPageHash, err := c.tryBrowserHistoryNavigation(page, originPageState, action)
+	newPageHash, err := c.tryBrowserHistoryNavigation(ctx, page, originPageState, action)
 	if err != nil {
 		c.logger.Debug("Failed to navigate back using browser history", slog.String("error", err.Error()))
 	}
@@ -296,7 +296,7 @@ func isElementMatch(current, target *types.HTMLElement) bool {
 	return matchCount >= 2
 }
 
-func (c *Crawler) tryBrowserHistoryNavigation(page *browser.BrowserPage, originPageState *types.PageState, action *types.Action) (string, error) {
+func (c *Crawler) tryBrowserHistoryNavigation(ctx context.Context, page *browser.BrowserPage, originPageState *types.PageState, action *types.Action) (string, error) {
 	canNavigateBack, stepsBack, err := c.isBackNavigationPossible(page, originPageState)
 	if err != nil {
 		return "", err
@@ -322,6 +322,11 @@ func (c *Crawler) tryBrowserHistoryNavigation(page *browser.BrowserPage, originP
 
 	if err := page.WaitPageLoadHeurisitics(); err != nil {
 		c.logger.Debug("Failed to wait for page load after navigating back using browser history", slog.String("error", err.Error()))
+	}
+	if hasPasswordField(page) {
+		if err := c.signInIfNeeded(ctx, page, &types.Action{Type: types.ActionTypeLoadURL, Input: originPageState.URL}); err != nil {
+			return "", err
+		}
 	}
 	newPageHash, pageState, err := c.isCorrectNavigation(page, action)
 	if c.diagnostics != nil && pageState != nil {
@@ -378,6 +383,11 @@ func (c *Crawler) tryShortestPathNavigation(ctx context.Context, action *types.A
 	for i, pathAction := range actions {
 		if err := c.executeCrawlStateAction(ctx, pathAction, page); err != nil {
 			return "", err
+		}
+		if hasPasswordField(page) {
+			if err := c.signInIfNeeded(ctx, page, pathAction); err != nil {
+				return "", err
+			}
 		}
 		// Intermediate states were scrolled when discovered, so the next
 		// hop may target a lazily revealed element.
