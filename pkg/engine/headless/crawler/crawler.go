@@ -64,7 +64,11 @@ type Crawler struct {
 	// loginRejected stops auto-login after the app rejected the credentials,
 	// so a wrong password is not sent again on every later login page.
 	loginRejected bool
-	closeOnce     sync.Once
+	// loginConfirmed records that a reloaded target came back without the
+	// login form, so a later redirect to it is a restricted page, not a
+	// rejected login.
+	loginConfirmed bool
+	closeOnce      sync.Once
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
 }
@@ -1146,6 +1150,18 @@ func (c *Crawler) markLoggedIn(origin string) {
 	}
 }
 
+func (c *Crawler) markLoginConfirmed() {
+	c.loginMu.Lock()
+	c.loginConfirmed = true
+	c.loginMu.Unlock()
+}
+
+func (c *Crawler) isLoginConfirmed() bool {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	return c.loginConfirmed
+}
+
 func (c *Crawler) markLoginRejected() {
 	c.loginMu.Lock()
 	c.loginRejected = true
@@ -1259,11 +1275,21 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	// another password form on the target, such as a change-password page, is
 	// no sign of a rejected login: only the form that was submitted is
 	forms, formsErr := page.GetAllForms()
-	if formsErr != nil || !loginFormListed(forms, nil, submittedForm) {
+	if formsErr != nil {
+		return nil
+	}
+	if !loginFormListed(forms, nil, submittedForm) {
+		c.markLoginConfirmed()
 		return nil
 	}
 	// the reloaded page still lists the submitted login form
 	if !sameStateURL(target, pageURL) {
+		if c.isLoginConfirmed() {
+			// a confirmed session sent to the login page is a restricted page:
+			// keep the session and the sign-in
+			c.logger.Info("Page redirected to login after a confirmed sign-in, keeping session", slog.String("url", target))
+			return nil
+		}
 		// the app sent the target to its login page again, so the form that
 		// vanished was a rejection page, not a session: stop sending the password
 		c.markLoginRejected()
