@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -921,7 +922,11 @@ func TestSignInSeededLoginURLContinuesFromPostLoginPage(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	page := reloginFixPage(t, server.URL+"/login")
-	c := reloginFixCrawler(t, classifier, Options{})
+	var waits atomic.Int32
+	c := reloginFixCrawler(t, classifier, Options{WaitRequest: func(context.Context, string) error {
+		waits.Add(1)
+		return nil
+	}})
 	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/login"}
 	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
 
@@ -931,6 +936,7 @@ func TestSignInSeededLoginURLContinuesFromPostLoginPage(t *testing.T) {
 	info, err := page.Info()
 	require.NoError(t, err)
 	require.Equal(t, server.URL+"/dashboard", info.URL, "the crawl goes on from the post-login page")
+	require.Equal(t, int32(2), waits.Load(), "the target reload and the post-login load both pass the request limit")
 }
 
 // A target with its own password form, such as a change-password page, loaded

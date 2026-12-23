@@ -1306,6 +1306,12 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	}
 	// the target is the login page itself, which the app serves to a signed-in
 	// browser too: continue from the page the login landed on
+	if err := c.waitForNavigation(ctx, &types.Action{Type: types.ActionTypeLoadURL, Input: postLoginURL}, page); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := c.navigateWithRetries(ctx, page, postLoginURL); err != nil {
 		return err
 	}
