@@ -228,7 +228,18 @@ func ResponseRetryAfter(resp *navigation.Response) time.Duration {
 	if resp == nil || resp.Resp == nil {
 		return 0
 	}
-	delay, ok := parseRetryAfter(resp.Resp.Header.Get("Retry-After"), time.Now())
+	return RetryAfterWait(resp.Resp.Header)
+}
+
+// RetryAfterWait returns the wait a response's Retry-After asks for, or zero
+// when it asks for nothing the crawl can pace itself with: a header that is
+// absent or unreadable, or a wait past retryAfterCap, which is a host asking
+// the crawl to stop rather than to slow down.
+func RetryAfterWait(header http.Header) time.Duration {
+	if header == nil {
+		return 0
+	}
+	delay, ok := parseRetryAfter(header.Get("Retry-After"), time.Now())
 	if !ok || delay > retryAfterCap {
 		return 0
 	}

@@ -24,21 +24,27 @@ type rootFile struct {
 // or a failed request returns nil without an error: most sites have neither a
 // .git directory nor every well-known file, and one of them failing must not
 // stop the others. Only a done context is an error.
-func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope ScopeValidator, URL, path string, limit int) (*rootFile, error) {
+func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope ScopeValidator, hooks *requestHooks, requestLimit *requestLimit, URL, path string, limit int) (*rootFile, error) {
 	URL = originURL(URL)
+	// a known file waits for the crawl's request limits like a page does: the
+	// rate limit, the delay and the host backoff, including a wait the host
+	// asked for on an earlier known file
+	if err := requestLimit.wait(ctx, URL+path); err != nil {
+		return nil, err
+	}
 	if scope != nil {
 		root := rootHostname(URL)
 		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
 			return scope(u, root)
 		})
 	}
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, URL+path, nil)
+	req, err := hooks.build(ctx, URL+path)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create request")
 	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
 
 	resp, err := client.Do(req)
+	hooks.saw(resp)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr

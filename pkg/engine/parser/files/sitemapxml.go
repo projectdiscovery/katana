@@ -84,6 +84,7 @@ type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
 	limit      *requestLimit
+	hooks      *requestHooks
 }
 
 // Visit visits the provided URL with file crawlers
@@ -186,7 +187,7 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	req, err := r.hooks.build(ctx, requestURL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
 	}
@@ -197,6 +198,7 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
 	resp, err := r.httpclient.Do(req)
+	r.hooks.saw(resp)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
 	}

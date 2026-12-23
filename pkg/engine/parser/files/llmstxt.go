@@ -25,12 +25,14 @@ type llmsTxtCrawler struct {
 	httpclient  *retryablehttp.Client
 	scope       ScopeValidator
 	maxBodySize int
+	hooks       *requestHooks
+	limit       *requestLimit
 }
 
 // Visit fetches /llms.txt at the origin of URL and returns a request for every
 // link it lists.
 func (l *llmsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	file, err := fetchRootFile(ctx, l.httpclient, l.scope, URL, "/llms.txt", sizeLimit(l.maxBodySize, maxLLMsTxtSize))
+	file, err := fetchRootFile(ctx, l.httpclient, l.scope, l.hooks, l.limit, URL, "/llms.txt", sizeLimit(l.maxBodySize, maxLLMsTxtSize))
 	if err != nil || file == nil {
 		return nil, err
 	}

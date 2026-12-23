@@ -26,6 +26,7 @@ type robotsTxtCrawler struct {
 	scope       ScopeValidator
 	limit       *requestLimit
 	maxBodySize int
+	hooks       *requestHooks
 }
 
 // Visit visits the provided URL with file crawlers
@@ -41,13 +42,16 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		})
 	}
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err := r.limit.wait(ctx, requestURL); err != nil {
+		return nil, err
+	}
+	req, err := r.hooks.build(ctx, requestURL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not create request")
 	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
 
 	resp, err := r.httpclient.Do(req)
+	r.hooks.saw(resp)
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
 	}

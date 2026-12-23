@@ -97,26 +97,47 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
-	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
-		if err != nil {
-			return nil, errkit.Wrap(err, "could not create http client")
-		}
-		shared.knownFilesClient = httpclient
-		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
-			validated, err := options.ValidateScope(u.String(), rootHostname)
-			return err == nil && validated
-		})
-		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
-		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
-	}
-
 	// create an empty cookie jar, this is used to store cookies during the crawl
 	jar, err := httputil.NewCookieJar()
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create cookie jar")
 	}
 	shared.Jar = jar
+
+	if options.Options.KnownFiles != "" {
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
+		if err != nil {
+			return nil, errkit.Wrap(err, "could not create http client")
+		}
+		shared.knownFilesClient = httpclient
+		// a known file is a request to the target like any other: it carries the
+		// crawl's headers and cookies, so a site that serves robots.txt or
+		// sitemap.xml only to a signed-in client still gives them to the crawl
+		applyCookieJar(httpclient, jar)
+		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
+			validated, err := options.ValidateScope(u.String(), rootHostname)
+			return err == nil && validated
+		})
+		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
+		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
+		shared.KnownFiles.SetRequestDecorator(func(req *retryablehttp.Request) {
+			for name, value := range shared.Headers {
+				req.Header.Set(name, value)
+				if strings.EqualFold(name, "Host") {
+					req.Host = value
+				}
+			}
+		})
+		// a throttle on a known file paces the host like one on a page does:
+		// otherwise the crawl fetches the rest of the known files from a host
+		// that just asked it to wait
+		shared.KnownFiles.SetResponseObserver(func(resp *http.Response) {
+			if resp == nil || !IsThrottled(resp.StatusCode) {
+				return
+			}
+			shared.RecordThrottle(strings.ToLower(RespondingHost(resp, "")), resp.StatusCode, RetryAfterWait(resp.Header))
+		})
+	}
 
 	if options.Options.FilterSimilar {
 		shared.PathTrie = utils.NewPathTrie(options.Options.FilterSimilarThreshold)
