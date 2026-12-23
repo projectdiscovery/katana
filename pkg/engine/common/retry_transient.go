@@ -2,13 +2,18 @@ package common
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -19,6 +24,81 @@ const (
 	retryAfterCap        = 30 * time.Second
 	maxRetryAfterSeconds = int64(math.MaxInt64 / time.Second)
 )
+
+// idempotentMethod reports whether a request may be sent again after the
+// server may already have received it. A GET, HEAD, OPTIONS, TRACE, PUT or
+// DELETE repeated is the same request; a POST or a PATCH repeated is a second
+// one, and for a form it is a second submission: a sign-up, a payment, a
+// delete, whatever the form did the first time.
+func idempotentMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// requestMethodKey carries the method of the request a retry decision is about.
+// retryablehttp hands the policy the context and the response, and a transport
+// error arrives without a request, so the method travels in the context.
+type requestMethodKey struct{}
+
+// WithRequestMethod records the method of a request in its context, for the
+// retry policy that decides whether it may be sent again.
+func WithRequestMethod(ctx context.Context, method string) context.Context {
+	if method == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestMethodKey{}, strings.ToUpper(method))
+}
+
+// requestMethod returns the method recorded by WithRequestMethod.
+func requestMethod(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	method, _ := ctx.Value(requestMethodKey{}).(string)
+	return method
+}
+
+// requestNotSent reports whether an error happened before the request could
+// have reached the server: the connection was never made, the name did not
+// resolve, or the handshake failed. Anything else, a reset, an end of file, a
+// timeout, says nothing about whether the server acted on the request, and a
+// request with a body is not repeated on a maybe.
+func requestNotSent(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		switch opErr.Op {
+		case "dial", "proxyconnect":
+			return true
+		}
+	}
+	var recordErr tls.RecordHeaderError
+	if errors.As(err, &recordErr) {
+		return true
+	}
+	var unknownAuthority x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthority) {
+		return true
+	}
+	var hostnameErr x509.HostnameError
+	if errors.As(err, &hostnameErr) {
+		return true
+	}
+	var certificateInvalid x509.CertificateInvalidError
+	if errors.As(err, &certificateInvalid) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
 
 // transientStatus reports whether a status is one a server sends when it is
 // briefly unable to answer. 500 is deliberately not in the set: it is often the
@@ -85,8 +165,22 @@ func isASCIIDigits(s string) bool {
 // transient status.
 func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
 	return func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		method := requestMethod(ctx)
+		if method == "" && resp != nil && resp.Request != nil {
+			method = resp.Request.Method
+		}
 		retry, policyErr := retryablehttp.HostSprayRetryPolicy()(ctx, resp, err)
-		if retry || policyErr != nil || resp == nil {
+		if policyErr != nil {
+			return retry, policyErr
+		}
+		// A request that may have reached the server is sent again only when
+		// sending it again is the same request, whether the retry would come
+		// from the transport error or from the status. For a form, a retry is a
+		// second submission.
+		if !idempotentMethod(method) && !requestNotSent(err) {
+			return false, nil
+		}
+		if retry || resp == nil {
 			return retry, policyErr
 		}
 		if !transientStatus(resp.StatusCode) {
@@ -125,4 +219,18 @@ func retryAfterBackoff(min, max time.Duration, attemptNum int, resp *http.Respon
 		}
 	}
 	return retryablehttp.DefaultBackoff()(min, max, attemptNum, resp)
+}
+
+// ResponseRetryAfter returns the wait a throttled response asked for, capped
+// the way a retry is: a host asking for longer than a retry may wait is asking
+// the crawl to stop, and the crawl's own backoff takes over.
+func ResponseRetryAfter(resp *navigation.Response) time.Duration {
+	if resp == nil || resp.Resp == nil {
+		return 0
+	}
+	delay, ok := parseRetryAfter(resp.Resp.Header.Get("Retry-After"), time.Now())
+	if !ok || delay > retryAfterCap {
+		return 0
+	}
+	return delay
 }

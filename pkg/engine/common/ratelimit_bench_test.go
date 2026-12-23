@@ -135,7 +135,7 @@ func BenchmarkRateLimit_ThrottledHost(b *testing.B) {
 				resp, err := http.Get(srv.URL)
 				if err == nil {
 					if IsThrottled(resp.StatusCode) {
-						shared.RecordThrottle(srv.URL, resp.StatusCode)
+						shared.RecordThrottle(srv.URL, resp.StatusCode, 0)
 					} else {
 						shared.RecordSuccess(srv.URL)
 						if resp.StatusCode == http.StatusOK {
