@@ -936,7 +936,7 @@ func TestSignInSeededLoginURLContinuesFromPostLoginPage(t *testing.T) {
 	info, err := page.Info()
 	require.NoError(t, err)
 	require.Equal(t, server.URL+"/dashboard", info.URL, "the crawl goes on from the post-login page")
-	require.Equal(t, int32(2), waits.Load(), "the target reload and the post-login load both pass the request limit")
+	require.Equal(t, int32(3), waits.Load(), "the form submit, the target reload and the post-login load each pass the request limit")
 }
 
 // A target with its own password form, such as a change-password page, loaded
