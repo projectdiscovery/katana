@@ -2,8 +2,8 @@ package runner
 
 import (
 	"encoding/json"
-	"os"
 	"strconv"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine"
@@ -33,9 +33,23 @@ type Runner struct {
 	options        *types.Options
 	state          *RunnerState
 	networkpolicy  *networkpolicy.NetworkPolicy
+	// saveMu serializes saves of the resume file
+	saveMu sync.Mutex
 }
 
 type RunnerState struct {
+	// Version is the format of the file. A file written before the crawl state
+	// existed has no version and no seeds.
+	Version int `json:",omitempty"`
+	// Engine is the engine that wrote the file, and Checkpointed says whether it
+	// could describe where its crawl stopped. A run whose engine cannot describe
+	// that cannot be continued, and a resume says so instead of starting over.
+	Engine       string `json:",omitempty"`
+	Checkpointed bool   `json:",omitempty"`
+	// Options are the crawl options that decide what the crawl accepts and
+	// queues, as they were when the file was written. A resume compares them
+	// with the options of the run that continues the crawl.
+	Options      map[string]string `json:",omitempty"`
 	InFlightUrls *mapsutil.SyncLockMap[string, struct{}]
 	// Seeds holds, by seed URL, where the crawl of each in-flight seed
 	// stopped. It is empty for engines that cannot checkpoint and in resume
@@ -82,18 +96,12 @@ func New(options *types.Options) (*Runner, error) {
 	if options.ShouldResume() {
 		gologger.Info().Msg("Resuming from save checkpoint")
 
-		file, err := os.ReadFile(options.Resume)
+		runnerState, err := readResumeState(options.Resume)
 		if err != nil {
 			return nil, err
 		}
-
-		runnerState := &RunnerState{}
-		err = json.Unmarshal(file, runnerState)
-		if err != nil {
+		if err := validateResumeState(runnerState, engineName(options), options.Resume, options); err != nil {
 			return nil, err
-		}
-		if runnerState.InFlightUrls == nil {
-			return nil, errkit.New("resume file has no in-flight urls")
 		}
 		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
 		resumeSeeds = runnerState.Seeds
@@ -248,9 +256,20 @@ func (r *Runner) SaveState(resumeFilename string) error {
 	// against that same reading: a seed that finishes while the checkpoint is
 	// assembled would otherwise be written with its state but without being in
 	// flight, and a resume only crawls the seeds that are.
+	// two signals, or a signal and a caller, can ask for a save at once; the
+	// checkpoint that lands last has to be one whole state, not two interleaved
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+
 	inFlight := r.state.InFlightUrls.GetAll()
-	runnerState := &RunnerState{InFlightUrls: capturedInFlight(inFlight)}
+	runnerState := &RunnerState{
+		Version:      resumeStateVersion,
+		Engine:       engineName(r.options),
+		Options:      crawlFingerprint(r.options),
+		InFlightUrls: capturedInFlight(inFlight),
+	}
 	if cp, ok := r.crawler.(checkpointer); ok {
+		runnerState.Checkpointed = true
 		seeds := cp.Checkpoint()
 		for seed := range seeds {
 			if _, running := inFlight[seed]; !running {
@@ -264,12 +283,10 @@ func (r *Runner) SaveState(resumeFilename string) error {
 	if err != nil {
 		return err
 	}
-	// the file holds request headers and bodies, which can carry credentials
-	if err := os.WriteFile(resumeFilename, data, 0o600); err != nil {
-		return err
+	if !runnerState.Checkpointed {
+		gologger.Warning().Msgf("This crawl cannot be continued from its resume file: the %s engine does not save where its crawl stopped, so a resume starts every seed over.\n", runnerState.Engine)
 	}
-	// WriteFile keeps the mode of a file that already exists
-	return os.Chmod(resumeFilename, 0o600)
+	return writeStateFileAtomic(resumeFilename, data)
 }
 
 // capturedInFlight copies the in-flight seeds so the resume file carries the

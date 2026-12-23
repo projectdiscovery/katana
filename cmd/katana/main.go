@@ -379,19 +379,28 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		for range c {
+			// One save. The next Ctrl+C falls through to the default handler and
+			// ends the process at once, which is safe because the checkpoint is
+			// replaced atomically: it is either the previous one or the new one.
+			signal.Stop(c)
+
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
 			// describe the crawl before closing the runner releases it
 			gologger.Info().Msgf("Creating resume file: %s\n", resumeFilename)
 			err := runner.SaveState(resumeFilename)
+			exitCode := 0
 			if err != nil {
+				// the crawl cannot be continued from this run, so the exit status
+				// says so rather than reporting a clean stop
 				gologger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				exitCode = 1
 			}
 
 			if err := runner.Close(); err != nil {
 				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
-			os.Exit(0)
+			os.Exit(exitCode)
 		}
 	}()
 }
