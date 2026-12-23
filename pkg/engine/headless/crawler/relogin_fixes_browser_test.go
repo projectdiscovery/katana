@@ -1002,6 +1002,50 @@ func TestSignInRestrictedPageAfterConfirmedLoginKeepsSession(t *testing.T) {
 	require.False(t, rejected, "a restricted page after a confirmed sign-in keeps auto-login on")
 }
 
+// A crawl that starts at / and logs in back to / confirms the sign-in too, so a
+// restricted page afterwards keeps auto-login on.
+func TestSignInLandingOnTargetConfirmsLogin(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	authed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			authed = true
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		case r.URL.Path == "/" && !authed:
+			http.Redirect(w, r, "/login", http.StatusFound)
+		case r.URL.Path == "/":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Home</h1></body></html>`)
+		case r.URL.Path == "/admin":
+			http.Redirect(w, r, "/login", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/")
+	c := reloginFixCrawler(t, classifier, Options{})
+	root := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/"}
+	require.NoError(t, c.signIn(context.Background(), page, root, server.URL+"/login"))
+	require.True(t, c.isLoginConfirmed(), "the login landed on the target without the login form")
+
+	require.NoError(t, page.Navigate(server.URL+"/admin"))
+	require.NoError(t, page.WaitLoad())
+	admin := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/admin"}
+	require.NoError(t, c.signIn(context.Background(), page, admin, server.URL+"/login"))
+
+	_, rejected, _ := c.loginState()
+	require.False(t, rejected, "a restricted page after a confirmed sign-in keeps auto-login on")
+}
+
 // A rejection page without the login form is not a session: the target still
 // lands on the login form after it, so the password is not sent again.
 func TestSignInRejectionPageWithoutFormStopsSignIn(t *testing.T) {

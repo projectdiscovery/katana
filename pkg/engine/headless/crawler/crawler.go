@@ -1252,6 +1252,11 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	postLoginURL := ""
 	if info, infoErr := page.Info(); infoErr == nil {
 		if sameStateURL(info.URL, target) {
+			// the login landed on the target; a rejection page served at the
+			// login URL itself must not confirm
+			if !sameStateURL(target, pageURL) {
+				c.markLoginConfirmed()
+			}
 			return nil
 		}
 		postLoginURL = info.URL
