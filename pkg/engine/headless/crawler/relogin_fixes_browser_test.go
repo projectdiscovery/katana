@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/happyhackingspace/dit"
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	"github.com/projectdiscovery/rod/lib/launcher"
@@ -90,6 +91,8 @@ func reloginFixPage(t *testing.T, pageURL string) *browser.BrowserPage {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	t.Parallel()
+	browserlimit.Acquire(t)
 	l, err := browser.NewLauncher(browser.LauncherOptions{MaxBrowsers: 1, NoSandbox: true})
 	require.NoError(t, err)
 	t.Cleanup(l.Close)
@@ -619,6 +622,8 @@ func TestSignInWaitsForLoginWithPageLoadStrategyNone(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	t.Parallel()
+	browserlimit.Acquire(t)
 	classifier := reloginFixClassifier(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -653,6 +658,8 @@ func TestSignInWaitsForLoginWithPageLoadStrategyLoad(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	t.Parallel()
+	browserlimit.Acquire(t)
 	classifier := reloginFixClassifier(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -800,6 +807,8 @@ func TestCrawlSignsInMoreThanTenTimes(t *testing.T) {
 	if path, _ := launcher.LookPath(); path == "" {
 		t.Skip("chrome/chromium not found, skipping browser test")
 	}
+	t.Parallel()
+	browserlimit.Acquire(t)
 	classifier := reloginFixClassifier(t)
 	site := &reloginCapSite{sessions: map[string]bool{}, reached: map[string]bool{}}
 	server := httptest.NewServer(site)
