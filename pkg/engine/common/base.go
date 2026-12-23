@@ -1232,7 +1232,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				// The probe was built from the URL the response came from, which
 				// is the URL after any redirect the client followed, not the URL
 				// that was asked for.
-				navigationRequests = wsdlProbes(navigationRequests, resp.Resp.Request.URL.String())
+				navigationRequests = WsdlProbes(navigationRequests, resp.Resp.Request.URL.String())
 			}
 			s.ObservePage(crawlSession, navigationRequests)
 			s.Enqueue(crawlSession.Queue, navigationRequests...)
@@ -1242,11 +1242,11 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 	return crawlSession.Err()
 }
 
-// wsdlProbes keeps the requests that ask a service for its WSDL, which is the
+// WsdlProbes keeps the requests that ask a service for its WSDL, which is the
 // only request an error document of a .asmx or .svc URL still carries. Only the
 // probe for the URL that was requested is kept: an error body's own link to
 // another path or another host with ?wsdl is not this service's probe.
-func wsdlProbes(requests []*navigation.Request, requestURL string) []*navigation.Request {
+func WsdlProbes(requests []*navigation.Request, requestURL string) []*navigation.Request {
 	service, err := url.Parse(requestURL)
 	if err != nil {
 		return nil

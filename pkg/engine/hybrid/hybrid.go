@@ -494,12 +494,16 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		return true
 	}
 
-	if c.SkipPageParse(req, resp) {
+	// The plan decides what a main document leaves the crawl: nothing when the
+	// verdict skipped it, and only the ?wsdl probe when it is a classified
+	// service answer whose body is an error template.
+	skipParse, wsdlOnly := c.PageParsePlan(req, resp, c.PageVerdict(req, resp))
+	if skipParse && !wsdlOnly {
 		c.ObservePage(crawlSession, nil)
 		return true
 	}
 
-	navigationRequests := c.Options.Parser.ParseResponse(resp)
+	navigationRequests := keepPageRequests(c.Options.Parser.ParseResponse(resp), resp, req.URL, wsdlOnly)
 	c.ObservePage(crawlSession, navigationRequests)
 	c.Enqueue(crawlSession.Queue, navigationRequests...)
 	return true

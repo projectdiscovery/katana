@@ -59,7 +59,7 @@ func TestWsdlProbesKeepsOnlyTheRequestedService(t *testing.T) {
 		{URL: "https://shop.example/svc/Orders.asmx"},
 	}
 
-	kept := wsdlProbes(requests, "https://shop.example/svc/Orders.asmx")
+	kept := WsdlProbes(requests, "https://shop.example/svc/Orders.asmx")
 	require.Len(t, kept, 1)
 	require.Equal(t, "https://shop.example/svc/Orders.asmx?wsdl", kept[0].URL)
 }
