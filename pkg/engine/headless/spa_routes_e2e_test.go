@@ -113,4 +113,19 @@ func TestE2E_Crawl_VisitsSPARouterRoutes(t *testing.T) {
 		}, "/app/")
 		require.Positive(t, hits["/api/app/hidden"], "route /hidden was never visited, hits=%v", hits)
 	})
+
+	t.Run("history routing without a base element", func(t *testing.T) {
+		hits, _ := crawl(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/app.js":
+				w.Header().Set("Content-Type", "application/javascript")
+				_, _ = fmt.Fprint(w, `const router=createRouter({routes:[{path:"/",name:"home",component:H},{path:"/hidden",name:"hidden",component:X}]});`)
+			default:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprint(w, strings.Replace(strings.Replace(historyRoutedApp, `<base href="/app/">`, "", 1), "/app/app.js", "/app.js", 1))
+			}
+		}, "/users/42")
+		require.Positive(t, hits["/api/hidden"], "route /hidden was never visited from the origin, hits=%v", hits)
+		require.Zero(t, hits["/api/users/hidden"], "route /hidden was resolved against the page path")
+	})
 }
