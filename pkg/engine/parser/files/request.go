@@ -22,6 +22,7 @@ type KnownFiles struct {
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
 	hooks      *requestHooks
+	cache      *bodyCache
 	robots     *robotsTxtCrawler
 	git        *gitIndexCrawler
 	dsStore    *dsStoreCrawler
@@ -128,6 +129,7 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 		httpclient: httpclient,
 		limit:      &requestLimit{},
 		hooks:      &requestHooks{},
+		cache:      newBodyCache(),
 	}
 	var scope ScopeValidator
 	if len(scopeValidator) > 0 && scopeValidator[0] != nil {
@@ -136,40 +138,40 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	}
 	switch files {
 	case "robotstxt":
-		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "sitemapxml":
-		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		crawler := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.parsers = append(parser.parsers, crawler.Visit)
 	case "git":
-		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
 	case "dsstore":
-		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
 	case "wellknown":
-		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
 	case "llmstxt":
-		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.llmsTxt.Visit)
 	default:
-		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		crawler := &robotsTxtCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.robots = crawler
 		parser.parsers = append(parser.parsers, crawler.Visit)
 		// git, .DS_Store, the well-known files and llms.txt go before sitemap.xml:
 		// a missing sitemap is an error, and the first error ends
 		// RequestWithContext
-		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.git = &gitIndexCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.git.Visit)
-		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		parser.dsStore = &dsStoreCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.dsStore.Visit)
-		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.wellKnown = &wellKnownCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.wellKnown.Visit)
-		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit}
+		parser.llmsTxt = &llmsTxtCrawler{httpclient: httpclient, scope: scope, hooks: parser.hooks, limit: parser.limit, cache: parser.cache}
 		parser.parsers = append(parser.parsers, parser.llmsTxt.Visit)
-		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks}
+		another := &sitemapXmlCrawler{httpclient: httpclient, scope: scope, limit: parser.limit, hooks: parser.hooks, cache: parser.cache}
 		parser.parsers = append(parser.parsers, another.Visit)
 	}
 	return parser

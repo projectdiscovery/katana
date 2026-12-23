@@ -43,6 +43,7 @@ type dsStoreCrawler struct {
 	limit       *requestLimit
 	maxBodySize int
 	hooks       *requestHooks
+	cache       *bodyCache
 }
 
 // Visit reads /.DS_Store at the origin of URL, and the .DS_Store of every
@@ -67,7 +68,7 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 			}
 		}
 		fetches++
-		file, err := fetchRootFile(ctx, d.httpclient, d.scope, d.hooks, d.limit, URL, current.path+".DS_Store", sizeLimit(d.maxBodySize, maxDSStoreSize))
+		file, err := fetchRootFile(ctx, d.httpclient, d.scope, d.hooks, d.limit, d.cache, URL, current.path+".DS_Store", sizeLimit(d.maxBodySize, maxDSStoreSize))
 		if err != nil {
 			return navigationRequests, err
 		}

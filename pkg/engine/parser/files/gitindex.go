@@ -25,12 +25,13 @@ type gitIndexCrawler struct {
 	maxBodySize int
 	hooks       *requestHooks
 	limit       *requestLimit
+	cache       *bodyCache
 }
 
 // Visit fetches /.git/index from the origin of URL and returns a request for
 // every path it tracks.
 func (g *gitIndexCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	file, err := fetchRootFile(ctx, g.httpclient, g.scope, g.hooks, g.limit, URL, "/.git/index", sizeLimit(g.maxBodySize, maxGitIndexSize))
+	file, err := fetchRootFile(ctx, g.httpclient, g.scope, g.hooks, g.limit, g.cache, URL, "/.git/index", sizeLimit(g.maxBodySize, maxGitIndexSize))
 	if err != nil || file == nil {
 		return nil, err
 	}

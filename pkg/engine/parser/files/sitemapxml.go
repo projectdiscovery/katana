@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -85,6 +84,7 @@ type sitemapXmlCrawler struct {
 	scope      ScopeValidator
 	limit      *requestLimit
 	hooks      *requestHooks
+	cache      *bodyCache
 }
 
 // Visit visits the provided URL with file crawlers
@@ -173,9 +173,6 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
 		return r.revisit(ctx, entry, root, depth)
 	}
-	if err := r.limit.wait(ctx, requestURL); err != nil {
-		return nil, err
-	}
 	return r.crawl(ctx, requestURL, root, depth)
 }
 
@@ -187,28 +184,25 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
-	req, err := r.hooks.build(ctx, requestURL)
-	if err != nil {
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
-	}
 	entry := fetchedSitemap(ctx, requestURL)
 	if entry == nil {
 		entry = markFetched(ctx, requestURL, depth)
 	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
-	r.hooks.saw(resp)
+	// the same sitemap serves every seed of an origin, and the cache waits for
+	// the crawl's request limits only when it has to fetch
+	file, err := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, maxSitemapSize)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
 	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			gologger.Error().Msgf("Error closing response body: %v\n", err)
-		}
-	}()
-
-	sitemap, err := parseReader(resp.Body)
+	if file == nil || !file.ok() {
+		return nil, nil
+	}
+	resp := file.response()
+	sitemap, err := parseReader(bytes.NewReader(file.body))
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not parse sitemap")
 	}

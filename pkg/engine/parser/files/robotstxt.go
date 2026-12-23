@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -27,6 +26,7 @@ type robotsTxtCrawler struct {
 	limit       *requestLimit
 	maxBodySize int
 	hooks       *requestHooks
+	cache       *bodyCache
 }
 
 // Visit visits the provided URL with file crawlers
@@ -42,34 +42,22 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		})
 	}
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
-	if err := r.limit.wait(ctx, requestURL); err != nil {
-		return nil, err
-	}
-	req, err := r.hooks.build(ctx, requestURL)
+	sizeLimit := r.robotsSizeLimit()
+	// one robots.txt per origin serves every seed on that host, and the cache
+	// waits for the crawl's request limits only when it has to fetch
+	file, err := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, sizeLimit+1)
 	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not create request")
-	}
-
-	resp, err := r.httpclient.Do(req)
-	r.hooks.saw(resp)
-	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
 	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			gologger.Error().Msgf("Error closing response body: %v\n", err)
-		}
-	}()
-
 	// the body of an error or redirect response is not a robots.txt
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if file == nil || !file.ok() {
 		return nil, nil
 	}
-	sizeLimit := r.robotsSizeLimit()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
-	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
-	}
+	resp := file.response()
+	body := file.body
 	// cut on the raw bytes: normalizing first can shrink an over-cap body
 	// below the cap and keep a partial last line
 	body = normalizeRobotsText(dropCutLine(body, sizeLimit))
@@ -80,7 +68,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 
 	// robots.txt can declare sitemap locations via "Sitemap:" directives;
 	// fetch and parse them so their URLs are discovered as well.
-	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
+	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit, hooks: r.hooks, cache: r.cache}
 	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	for _, sitemapURL := range parseSitemapDirectives(body) {
