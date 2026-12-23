@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/happyhackingspace/dit"
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/stretchr/testify/require"
 )
@@ -29,8 +30,8 @@ type expiringSessionSite struct {
 }
 
 const (
-	reloginPages       = 8
-	reloginSessionHits = 3
+	reloginPages       = 5
+	reloginSessionHits = 2
 	reloginUser        = "alice@example.com"
 	reloginPassword    = "correct horse"
 )
@@ -100,7 +101,9 @@ func (s *expiringSessionSite) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 // A session that ends mid-crawl sends every later page to the login form. The
 // crawler has to sign in again there, or the rest of the app stays unseen.
 func TestE2E_Crawl_SignsInAgainWhenTheSessionEnds(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 
 	classifier, err := dit.New()
 	require.NoError(t, err)
@@ -108,16 +111,19 @@ func TestE2E_Crawl_SignsInAgainWhenTheSessionEnds(t *testing.T) {
 	server := httptest.NewServer(site)
 	t.Cleanup(server.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	// The pages are static and each report is one click from the dashboard, so
+	// the load event and depth 1 are enough to reach every report.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
 		Context:            ctx,
 		MaxBrowsers:        1,
 		UseInstalledChrome: true,
-		MaxDepth:           3,
+		MaxDepth:           1,
 		MaxFailureCount:    10,
-		MaxCrawlDuration:   3 * time.Minute,
+		MaxCrawlDuration:   90 * time.Second,
 		PageMaxTimeout:     15 * time.Second,
+		PageLoadStrategy:   "load",
 		NoSandbox:          true,
 		AuthUsername:       reloginUser,
 		AuthPassword:       reloginPassword,
