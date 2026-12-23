@@ -93,20 +93,23 @@ func New(options *types.Options) (*Runner, error) {
 		resumeSeedKeys []string
 	)
 	// create the resume configuration structure
+	var resumeState *RunnerState
 	if options.ShouldResume() {
 		gologger.Info().Msg("Resuming from save checkpoint")
 
-		runnerState, err := readResumeState(options.Resume)
+		state, err := readResumeState(options.Resume)
 		if err != nil {
 			return nil, err
 		}
-		if err := validateResumeState(runnerState, engineName(options), options.Resume, options); err != nil {
-			return nil, err
-		}
-		options.URLs = mapsutil.GetKeys(runnerState.InFlightUrls.GetAll())
-		resumeSeeds = runnerState.Seeds
-		resumeVisited = runnerState.Visited
-		resumeSeedKeys = resumeSeedVisitedKeys(runnerState)
+		// the checkpoint is validated after the options are normalized: -interactive,
+		// -auth and -rf turn on the headless engine, and -kf raises the effective
+		// depth, so both the engine and the depth a resume compares are the ones
+		// the crawl will actually use
+		resumeState = state
+		options.URLs = mapsutil.GetKeys(state.InFlightUrls.GetAll())
+		resumeSeeds = state.Seeds
+		resumeVisited = state.Visited
+		resumeSeedKeys = resumeSeedVisitedKeys(state)
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -132,6 +135,11 @@ func New(options *types.Options) (*Runner, error) {
 	}
 	if err := validateOptions(options); err != nil {
 		return nil, errkit.Wrap(err, "could not validate options")
+	}
+	if resumeState != nil {
+		if err := validateResumeState(resumeState, engineName(options), options.Resume, options); err != nil {
+			return nil, err
+		}
 	}
 	// a malformed -exclude has to fail here: the runner would otherwise hold a
 	// nil policy and panic on the first target

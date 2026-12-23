@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -92,6 +93,13 @@ func main() {
 
 	if err := katanaRunner.ExecuteCrawling(); err != nil {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
+	}
+
+	// A signal can arrive just as the crawl finishes: wait for the save the
+	// handler started, so this path does not remove the checkpoint it wrote,
+	// and so its exit status is the one the save produced.
+	if interrupted.Load() {
+		<-saveDone
 	}
 
 	dedupeStoredFields()
@@ -374,6 +382,13 @@ func defaultResumeFilename() string {
 	return filepath.Join(configDir, fmt.Sprintf("resume-%s.cfg", xid.New().String()))
 }
 
+// interrupted reports that a signal asked the crawl to stop and save, and
+// saveDone is closed once that save has finished.
+var (
+	interrupted atomic.Bool
+	saveDone    = make(chan struct{})
+)
+
 func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 	go func() {
 		c := make(chan os.Signal, 1)
@@ -383,6 +398,7 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 			// ends the process at once, which is safe because the checkpoint is
 			// replaced atomically: it is either the previous one or the new one.
 			signal.Stop(c)
+			interrupted.Store(true)
 
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
 			// describe the crawl before closing the runner releases it
@@ -400,6 +416,7 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
+			close(saveDone)
 			os.Exit(exitCode)
 		}
 	}()

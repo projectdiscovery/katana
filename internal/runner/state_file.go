@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 )
@@ -72,9 +73,18 @@ func crawlFingerprint(options *types.Options) map[string]string {
 		return nil
 	}
 	join := func(values []string) string {
-		sorted := append([]string(nil), values...)
-		sort.Strings(sorted)
-		return strings.Join(sorted, "\n")
+		// the same regex written twice is the same rule, and goflags keeps both
+		unique := make([]string, 0, len(values))
+		seen := make(map[string]struct{}, len(values))
+		for _, value := range values {
+			if _, dup := seen[value]; dup {
+				continue
+			}
+			seen[value] = struct{}{}
+			unique = append(unique, value)
+		}
+		sort.Strings(unique)
+		return strings.Join(unique, "\n")
 	}
 	return map[string]string{
 		"-d":       strconv.Itoa(options.MaxDepth),
@@ -149,8 +159,15 @@ func validateResumeState(state *RunnerState, engine, path string, options *types
 		return errkit.Newf("the resume file %s was written by a newer katana (format %d, this build reads %d)", path, state.Version, resumeStateVersion)
 	}
 	if state.Version < 2 {
-		// a file from before the crawl state was recorded: only its seed list
-		// is known, so every seed starts over. That is all the file can offer.
+		// a file written before the format was versioned. One that carries seed
+		// state is as good as a versioned file: the seeds continue where they
+		// stopped. One that carries only a seed list can only be restarted, and
+		// the run says so rather than letting it look like a continuation.
+		if len(state.Seeds) == 0 {
+			gologger.Warning().Msgf("The resume file %s carries no crawl state: every seed starts over from its seed URL.\n", path)
+		} else {
+			gologger.Info().Msgf("The resume file %s carries crawl state without a format version; continuing from it.\n", path)
+		}
 		return nil
 	}
 	if !state.Checkpointed {
@@ -204,14 +221,60 @@ func writeStateFileAtomic(path string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return errkit.Wrap(err, "could not close the resume file")
 	}
+	// The previous checkpoint is kept under a backup name until the rename is
+	// durable, so a save that fails after the rename can put it back.
+	backupPath := path + previousGenerationSuffix
+	_ = os.Remove(backupPath)
+	hadPrevious := false
+	if _, statErr := os.Stat(path); statErr == nil {
+		if linkErr := os.Link(path, backupPath); linkErr == nil {
+			hadPrevious = true
+		} else if copyErr := copyFile(path, backupPath); copyErr == nil {
+			hadPrevious = true
+		}
+	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
+		if hadPrevious {
+			_ = os.Remove(backupPath)
+		}
 		return errkit.Wrap(err, "could not replace the resume file")
 	}
 	if err := syncDir(dir); err != nil {
+		// the replacement is in place but not durable: put the previous
+		// checkpoint back so the save leaves what it found
+		if hadPrevious {
+			if restoreErr := os.Rename(backupPath, path); restoreErr == nil {
+				_ = syncDir(dir)
+			}
+		}
 		return errkit.Wrap(err, "could not flush the directory of the resume file")
 	}
+	if hadPrevious {
+		_ = os.Remove(backupPath)
+	}
 	return nil
+}
+
+// previousGenerationSuffix names the copy of the checkpoint a save is
+// replacing, kept until the replacement is durable.
+const previousGenerationSuffix = ".previous"
+
+// copyFile copies src to dst with the source's mode, for a filesystem that
+// cannot hard link the checkpoint.
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Chmod(dst, info.Mode().Perm())
 }
 
 // staleTempAge is how old a temporary checkpoint has to be before a save
