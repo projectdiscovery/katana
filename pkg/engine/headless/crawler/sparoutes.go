@@ -118,7 +118,7 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	if value, err := browserPage.Eval(`() => document.querySelector('base[href]') ? document.baseURI : ''`); err == nil {
 		baseElement = value.Value.Str()
 	}
-	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL, scripts))
+	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL, scripts, routes))
 }
 
 // routerBase is the URL a history router's paths start from: the <base>
@@ -127,7 +127,7 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 // built for a subpath (Vite base, React basename) serves its bundle and its
 // pages there with no <base> element; an app at the root shares none, so its
 // routes start from the origin.
-func routerBase(baseElement, pageURL string, scripts []string) string {
+func routerBase(baseElement, pageURL string, scripts, routes []string) string {
 	if baseElement != "" {
 		return baseElement
 	}
@@ -149,11 +149,19 @@ func routerBase(baseElement, pageURL string, scripts []string) string {
 		}
 		shared = max(shared, n)
 	}
-	prefix := "/"
-	if shared > 0 {
-		prefix += strings.Join(pageDirs[:shared], "/") + "/"
+	origin := page.Scheme + "://" + page.Host + "/"
+	if shared == 0 {
+		return origin
 	}
-	return page.Scheme + "://" + page.Host + prefix
+	prefix := strings.Join(pageDirs[:shared], "/") + "/"
+	// an app at the root whose bundle sits in a folder named like a route
+	// declares its routes with that folder, so they start from the origin
+	for _, route := range routes {
+		if strings.HasPrefix(strings.TrimPrefix(route, "/")+"/", prefix) {
+			return origin
+		}
+	}
+	return origin + prefix
 }
 
 // actions resolves routes into page loads not queued before. An app that

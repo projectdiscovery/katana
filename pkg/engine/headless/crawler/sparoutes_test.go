@@ -44,20 +44,41 @@ func TestSPARoutesCollect(t *testing.T) {
 }
 
 func TestRouterBase(t *testing.T) {
-	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/app.js"}), "without <base> a route is absolute")
-	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", nil))
-	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42", nil))
+	hidden := []string{"hidden"}
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/app.js"}, hidden), "without <base> a route is absolute")
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", nil, hidden))
+	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42", nil, hidden))
 
 	// an app built for a subpath serves its bundle there, with no <base>
 	bundle := []string{"https://app.example/app/assets/index-1a2b.js"}
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/", bundle))
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app", bundle))
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", bundle))
-	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/assets/index.js"}))
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", []string{"https://app.example/vendor/lib.js", "https://app.example/app/main.js"}),
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/", bundle, hidden))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app", bundle, hidden))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", bundle, hidden))
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/assets/index.js"}, hidden))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", []string{"https://app.example/vendor/lib.js", "https://app.example/app/main.js"}, hidden),
 		"the script that shares the most with the page names the base")
-	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/app/", []string{"https://cdn.example/app/main.js"}),
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/app/", []string{"https://cdn.example/app/main.js"}, hidden),
 		"a script on another host says nothing of the page's base")
+
+	// an app at the root whose bundle sits in a folder named like its routes
+	rootBundle := []string{"https://app.example/admin/main.js"}
+	adminRoutes := []string{"admin/users", "admin/settings"}
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/admin/users", rootBundle, adminRoutes),
+		"routes that name the shared folder are full paths from the origin")
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/admin", rootBundle, []string{"admin"}))
+	require.Equal(t, "https://app.example/admin/", routerBase("", "https://app.example/admin/users", rootBundle, []string{"users", "administrators"}),
+		"a route that only begins with the folder's letters does not name it")
+	var rootApp spaRoutes
+	require.Equal(t, []string{"https://app.example/admin/settings"},
+		inputsOf(rootApp.actions(false, nil, []string{"admin/settings"}, "https://app.example/admin/users",
+			routerBase("", "https://app.example/admin/users", rootBundle, []string{"admin/settings"}))))
+}
+
+func inputsOf(actions []*types.Action) (got []string) {
+	for _, action := range actions {
+		got = append(got, action.Input)
+	}
+	return got
 }
 
 func TestSPARoutesActions(t *testing.T) {
