@@ -87,6 +87,45 @@ func TestLLMsTxtCrawlerSkipsHTMLPages(t *testing.T) {
 	}
 }
 
+func TestLLMsTxtCrawlerSkipsXHTMLPages(t *testing.T) {
+	body := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x.dtd\">\n<html><body><script>e[r](a)</script></body></html>"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	crawler := &llmsTxtCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)}
+	navigationRequests, err := crawler.Visit(context.Background(), server.URL)
+	require.NoError(t, err)
+	require.Empty(t, navigationRequests)
+}
+
+func TestKnownFilesAllGoesOnAfterAnUnreadableRobotsTxt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			// the connection drops before the promised body arrives
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("Disallow: /a\n"))
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+		case "/llms.txt":
+			_, _ = w.Write([]byte("- [A](/a.md)\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	navigationRequests, _ := New(retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), "all").RequestWithContext(context.Background(), server.URL)
+	var got []string
+	for _, req := range navigationRequests {
+		got = append(got, req.URL)
+	}
+	require.Contains(t, got, server.URL+"/a.md")
+}
+
 func TestLLMsTxtCrawlerReadsMarkdownServedAsHTML(t *testing.T) {
 	for _, body := range []string{"# Docs\n- [A](/a.md)\n", "<!-- generated -->\n# Docs\n- [A](/a.md)\n"} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -21,7 +21,7 @@ var llmsTxtLinkRegex = regexp.MustCompile(`\[[^\]\n]*\]\(\s*<?((?:[^\s<>()]|\([^
 // htmlDocumentRegex matches the start of an HTML page, which a site without the
 // file often answers with, after an optional byte order mark; Markdown can
 // hold HTML comments and inline tags.
-var htmlDocumentRegex = regexp.MustCompile(`(?i)^\x{FEFF}?\s*(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html|head|body)[\s>]`)
+var htmlDocumentRegex = regexp.MustCompile(`(?i)^\x{FEFF}?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html|head|body)[\s>]`)
 
 // llmsTxtCrawler reads the /llms.txt a site publishes for language models: a
 // Markdown index of its pages, often pointing at Markdown copies of them that
