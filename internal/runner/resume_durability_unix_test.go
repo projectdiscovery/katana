@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,9 +21,6 @@ import (
 // checkpoint it was replacing with it. The write is bounded with RLIMIT_FSIZE
 // rather than a mock, so the failure is the one a full disk produces.
 func TestSaveStateDoesNotDestroyTheCheckpointWhenTheDiskIsFull(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("RLIMIT_FSIZE is not a windows limit")
-	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume.cfg")
 	previous := []byte(`{"Version":2,"Engine":"standard","Checkpointed":true,"InFlightUrls":{"Map":{"https://a.example":{}}}}`)
