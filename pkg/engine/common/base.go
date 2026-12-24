@@ -18,6 +18,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/engine/parser"
 	"github.com/projectdiscovery/katana/pkg/engine/parser/files"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -170,18 +171,18 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// A custom-fields carrier exists only to deliver the fields the parser
 		// extracted from a fetched page, at that page's own URL and the child
 		// depth. It is not a request: the page it belongs to was already
-		// visited in scope, so the carrier is reported here, before the depth
-		// and scope checks a request goes through, and it is never queued. It
-		// dedupes on its own key so repeated discoveries of the same fields
-		// still report once.
+		// visited in scope, so it skips the depth and scope checks a request
+		// goes through, and it is never queued. Within the max depth the
+		// page's own result carries the fields (see output), so the carrier is
+		// dropped rather than printed as a second result for the same page.
+		// Beyond it, it is the one report of the fields, and it dedupes on its
+		// own key so repeated discoveries still report once.
 		if len(nr.CustomFields) > 0 {
-			if !s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+			if nr.Depth <= s.Options.Options.MaxDepth {
 				continue
 			}
-			if nr.Depth > s.Options.Options.MaxDepth {
+			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
 				s.Output(nr, nil, ErrMaxDepthReached)
-			} else {
-				s.Output(nr, nil, nil)
 			}
 			continue
 		}
@@ -239,7 +240,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
@@ -377,6 +378,17 @@ func (s *Shared) output(navigationRequest *navigation.Request, navigationRespons
 	var errData string
 	if err != nil {
 		errData = err.Error()
+	}
+	// A page inside the max depth reports its custom fields on its own
+	// result: the carrier the parser builds for them lands within the depth
+	// too, and Enqueue drops it. A page at the max depth keeps its carrier,
+	// which is reported beyond the depth instead.
+	if err == nil && navigationRequest != nil && len(navigationRequest.CustomFields) == 0 && navigationRequest.Depth < s.Options.Options.MaxDepth {
+		if fields := parser.CustomFields(navigationResponse); len(fields) > 0 {
+			withFields := *navigationRequest
+			withFields.CustomFields = fields
+			navigationRequest = &withFields
+		}
 	}
 	// Write the found result to output
 	result := &output.Result{

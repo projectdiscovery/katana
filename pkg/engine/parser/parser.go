@@ -1472,6 +1472,19 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 	return
 }
 
+// CustomFields returns the custom field values the parser finds in resp, the
+// ones its custom-fields carrier would hold, or nil when none match. Like the
+// parser, it reads only a response with a document.
+func CustomFields(resp *navigation.Response) map[string][]string {
+	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Resp.Request.URL == nil || resp.Reader == nil {
+		return nil
+	}
+	for _, nr := range customFieldRegexParser(resp) {
+		return nr.CustomFields
+	}
+	return nil
+}
+
 // customFieldRegexParser parses custom regex from HTML body and header
 func customFieldRegexParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	var customField = make(map[string][]string)

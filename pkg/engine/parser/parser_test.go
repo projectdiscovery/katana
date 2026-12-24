@@ -694,6 +694,28 @@ func TestOpenAPISpecParser(t *testing.T) {
 	})
 }
 
+func TestCustomFieldsMatchesTheCarrier(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
+	output.CustomFieldsMap = make(map[string]output.CustomFieldConfig)
+	output.CustomFieldsMap["email"] = output.CustomFieldConfig{
+		Name:         "email",
+		Type:         "regex",
+		Part:         "body",
+		CompileRegex: []*regexp.Regexp{regexp.MustCompile(`[a-z]+@[a-z]+\.[a-z]+`)},
+	}
+	t.Cleanup(func() { output.CustomFieldsMap = make(map[string]output.CustomFieldConfig) })
+	body := "<html>contact a@b.c</html>"
+	reader, _ := goquery.NewDocumentFromReader(strings.NewReader(body))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: body, Reader: reader}
+	require.Equal(t, map[string][]string{"email": {"a@b.c"}}, CustomFields(resp))
+	require.Equal(t, customFieldRegexParser(resp)[0].CustomFields, CustomFields(resp))
+
+	require.Nil(t, CustomFields(nil))
+	require.Nil(t, CustomFields(&navigation.Response{Body: body, Reader: reader}), "no http response")
+	require.Nil(t, CustomFields(&navigation.Response{Resp: resp.Resp, Body: body}), "no document, which the parser skips too")
+	require.Nil(t, CustomFields(&navigation.Response{Resp: resp.Resp, Body: "<html>none</html>", Reader: reader}))
+}
+
 func TestRegexBodyParsers(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/contact")
 	t.Run("regexbody", func(t *testing.T) {
