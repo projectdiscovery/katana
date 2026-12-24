@@ -93,6 +93,9 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 		}, 30*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
 	}
 
+	// a late second submit of the last form must fail the test too
+	time.Sleep(time.Second)
+
 	// Out-of-range date inputs must not be cleared by numeric range repair.
 	loading := page.Timeout(20 * time.Second)
 	require.NoError(t, loading.Navigate(srv.URL+"/"))
@@ -102,8 +105,6 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2020-01-01", dateVal.Value.String(), "out-of-range date input must not be cleared")
 
-	// a late second submit of any form must fail the test too
-	time.Sleep(time.Second)
 	// leaving the page stops further submits, and Close waits for the posts
 	// already sent, so none lands after the counts are read
 	require.NoError(t, page.Timeout(20*time.Second).Navigate("about:blank"))
