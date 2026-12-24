@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -179,7 +180,10 @@ func TestResumeNamesATruncatedCheckpoint(t *testing.T) {
 
 	_, err := readResumeState(path)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), path)
+	// errkit prints the message as a quoted value, which doubles each
+	// backslash of a Windows path
+	quoted := strconv.Quote(path)
+	require.Contains(t, err.Error(), quoted[1:len(quoted)-1])
 	require.Contains(t, err.Error(), "not a valid checkpoint")
 }
 
