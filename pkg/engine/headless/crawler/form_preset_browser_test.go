@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +53,8 @@ func TestFormFillKeepsPresetValuesOnce(t *testing.T) {
 	case values := <-posted:
 		require.Equal(t, "Paris", values.Get("city"))
 		require.Equal(t, "shoes", values.Get("q"))
-		require.NotContains(t, values.Get("note"), "hellohello")
+		// a textarea gets the placeholder value, which replaces the preset text
+		require.Equal(t, utils.FormData.Placeholder, values.Get("note"))
 	case <-time.After(30 * time.Second):
 		t.Fatal("the form was not submitted")
 	}
