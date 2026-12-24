@@ -375,7 +375,7 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 			Scopes    map[string]any `json:"scopes"`
 			Integrity map[string]any `json:"integrity"`
 		}
-		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
+		if decodeLoosely(item.Text(), &importMap) != nil {
 			return
 		}
 		specifiers := []any{importMap.Imports}
@@ -399,6 +399,15 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 	return
 }
 
+// decodeLoosely decodes JSON into v, keeping numbers as text: a number no
+// float64 holds, such as 1e400, would otherwise fail the whole document over a
+// field that is never read.
+func decodeLoosely(text string, v any) error {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	return decoder.Decode(v)
+}
+
 // bodySpeculationRulesParser reads the URLs a page asks the browser to
 // prefetch or prerender. Only list rules name URLs; document rules hold
 // patterns over the links already on the page.
@@ -413,7 +422,7 @@ func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests [
 			Prefetch  []any `json:"prefetch"`
 			Prerender []any `json:"prerender"`
 		}
-		if json.Unmarshal([]byte(item.Text()), &rules) != nil {
+		if decodeLoosely(item.Text(), &rules) != nil {
 			return
 		}
 		for _, rule := range append(rules.Prefetch, rules.Prerender...) {
