@@ -2184,6 +2184,34 @@ func TestParseResponseReadsNoscriptMarkup(t *testing.T) {
 	require.Zero(t, doc.Find("noscript a").Length(), "the caller's document is left as parsed")
 }
 
+func TestParseResponseNoscriptContexts(t *testing.T) {
+	parse := func(t *testing.T, body string) []string {
+		t.Helper()
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		parsed, _ := urlutil.Parse("https://example.com/")
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: doc}
+		var got []string
+		for _, req := range NewResponseParser().ParseResponse(resp) {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+	t.Run("body elements in a head noscript are read", func(t *testing.T) {
+		got := parse(t, `<html><head><noscript><img src="/pixel.gif"><a href="/fallback">x</a></noscript></head><body></body></html>`)
+		require.Subset(t, got, []string{"https://example.com/pixel.gif", "https://example.com/fallback"})
+	})
+	t.Run("elements already inside a foreign noscript are kept", func(t *testing.T) {
+		require.Contains(t, parse(t, `<body><svg><noscript><a href="/svg-ns">Catalog</a></noscript></svg></body>`), "https://example.com/svg-ns")
+		require.Contains(t, parse(t, `<body><math><noscript><a href="/m">go</a></noscript></math></body>`), "https://example.com/m")
+	})
+	t.Run("a page without noscript markup is not copied", func(t *testing.T) {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<body><noscript> </noscript><a href="/a">a</a></body>`))
+		require.NoError(t, err)
+		require.Same(t, doc, withNoscriptContent(doc))
+	})
+}
+
 func TestWithNoscriptContentKeepsMarkupItCannotParse(t *testing.T) {
 	deep := "<body><noscript>" + strings.Repeat("<div>", 600) + "</noscript><noscript><a href=\"/shallow\">s</a></noscript></body>"
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(deep))

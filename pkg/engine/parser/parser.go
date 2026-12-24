@@ -166,7 +166,7 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 // The document is copied only when it has such markup.
 func withNoscriptContent(doc *goquery.Document) *goquery.Document {
 	withMarkup := doc.Find("noscript").FilterFunction(func(_ int, s *goquery.Selection) bool {
-		return strings.TrimSpace(s.Text()) != ""
+		return noscriptHasMarkup(s)
 	})
 	if withMarkup.Length() == 0 {
 		return doc
@@ -174,12 +174,17 @@ func withNoscriptContent(doc *goquery.Document) *goquery.Document {
 	expanded := goquery.CloneDocument(doc)
 	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
 		node := s.Get(0)
-		if node.Parent == nil || node.Parent.Type != html.ElementNode {
+		if node.Parent == nil || node.Parent.Type != html.ElementNode || !noscriptHasMarkup(s) {
 			return
+		}
+		context := node.Parent
+		if context.DataAtom == atom.Head {
+			// a head context drops body elements such as <img> and <a>
+			context = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 		}
 		// goquery's ReplaceWithHtml panics on markup the parser rejects, such
 		// as nesting past its depth limit; that markup stays text instead
-		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), node.Parent)
+		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), context)
 		if err != nil {
 			return
 		}
@@ -189,6 +194,13 @@ func withNoscriptContent(doc *goquery.Document) *goquery.Document {
 		node.Parent.RemoveChild(node)
 	})
 	return expanded
+}
+
+// noscriptHasMarkup reports whether the parser kept the content of a
+// <noscript> as text. Inside <svg> or <math> its children are already
+// elements and are left as they are.
+func noscriptHasMarkup(s *goquery.Selection) bool {
+	return s.Children().Length() == 0 && strings.TrimSpace(s.Text()) != ""
 }
 
 // documentBase returns the URL that references in the HTML of resp resolve
