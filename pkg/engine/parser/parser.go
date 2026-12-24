@@ -173,7 +173,20 @@ func withNoscriptContent(doc *goquery.Document) *goquery.Document {
 	}
 	expanded := goquery.CloneDocument(doc)
 	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
-		s.ReplaceWithHtml(s.Text())
+		node := s.Get(0)
+		if node.Parent == nil || node.Parent.Type != html.ElementNode {
+			return
+		}
+		// goquery's ReplaceWithHtml panics on markup the parser rejects, such
+		// as nesting past its depth limit; that markup stays text instead
+		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), node.Parent)
+		if err != nil {
+			return
+		}
+		for _, n := range nodes {
+			node.Parent.InsertBefore(n, node)
+		}
+		node.Parent.RemoveChild(node)
 	})
 	return expanded
 }

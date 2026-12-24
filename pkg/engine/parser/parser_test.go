@@ -2183,3 +2183,13 @@ func TestParseResponseReadsNoscriptMarkup(t *testing.T) {
 	require.Equal(t, 1, visible, "links outside noscript are read once")
 	require.Zero(t, doc.Find("noscript a").Length(), "the caller's document is left as parsed")
 }
+
+func TestWithNoscriptContentKeepsMarkupItCannotParse(t *testing.T) {
+	deep := "<body><noscript>" + strings.Repeat("<div>", 600) + "</noscript><noscript><a href=\"/shallow\">s</a></noscript></body>"
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(deep))
+	require.NoError(t, err)
+	var expanded *goquery.Document
+	require.NotPanics(t, func() { expanded = withNoscriptContent(doc) })
+	require.Equal(t, 1, expanded.Find("noscript").Length(), "markup nested past the parser limit stays text")
+	require.Equal(t, 1, expanded.Find(`a[href="/shallow"]`).Length())
+}
