@@ -695,6 +695,7 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	// page can fail every click and stop the crawl before it reaches them
 	drainedRoutes = true
 	navigations = append(c.spaRouteActions(page, pageState.URL), navigations...)
+	var formActions []*types.Action
 	for _, nav := range navigations {
 		key := navigationKey(nav)
 		if _, ok := c.uniqueActions[key]; ok {
@@ -707,6 +708,13 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			c.logger.Debug("Skipping Found logout page",
 				slog.String("url", nav.Element.Attributes["href"]),
 			)
+			continue
+		}
+		if nav.Type == types.ActionTypeFillForm {
+			// form actions are eager-dispatched below (reverse DOM order)
+			nav.OriginID = pageState.UniqueID
+			nav.Depth = pageState.Depth
+			formActions = append(formActions, nav)
 			continue
 		}
 		if c.similarLinkFollowed(nav, linkBase) {
@@ -731,6 +739,35 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		)
 		if err := c.crawlQueue.Offer(nav); err != nil {
 			return err
+		}
+	}
+
+	// Form actions are dispatched eagerly here instead of being queued
+	// (found on marginalia.testinvicti.com): the FIFO action queue floods with
+	// page loads, FillForm actions end up behind dozens of them, and the crawl
+	// budget (max exchanges / idle timeout) expires before they are reached -
+	// the browser-level submit never runs, so JS-intercepted forms (login /
+	// register / review forms posting via fetch) yield zero POST exchanges.
+	// Forms are bound to the page state they were discovered on, so dispatch
+	// them right away in reverse DOM order: the last form on a page is usually
+	// the content form (login / register / review) while the header search form
+	// comes last, and once one submit navigates the page the remaining form
+	// elements are stale. Page drift for queued actions is already handled by
+	// navigateBackToStateOrigin. Nothing is dispatched when AutomaticFormFill
+	// is off (same net effect as the queued no-op path).
+	if c.options.AutomaticFormFill && len(formActions) > 0 {
+		for i := len(formActions) - 1; i >= 0; i-- {
+			nav := formActions[i]
+			if err := c.executeCrawlStateAction(ctx, nav, page); err != nil {
+				c.logger.Debug("eager form fill failed",
+					slog.String("form", nav.Form.ID),
+					slog.String("error", err.Error()),
+				)
+				continue
+			}
+			if info, ierr := page.Info(); ierr == nil && info.URL != "" && info.URL != pageState.URL {
+				break
+			}
 		}
 	}
 

@@ -166,7 +166,17 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 
 	if submitButton != nil {
 		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
-			return err
+			// rod Click = Hover (element-stability polling) + mouse events; pages
+			// with continuous CSS animation/reflow exhaust the stability retries
+			// and fail with "max sleep count 3 exceeded" before any click lands
+			// (seen on marginalia.testinvicti.com with -automatic-form-fill).
+			// Fall back to a JS-level click(): it synchronously dispatches the
+			// click event, which fires the form submit event and any page-side
+			// submit handler (fetch-based submissions included), with no
+			// hit-testing or stability requirement.
+			if _, err2 := submitButton.Eval(`() => this.click()`); err2 != nil {
+				return err2
+			}
 		}
 	}
 
