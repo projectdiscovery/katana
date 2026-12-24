@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/url"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -25,12 +24,14 @@ type rootFile struct {
 // .git directory nor every well-known file, and one of them failing must not
 // stop the others. Only a done context is an error.
 func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope ScopeValidator, URL, path string, limit int) (*rootFile, error) {
+	return fetchRootFileWithLimit(ctx, client, scope, URL, path, limit, nil)
+}
+
+func fetchRootFileWithLimit(ctx context.Context, client *retryablehttp.Client, scope ScopeValidator, URL, path string, limit int, beforeFetch func(context.Context) error) (*rootFile, error) {
 	URL = originURL(URL)
 	if scope != nil {
 		root := rootHostname(URL)
-		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
-			return scope(u, root)
-		})
+		ctx = withRedirectScope(ctx, scope, root)
 	}
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, URL+path, nil)
 	if err != nil {
@@ -38,7 +39,7 @@ func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope Scop
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := cachedDo(ctx, client, req, int64(limit))
+	resp, err := cachedDo(ctx, client, req, int64(limit), beforeFetch)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr

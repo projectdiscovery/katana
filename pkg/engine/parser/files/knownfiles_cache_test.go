@@ -1,10 +1,13 @@
 package files
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -82,4 +85,124 @@ func TestKnownFilesCacheRespectsBoundAndCoalescesConcurrentSeeds(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, int32(1), hits.Load(), "concurrent seeds on one origin must coalesce to one fetch")
+}
+
+func TestKnownFilesCacheTotalByteBudgetAndCompleteness(t *testing.T) {
+	c := newResponseCache(100)
+	c.maxBytes = 10
+	c.put(&cachedResponse{key: "a", body: make([]byte, 6), complete: true})
+	c.put(&cachedResponse{key: "b", body: make([]byte, 6), complete: true})
+	require.Equal(t, 1, c.order.Len(), "total byte budget must evict LRU entry")
+	require.Equal(t, int64(6), c.bytes)
+	_, okA := c.get("a")
+	_, okB := c.get("b")
+	require.False(t, okA)
+	require.True(t, okB)
+
+	// Incomplete prefix may satisfy a smaller/equal request, never a larger one.
+	c.put(&cachedResponse{key: "p", body: []byte("012345"), complete: false})
+	_, okSmall := c.getForSize("p", 6)
+	_, okLarge := c.getForSize("p", 10)
+	require.True(t, okSmall)
+	require.False(t, okLarge)
+
+	// Complete entry must not be overwritten by a shorter incomplete prefix.
+	c.put(&cachedResponse{key: "p", body: []byte("0123456789"), complete: true})
+	c.put(&cachedResponse{key: "p", body: []byte("0123"), complete: false})
+	got, ok := c.get("p")
+	require.True(t, ok)
+	require.True(t, got.complete)
+	require.Len(t, got.body, 10)
+}
+
+func TestKnownFilesCacheChecksCanceledContextAndPreservesNon2xxBody(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/robots.txt":
+			_, _ = w.Write([]byte("User-agent: *\nDisallow: /ok\n"))
+		case "/sitemap.xml":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><urlset><url><loc>http://` + r.Host + `/from-429</loc></url></urlset>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 5 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	kf := New(client, "robotstxt,sitemapxml")
+
+	reqs, err := kf.RequestWithContext(context.Background(), srv.URL+"/seed")
+	require.NoError(t, err)
+	found429 := false
+	for _, rq := range reqs {
+		if rq.URL == srv.URL+"/from-429" {
+			found429 = true
+		}
+	}
+	require.True(t, found429, "bounded 429 sitemap body must still be parsed")
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = kf.RequestWithContext(canceled, srv.URL+"/seed2")
+	require.ErrorIs(t, err, context.Canceled, "already-canceled context must error even on cached origin")
+}
+
+func TestKnownFilesCacheSharesOrdinaryFailuresWithoutSerialRetries(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srv.Close()
+
+	opts := retryablehttp.DefaultOptionsSpraying
+	opts.RetryMax = 0
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 2 * time.Second}, opts)
+	kf := New(client, "robotstxt")
+
+	var wg sync.WaitGroup
+	errs := make([]error, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = kf.RequestWithContext(context.Background(), fmt.Sprintf("%s/f-%d", srv.URL, idx))
+		}(i)
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), hits.Load(), "ordinary fetch failure must be shared with concurrent waiters")
+	for _, err := range errs {
+		require.Error(t, err)
+	}
+}
+
+func TestKnownFilesCacheSeparatesRedirectScopeIdentity(t *testing.T) {
+	ctxA := withRedirectScope(context.Background(), func(*url.URL, string) bool { return false }, "alpha.com")
+	ctxB := withRedirectScope(context.Background(), func(*url.URL, string) bool { return true }, "beta.com")
+	req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodGet, "https://shared.example/sitemap.xml", nil)
+	require.NoError(t, err)
+	require.NotEqual(t, requestCacheKey(ctxA, req), requestCacheKey(ctxB, req), "cache keys must separate distinct redirect-scope roots")
+}
+
+func TestPrefixErrReadCloserPreservesPartialReadBeforeError(t *testing.T) {
+	p := &prefixErrReadCloser{
+		prefix: bytes.NewReader([]byte("http://a.test/one\nhttp://a.test/two\nhttp://a.test/thr")),
+		err:    errors.New("connection reset"),
+	}
+	sm, err := parseReader(p)
+	require.NoError(t, err)
+	require.Len(t, sm.URLs, 2)
+	require.Equal(t, "http://a.test/two", sm.URLs[1].Loc)
 }

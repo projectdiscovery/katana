@@ -58,20 +58,20 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 	for fetches := 0; len(queue) > 0 && fetches < maxDSStoreFetches; {
 		current := queue[0]
 		queue = queue[1:]
+		var beforeFetch func(context.Context) error
 		if fetches > 0 {
 			// a folder the scope excludes must not be requested at all, and
 			// fetchRootFile checks the scope only on redirects
 			if !d.inScope(URL, current.path) {
 				continue
 			}
-			if !hasCachedResponse(ctx, originURL(URL)+current.path+".DS_Store") {
-				if err := d.limit.wait(ctx, originURL(URL)+current.path); err != nil {
-					return navigationRequests, err
-				}
+			limitURL := originURL(URL) + current.path
+			beforeFetch = func(c context.Context) error {
+				return d.limit.wait(c, limitURL)
 			}
 		}
 		fetches++
-		file, err := fetchRootFile(ctx, d.httpclient, d.scope, URL, current.path+".DS_Store", sizeLimit(d.maxBodySize, maxDSStoreSize))
+		file, err := fetchRootFileWithLimit(ctx, d.httpclient, d.scope, URL, current.path+".DS_Store", sizeLimit(d.maxBodySize, maxDSStoreSize), beforeFetch)
 		if err != nil {
 			return navigationRequests, err
 		}
