@@ -68,12 +68,18 @@ func (r *spaRoutes) newTarget(target string) bool {
 }
 
 func (r *spaRoutes) drain() []string {
+	routes, _ := r.drainWithScripts()
+	return routes
+}
+
+// drainWithScripts takes the pending routes and the scripts they came from.
+func (r *spaRoutes) drainWithScripts() ([]string, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	routes := r.pending
+	routes, scripts := r.pending, r.pendingScripts
 	r.pending = nil
 	r.pendingScripts = nil
-	return routes
+	return routes, scripts
 }
 
 // discard drops pending routes and forgets the scripts they came from, so a
@@ -104,7 +110,7 @@ func isScriptResponse(result *output.Result) bool {
 
 // spaRouteActions turns the routes found so far into page loads.
 func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL string) []*types.Action {
-	routes := c.spaRoutes.drain()
+	routes, scripts := c.spaRoutes.drainWithScripts()
 	if len(routes) == 0 {
 		return nil
 	}
@@ -112,13 +118,16 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	if value, err := browserPage.Eval(`() => document.querySelector('base[href]') ? document.baseURI : ''`); err == nil {
 		baseElement = value.Value.Str()
 	}
-	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL))
+	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL, scripts))
 }
 
 // routerBase is the URL a history router's paths start from: the <base>
-// element where the page has one, as Angular requires, and otherwise the
-// origin, as a Vue or React router path is absolute whatever page it is on.
-func routerBase(baseElement, pageURL string) string {
+// element where the page has one, as Angular requires. Otherwise it is the
+// folder the page shares with the scripts the routes came from, as an app
+// built for a subpath (Vite base, React basename) serves its bundle and its
+// pages there with no <base> element; an app at the root shares none, so its
+// routes start from the origin.
+func routerBase(baseElement, pageURL string, scripts []string) string {
 	if baseElement != "" {
 		return baseElement
 	}
@@ -126,7 +135,25 @@ func routerBase(baseElement, pageURL string) string {
 	if err != nil {
 		return pageURL
 	}
-	return page.Scheme + "://" + page.Host + "/"
+	pageDirs := strings.Split(strings.Trim(page.Path, "/"), "/")
+	shared := 0
+	for _, script := range scripts {
+		parsed, err := url.Parse(script)
+		if err != nil || parsed.Scheme != page.Scheme || parsed.Host != page.Host {
+			continue
+		}
+		scriptDirs := strings.Split(strings.Trim(path.Dir(parsed.Path), "/"), "/")
+		n := 0
+		for n < len(pageDirs) && n < len(scriptDirs) && pageDirs[n] != "" && pageDirs[n] == scriptDirs[n] {
+			n++
+		}
+		shared = max(shared, n)
+	}
+	prefix := "/"
+	if shared > 0 {
+		prefix += strings.Join(pageDirs[:shared], "/") + "/"
+	}
+	return page.Scheme + "://" + page.Host + prefix
 }
 
 // actions resolves routes into page loads not queued before. An app that

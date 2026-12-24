@@ -44,8 +44,20 @@ func TestSPARoutesCollect(t *testing.T) {
 }
 
 func TestRouterBase(t *testing.T) {
-	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42"), "without <base> a route is absolute")
-	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42"))
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/app.js"}), "without <base> a route is absolute")
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", nil))
+	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42", nil))
+
+	// an app built for a subpath serves its bundle there, with no <base>
+	bundle := []string{"https://app.example/app/assets/index-1a2b.js"}
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/", bundle))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app", bundle))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", bundle))
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/assets/index.js"}))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/users/42", []string{"https://app.example/vendor/lib.js", "https://app.example/app/main.js"}),
+		"the script that shares the most with the page names the base")
+	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/app/", []string{"https://cdn.example/app/main.js"}),
+		"a script on another host says nothing of the page's base")
 }
 
 func TestSPARoutesActions(t *testing.T) {
