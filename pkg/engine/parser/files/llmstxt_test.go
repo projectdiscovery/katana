@@ -72,17 +72,19 @@ func TestLLMsTxtCrawlerVisit(t *testing.T) {
 }
 
 func TestLLMsTxtCrawlerSkipsHTMLPages(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// a soft 404: the app shell for every path, with its own links
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(`<!doctype html><a href="/x">[x](/x)</a>`))
-	}))
-	defer server.Close()
-
-	crawler := &llmsTxtCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)}
-	navigationRequests, err := crawler.Visit(context.Background(), server.URL)
-	require.NoError(t, err)
-	require.Empty(t, navigationRequests)
+	// a soft 404: the app shell for every path, with its own links; a byte
+	// order mark may come before it
+	for _, body := range []string{`<!doctype html><a href="/x">[x](/x)</a>`, "\ufeff<!doctype html><a href=\"/x\">[x](/x)</a>"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(body))
+		}))
+		crawler := &llmsTxtCrawler{httpclient: retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)}
+		navigationRequests, err := crawler.Visit(context.Background(), server.URL)
+		server.Close()
+		require.NoError(t, err)
+		require.Empty(t, navigationRequests, body)
+	}
 }
 
 func TestLLMsTxtCrawlerReadsMarkdownServedAsHTML(t *testing.T) {
