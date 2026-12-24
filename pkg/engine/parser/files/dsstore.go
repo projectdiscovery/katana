@@ -64,8 +64,10 @@ func (d *dsStoreCrawler) Visit(ctx context.Context, URL string) (navigationReque
 			if !d.inScope(URL, current.path) {
 				continue
 			}
-			if err := d.limit.wait(ctx, originURL(URL)+current.path); err != nil {
-				return navigationRequests, err
+			if !hasCachedResponse(ctx, originURL(URL)+current.path+".DS_Store") {
+				if err := d.limit.wait(ctx, originURL(URL)+current.path); err != nil {
+					return navigationRequests, err
+				}
 			}
 		}
 		fetches++

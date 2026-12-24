@@ -172,8 +172,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
 		return r.revisit(ctx, entry, root, depth)
 	}
-	if err := r.limit.wait(ctx, requestURL); err != nil {
-		return nil, err
+	if !hasCachedResponse(ctx, requestURL) {
+		if err := r.limit.wait(ctx, requestURL); err != nil {
+			return nil, err
+		}
 	}
 	return r.crawl(ctx, requestURL, root, depth)
 }
@@ -196,7 +198,7 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
+	resp, err := cachedDo(ctx, r.httpclient, req, maxCachedKnownFileBytes)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
 	}

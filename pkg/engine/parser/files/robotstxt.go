@@ -47,7 +47,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
+	resp, err := cachedDo(ctx, r.httpclient, req, int64(r.robotsSizeLimit())+1)
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
 	}

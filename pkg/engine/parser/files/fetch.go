@@ -38,7 +38,7 @@ func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope Scop
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := client.Do(req)
+	resp, err := cachedDo(ctx, client, req, int64(limit))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
