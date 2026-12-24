@@ -784,11 +784,12 @@ func TestNextBuildManifestParser(t *testing.T) {
 	})
 
 	t.Run("basePath rewrites already carry it", func(t *testing.T) {
-		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
+		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],"/plain":["static/chunks/pages/plain-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
 		parsed, _ := urlutil.Parse("https://example.com/docs/_next/static/b1d/_buildManifest.js")
 		got := urls(nextBuildManifestParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: rewriteBody}))
 		require.Subset(t, got, []string{
 			"https://example.com/docs/about",
+			"https://example.com/docs/plain",
 			"https://example.com/docs/alias",
 			"https://example.com/docs/target",
 			"https://example.com/outside",

@@ -77,6 +77,9 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 	var lastSourceParams map[string]bool
 	var hasParams map[string]bool
 	var rewriteEnd int
+	// page keys resolve under the basePath and rewrites from the origin, so the
+	// same path in both names two URLs
+	seenRewrite := map[string]bool{}
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1) {
 		if match[0] >= rewriteEnd {
 			rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, match[0])
@@ -101,8 +104,8 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
 			continue
 		}
-		if !strings.ContainsAny(path, ":(*") && !seen[value] && !strings.Contains(value, "[") {
-			seen[value] = true
+		if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
+			seenRewrite[value] = true
 			rewrites = append(rewrites, value)
 		}
 	}
