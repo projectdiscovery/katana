@@ -1167,7 +1167,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 				c.logger.Debug("Could not find login field", slog.String("field", fieldName))
 				continue
 			}
-			if err := el.Input(value); err != nil {
+			if err := replaceText(el, value); err != nil {
 				c.logger.Debug("Could not fill login field", slog.String("field", fieldName))
 				continue
 			}
