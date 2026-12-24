@@ -292,7 +292,7 @@ func (r *Runner) SaveState(resumeFilename string) error {
 		return err
 	}
 	if !runnerState.Checkpointed {
-		gologger.Warning().Msgf("This crawl cannot be continued from its resume file: the %s engine does not save where its crawl stopped, so a resume starts every seed over.\n", runnerState.Engine)
+		gologger.Warning().Msgf("This crawl cannot be continued from its resume file: the %s engine does not save where its crawl stopped, so a resume starts the seeds that have not finished over from their seed URL.\n", runnerState.Engine)
 	}
 	return writeStateFileAtomic(resumeFilename, data)
 }

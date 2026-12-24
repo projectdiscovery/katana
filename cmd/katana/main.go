@@ -96,10 +96,12 @@ func main() {
 	}
 
 	// A signal can arrive just as the crawl finishes: wait for the save the
-	// handler started, so this path does not remove the checkpoint it wrote,
-	// and so its exit status is the one the save produced.
-	if interrupted.Load() {
+	// handler started and exit with its status, so this path does not remove
+	// the checkpoint it wrote. Once the crawl is marked completed, a later
+	// signal no longer saves a checkpoint for a crawl that finished.
+	if !crawlState.CompareAndSwap(crawlRunning, crawlCompleted) {
 		<-saveDone
+		os.Exit(int(saveExitCode.Load()))
 	}
 
 	dedupeStoredFields()
@@ -382,11 +384,19 @@ func defaultResumeFilename() string {
 	return filepath.Join(configDir, fmt.Sprintf("resume-%s.cfg", xid.New().String()))
 }
 
-// interrupted reports that a signal asked the crawl to stop and save, and
-// saveDone is closed once that save has finished.
+// crawlState says whether the crawl is running, was interrupted by a signal
+// that saves a checkpoint, or completed. saveDone is closed once that save has
+// finished, and saveExitCode is the status it produced.
+const (
+	crawlRunning int32 = iota
+	crawlInterrupted
+	crawlCompleted
+)
+
 var (
-	interrupted atomic.Bool
-	saveDone    = make(chan struct{})
+	crawlState   atomic.Int32
+	saveExitCode atomic.Int32
+	saveDone     = make(chan struct{})
 )
 
 func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
@@ -398,7 +408,10 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 			// ends the process at once, which is safe because the checkpoint is
 			// replaced atomically: it is either the previous one or the new one.
 			signal.Stop(c)
-			interrupted.Store(true)
+			if !crawlState.CompareAndSwap(crawlRunning, crawlInterrupted) {
+				// the crawl completed and main is removing its checkpoint
+				continue
+			}
 
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
 			// describe the crawl before closing the runner releases it
@@ -416,6 +429,7 @@ func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
+			saveExitCode.Store(int32(exitCode))
 			close(saveDone)
 			os.Exit(exitCode)
 		}

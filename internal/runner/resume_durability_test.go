@@ -123,20 +123,19 @@ func TestSaveStateRecordsTheEngineAndWhetherItCanCheckpoint(t *testing.T) {
 	})
 }
 
-// A crawl that could not save where it stopped cannot be continued, and the
-// resume says so instead of starting every seed over.
-func TestResumeRefusesACheckpointThatCannotBeContinued(t *testing.T) {
+// A crawl that could not save where it stopped is resumed from its list of
+// unfinished seeds, whatever engine or options the resume uses: the file holds
+// no crawl state those could conflict with.
+func TestResumeAcceptsACheckpointWithoutCrawlState(t *testing.T) {
 	state := &RunnerState{
 		Version:      resumeStateVersion,
 		Engine:       "headless",
 		Checkpointed: false,
+		Options:      crawlFingerprint(&types.Options{MaxDepth: 5}),
 		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
 	}
-	err := validateResumeState(state, "headless", "/tmp/resume.cfg", nil)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "start over")
-	require.Contains(t, err.Error(), "headless")
-	require.Contains(t, err.Error(), "/tmp/resume.cfg")
+	require.NoError(t, validateResumeState(state, "headless", "/tmp/resume.cfg", nil))
+	require.NoError(t, validateResumeState(state, "headless", "/tmp/resume.cfg", &types.Options{MaxDepth: 3}))
 }
 
 // A checkpoint of one engine cannot be applied by another: the saved state of a

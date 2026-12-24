@@ -59,6 +59,7 @@ func TestSaveStateDoesNotDestroyTheCheckpointWhenTheDiskIsFull(t *testing.T) {
 	after, readErr := os.ReadFile(path)
 	require.NoError(t, readErr)
 	require.Equal(t, previous, after, "a save that ran out of space destroyed the checkpoint it was replacing")
+	require.Empty(t, tempFilesIn(t, dir), "a save that ran out of space left its temporary file behind")
 }
 
 // A save killed between creating its temporary file and renaming it leaves that
@@ -119,6 +120,23 @@ func TestResumeRefusesADifferentCrawlOptions(t *testing.T) {
 		err := validateResumeState(saved, "standard", "/tmp/resume.cfg", current)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "-iqp: true -> false")
+	})
+
+	t.Run("different extension filters", func(t *testing.T) {
+		current := &types.Options{MaxDepth: 5, FieldScope: "rdn", IgnoreQueryParams: true, ExtensionFilter: []string{"php"}, ExtensionsMatch: []string{"png"}, NoDefaultExtFilter: true}
+		err := validateResumeState(saved, "standard", "/tmp/resume.cfg", current)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-ef: (unset) -> php")
+		require.Contains(t, err.Error(), "-em: (unset) -> png")
+		require.Contains(t, err.Error(), "-ndef: false -> true")
+	})
+
+	t.Run("different redirects and similarity threshold", func(t *testing.T) {
+		current := &types.Options{MaxDepth: 5, FieldScope: "rdn", IgnoreQueryParams: true, DisableRedirects: true, FilterSimilarThreshold: 3}
+		err := validateResumeState(saved, "standard", "/tmp/resume.cfg", current)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "-dr: false -> true")
+		require.Contains(t, err.Error(), "-fst: 0 -> 3")
 	})
 
 	t.Run("a checkpoint that records no options is not compared", func(t *testing.T) {

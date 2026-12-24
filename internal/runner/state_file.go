@@ -98,11 +98,14 @@ func crawlFingerprint(options *types.Options) map[string]string {
 		// the threshold decides which path positions collapse into one, and the
 		// content filter decides whether a repeated body is crawled at all, so
 		// both change which URLs the crawl accepts
-		"-fst": strconv.Itoa(options.FilterSimilarThreshold),
-		"-duf": strconv.FormatBool(options.DisableUniqueFilter),
-		"-pc":  strconv.FormatBool(options.PathClimb),
-		"-mdp": strconv.Itoa(options.MaxDomainPages),
-		"-drs": strconv.FormatBool(options.DisableRedirects),
+		"-fst":  strconv.Itoa(options.FilterSimilarThreshold),
+		"-duf":  strconv.FormatBool(options.DisableUniqueFilter),
+		"-pc":   strconv.FormatBool(options.PathClimb),
+		"-mdp":  strconv.Itoa(options.MaxDomainPages),
+		"-dr":   strconv.FormatBool(options.DisableRedirects),
+		"-ef":   join(options.ExtensionFilter),
+		"-em":   join(options.ExtensionsMatch),
+		"-ndef": strconv.FormatBool(options.NoDefaultExtFilter),
 	}
 }
 
@@ -170,17 +173,22 @@ func validateResumeState(state *RunnerState, engine, path string, options *types
 		// the run says so rather than letting it look like a continuation.
 		if len(state.Seeds) == 0 {
 			gologger.Warning().Msgf("The resume file %s carries no crawl state: every seed starts over from its seed URL.\n", path)
+		} else if engine == "headless" {
+			gologger.Warning().Msgf("The resume file %s carries crawl state the headless engine cannot continue from: the seeds that had not finished start over from their seed URL.\n", path)
 		} else {
 			gologger.Info().Msgf("The resume file %s carries crawl state without a format version; continuing from it.\n", path)
 		}
 		return nil
 	}
 	if !state.Checkpointed {
+		// the file still lists the seeds that had not finished, so a resume
+		// crawls only those, each from its seed URL, as it always has
 		writer := state.Engine
 		if writer == "" {
 			writer = "unknown"
 		}
-		return errkit.Newf("the resume file %s was written by a crawl that could not save where it stopped (engine: %s), so every seed would start over; run again without -resume to crawl from the start", path, writer)
+		gologger.Warning().Msgf("The resume file %s was written by a crawl that could not save where it stopped (engine: %s): the seeds that had not finished start over from their seed URL.\n", path, writer)
+		return nil
 	}
 	if state.Engine != "" && engine != "" && state.Engine != engine {
 		return errkit.Newf("the resume file %s was written by a %s crawl, and this run crawls with %s: the saved crawl state cannot be applied", path, state.Engine, engine)
