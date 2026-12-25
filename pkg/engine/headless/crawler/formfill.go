@@ -2,18 +2,25 @@ package crawler
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 	utilsformfill "github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/rod"
-	"github.com/projectdiscovery/rod/lib/utils"
 	"github.com/projectdiscovery/rod/lib/proto"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
+
+// formFillClickStability bounds the pre-dispatch stability phase of the form
+// submit click. rod's own Click waits unbounded for the element shape to
+// settle, which on perpetually animated pages ends with a context error and
+// drops the submission on exactly the pages that need it; the bound turns that
+// wait into a JS-click fallback (see processForm). The bound is generous
+// because a slow machine only delays the fallback, it never skips it.
+const formFillClickStability = 8 * time.Second
 
 func deriveName(e *types.HTMLElement) string {
 	if n, ok := e.Attributes["name"]; ok && n != "" {
@@ -167,27 +174,43 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	}
 
 	if submitButton != nil {
-		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
-			// rod Click = Hover (element-stability polling) + mouse events; pages
-			// with continuous CSS animation/reflow, or an element covering the
-			// submit control, exhaust the stability retries and fail with "max
-			// sleep count 3 exceeded" before any click lands (seen on
-			// marginalia.testinvicti.com with -automatic-form-fill). Fall back to
-			// a JS-level click(): it synchronously dispatches the click event,
-			// which fires the form submit event and any page-side submit handler
-			// (fetch-based submissions included), with no hit-testing or
-			// stability requirement. A stability failure happens before the click
-			// events are dispatched, so the fallback cannot submit the form
-			// twice; any other failure is returned as is.
-			var msce *utils.MaxSleepCountError
-			if errors.As(err, &msce) {
-				if _, err2 := submitButton.Eval(`() => this.click()`); err2 != nil {
-					return err2
-				}
-				return nil
+		// rod Click waits unbounded for the element shape to settle before it
+		// dispatches anything; a perpetually animated element ends that wait
+		// with a context error (covered elements and disabled controls end it
+		// too), so the wait would drop the submission on exactly the pages that
+		// need it. Run the stability phase under a bounded context, and when it
+		// does not settle fall back to a JS-level click(): it synchronously
+		// dispatches the click event, which fires the form submit event and any
+		// page-side submit handler (fetch-based submissions included), with no
+		// hit-testing or stability requirement. Failures after the stability
+		// phase - the click events are about to be dispatched - are returned as
+		// is: dispatching a second click would submit the form twice.
+		stabilityCtx, cancel := context.WithTimeout(ctx, formFillClickStability)
+		pt, err := submitButton.Context(stabilityCtx).WaitInteractable()
+		if err == nil {
+			err = submitButton.Context(stabilityCtx).WaitEnabled()
+		}
+		cancel()
+		if err != nil {
+			// the parent context ended the stability wait: the crawl is
+			// stopping, so the form is not submitted into it
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
+			// one JS click, never a retry: a CDP error cannot tell a dispatch
+			// that never ran from one whose response was lost after the click
+			// already landed, so a second attempt could submit the form twice.
+			// The stability error stays in the chain as the reason the
+			// fallback ran.
+			if _, jsErr := submitButton.Eval(`() => this.click()`); jsErr != nil {
+				return fmt.Errorf("submit click stability wait: %w; js click fallback: %w", err, jsErr)
+			}
+			return nil
+		}
+		if err := page.Mouse.MoveTo(*pt); err != nil {
 			return err
 		}
+		return page.Mouse.Click(proto.InputMouseButtonLeft, 1)
 	}
 
 	return nil

@@ -538,10 +538,18 @@ func (c *Crawler) walkDestination(page *browser.BrowserPage, origin *types.PageS
 		c.logger.Debug("Skipping eager destination walk - out of scope",
 			slog.String("url", newState.URL),
 		)
+		// routes from the destination's scripts belong to a page the crawl
+		// does not explore; left pending, the next page would resolve them.
+		// The crawlFn defer cannot help here: it only discards before its own
+		// drain, which already ran.
+		c.spaRoutes.discard()
 		return c.crawlGraph.AddPageState(*newState)
 	}
 	if c.overExplosionBudget(newState) {
-		// reached, so it stays in the graph; only its links are not explored
+		// reached, so it stays in the graph; only its links are not explored.
+		// Dropped rather than resolved against a later page, like the crawlFn
+		// branch this mirrors.
+		c.spaRoutes.discard()
 		return c.crawlGraph.AddPageState(*newState)
 	}
 
@@ -550,8 +558,14 @@ func (c *Crawler) walkDestination(page *browser.BrowserPage, origin *types.PageS
 		if addErr := c.crawlGraph.AddPageState(*newState); addErr != nil {
 			return addErr
 		}
+		c.spaRoutes.discard()
 		return err
 	}
+	// resolve the routes of the scripts the destination loaded against the
+	// destination itself, like its own crawlFn would: left pending, a later
+	// page would drain them and resolve them against the wrong URL
+	navigations = append(c.spaRouteActions(page, newState.URL), navigations...)
+	linkBase := c.linkBase(page, newState.URL)
 	for _, nav := range navigations {
 		key := navigationKey(nav)
 		if _, ok := c.uniqueActions[key]; ok {
@@ -563,6 +577,23 @@ func (c *Crawler) walkDestination(page *browser.BrowserPage, origin *types.PageS
 		}
 		nav.OriginID = newState.UniqueID
 		nav.Depth = newState.Depth
+		if nav.Type != types.ActionTypeFillForm {
+			// the same enqueue guards ordinary discovery applies: a form
+			// submit landing on a pagination chain would otherwise re-enqueue
+			// every page of it past the filters the crawl configured
+			if c.similarLinkFollowed(nav, linkBase) {
+				c.logger.Debug("Skipping navigation to a similar URL",
+					slog.String("url", nav.Element.Attributes["href"]),
+				)
+				continue
+			}
+			if !c.acceptLinkIdentity(nav, newState.URL) {
+				c.logger.Debug("Skipping navigation as link identity budget exhausted",
+					slog.Any("navigation", nav),
+				)
+				continue
+			}
+		}
 		if err := c.crawlQueue.Offer(nav); err != nil {
 			return err
 		}
@@ -803,6 +834,13 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	// elements are stale. Page drift for queued actions is already handled by
 	// navigateBackToStateOrigin. Nothing is dispatched when AutomaticFormFill
 	// is off (same net effect as the queued no-op path).
+	// record this page's state before eager form processing: already-queued
+	// links carry pageState.UniqueID as their OriginID and the destination walk
+	// below chains its edge from it, so the graph needs the origin vertex first
+	if err := c.crawlGraph.AddPageState(*pageState); err != nil {
+		return err
+	}
+
 	if c.options.AutomaticFormFill && len(formActions) > 0 {
 		var eagerErr error
 		var drifted bool
@@ -864,6 +902,12 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 				c.logger.Debug("eager form destination walk failed",
 					slog.String("error", err.Error()),
 				)
+				if eagerErr == nil {
+					// the submit succeeded but the destination's discovery
+					// was lost: surface it anyway so the run loop's failure
+					// accounting sees a walk that keeps failing
+					eagerErr = err
+				}
 			}
 		}
 		if eagerErr != nil {
@@ -871,11 +915,6 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			// MaxFailureCount for a page whose forms all fail
 			return eagerErr
 		}
-	}
-
-	err = c.crawlGraph.AddPageState(*pageState)
-	if err != nil {
-		return err
 	}
 
 	// TODO: Check if the page opened new sub pages and if so capture their
