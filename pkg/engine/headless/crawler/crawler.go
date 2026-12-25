@@ -885,7 +885,19 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			if info, ierr := page.Info(); ierr == nil {
 				infoURL = info.URL
 			}
-			if infoURL != "" && infoURL != pageState.URL {
+			driftedNow := infoURL != "" && infoURL != pageState.URL
+			if !driftedNow {
+				// a submit can also replace the document at the same URL (a
+				// POST result page, a dashboard behind a login). The queued
+				// path explored those through the crawlFn that ran the action,
+				// so a changed document state drifts the same way a changed
+				// URL does: the remaining forms are stale on it, and its links
+				// were never discovered
+				if h, _, herr := getPageHash(page); herr == nil && h != pageState.UniqueID {
+					driftedNow = true
+				}
+			}
+			if driftedNow {
 				for j := i - 1; j >= 0; j-- {
 					if err := c.crawlQueue.Offer(formActions[j]); err != nil {
 						return err

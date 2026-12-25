@@ -136,3 +136,107 @@ func TestEagerFormSubmitKeepsDestinationEdgeAndFiltersItsLinks(t *testing.T) {
 	require.ElementsMatch(t, []string{"/about", "/list?page=1"}, hrefs,
 		"the first listing page is enqueued and the similar second one is filtered")
 }
+
+// TestEagerFormSubmitWalksSameUrlDestination pins the document-change half of
+// the drift check: a form POSTing to the same URL whose response replaces the
+// document (a POST result page, a dashboard behind a login) keeps
+// infoURL == pageState.URL, so a URL-only check never walks it and its links go
+// undiscovered. The queued path explored these through the crawlFn that ran
+// the action, so a changed document state drifts the eager loop the same way.
+func TestEagerFormSubmitWalksSameUrlDestination(t *testing.T) {
+	chromium := chromiumForTests(t)
+
+	const seedPage = `<!doctype html><html><body>
+		<form action="" method="post">
+			<input type="text" name="q">
+			<button type="submit">Go</button>
+		</form>
+	</body></html>`
+	const dashboardPage = `<!doctype html><html><body>
+		<a href="/about">about</a>
+	</body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == http.MethodPost || r.URL.Path != "/" {
+			_, _ = fmt.Fprint(w, dashboardPage)
+			return
+		}
+		_, _ = fmt.Fprint(w, seedPage)
+	}))
+	t.Cleanup(server.Close)
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{
+		ChromiumPath: chromium,
+		MaxBrowsers:  1,
+		NoSandbox:    true,
+		// FindNavigations filters links through the launcher's scope
+		// validator, which the engine wires in production
+		ScopeValidator: func(string) bool { return true },
+	})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	// crawlFn returns the page to the pool itself
+
+	c := &Crawler{
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		launcher:      l,
+		crawlQueue:    queue.NewLinked([]*types.Action{}),
+		crawlGraph:    graph.NewCrawlGraph(),
+		uniqueActions: make(map[string]struct{}),
+		similarLinks:  make(map[string]struct{}),
+		options: Options{
+			AutomaticFormFill: true,
+			PageMaxTimeout:    10 * time.Second,
+		},
+	}
+	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
+
+	ctx := context.Background()
+	originalPage := page.CurrentPage()
+	page.SetPage(originalPage.Context(ctx))
+	seed := &types.Action{
+		Type:     types.ActionTypeLoadURL,
+		Input:    server.URL + "/",
+		OriginID: emptyPageHash,
+	}
+	require.NoError(t, c.crawlFn(ctx, seed, page, originalPage))
+
+	// the POST result is a new document state at the same URL: a graph vertex
+	// distinct from the seed state
+	var states []*types.PageState
+	for _, id := range c.crawlGraph.GetVertices() {
+		state, err := c.crawlGraph.GetPageState(id)
+		require.NoError(t, err)
+		if state.URL == server.URL+"/" {
+			states = append(states, state)
+		}
+	}
+	require.Len(t, states, 2, "the seed state and the post-submit document must both be recorded")
+
+	// the post-submit state is reachable from the root through the submit edge
+	walked := false
+	for _, state := range states {
+		steps, err := c.crawlGraph.ShortestPath(emptyPageHash, state.UniqueID)
+		require.NoError(t, err)
+		if len(steps) == 2 && steps[1].Type == types.ActionTypeFillForm {
+			walked = true
+		}
+	}
+	require.True(t, walked, "the same-URL post-submit destination must be reachable through the submit edge")
+
+	// the destination's link was discovered
+	var hrefs []string
+	for {
+		nav, err := c.crawlQueue.Get()
+		if err != nil {
+			break
+		}
+		if nav.Element != nil && nav.Element.Attributes["href"] != "" {
+			hrefs = append(hrefs, nav.Element.Attributes["href"])
+		}
+	}
+	require.ElementsMatch(t, []string{"/about"}, hrefs,
+		"the post-submit document's links must be discovered and queued")
+}
