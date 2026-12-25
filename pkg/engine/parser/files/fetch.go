@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 
@@ -41,6 +42,10 @@ func fetchRootFileWithLimit(ctx context.Context, client *retryablehttp.Client, s
 
 	resp, err := cachedDo(ctx, client, req, int64(limit), beforeFetch)
 	if err != nil {
+		var bfe beforeFetchError
+		if errors.As(err, &bfe) {
+			return nil, bfe.err
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

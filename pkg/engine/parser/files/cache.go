@@ -102,11 +102,20 @@ func (p *prefixErrReadCloser) Close() error {
 	return nil
 }
 
+type beforeFetchError struct {
+	err error
+}
+
+func (e beforeFetchError) Error() string { return e.err.Error() }
+func (e beforeFetchError) Unwrap() error { return e.err }
+
 type inflightCall struct {
 	done           chan struct{}
 	entry          *cachedResponse
+	partial        *cachedResponse
 	err            error
 	leaderCanceled bool
+	waiters        int
 }
 
 type responseCache struct {
@@ -303,6 +312,7 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 			}
 		}
 		if call, ok := cache.inflight[key]; ok {
+			call.waiters++
 			cache.mu.Unlock()
 			select {
 			case <-call.done:
@@ -314,6 +324,14 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 						return call.entry.toHTTPResponse(req), nil
 					}
 					continue
+				}
+				if call.partial != nil {
+					r := call.partial.toHTTPResponse(req)
+					r.Body = &prefixErrReadCloser{
+						prefix: bytes.NewReader(call.partial.body),
+						err:    call.err,
+					}
+					return r, nil
 				}
 				if call.err != nil {
 					// Retry only when the leader's context was canceled; share ordinary failures.
@@ -342,8 +360,9 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 
 		if beforeFetch != nil {
 			if err := beforeFetch(ctx); err != nil {
-				finishErr(err, ctx.Err() != nil)
-				return nil, err
+				wrapped := beforeFetchError{err: err}
+				finishErr(wrapped, ctx.Err() != nil)
+				return nil, wrapped
 			}
 		}
 
@@ -355,25 +374,71 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 
 		buf, rerr := readUpTo(resp.Body, readCap+1)
 		if rerr != nil {
-			// If exactly readCap bytes arrived and only the 1-byte look-ahead
-			// timed out, return those bytes uncached rather than failing.
-			if int64(len(buf)) >= readCap && isTimeoutError(rerr) {
+			// If the caller context is still live, exactly readCap bytes arrived,
+			// and only the 1-byte look-ahead timed out, return those bytes plus
+			// the timeout error uncached so interrupted lines are not treated as EOF.
+			if ctx.Err() == nil && int64(len(buf)) >= readCap && isTimeoutError(rerr) {
 				_ = resp.Body.Close()
+				var finalURL *url.URL
+				if resp.Request != nil && resp.Request.URL != nil {
+					cp := *resp.Request.URL
+					finalURL = &cp
+				}
+				partial := &cachedResponse{
+					key:           key,
+					status:        resp.Status,
+					statusCode:    resp.StatusCode,
+					proto:         resp.Proto,
+					protoMajor:    resp.ProtoMajor,
+					protoMinor:    resp.ProtoMinor,
+					header:        resp.Header.Clone(),
+					finalURL:      finalURL,
+					body:          buf[:readCap],
+					contentLength: readCap,
+				}
 				cache.mu.Lock()
+				call.partial = partial
+				call.err = rerr
 				delete(cache.inflight, key)
 				close(call.done)
 				cache.mu.Unlock()
-				resp.Body = io.NopCloser(bytes.NewReader(buf[:readCap]))
+				resp.Body = &prefixErrReadCloser{
+					prefix: bytes.NewReader(buf[:readCap]),
+					err:    rerr,
+				}
 				resp.ContentLength = readCap
 				return resp, nil
 			}
 			canceled := ctx.Err() != nil
-			finishErr(rerr, canceled)
 			if canceled {
+				finishErr(rerr, true)
 				_ = resp.Body.Close()
 				return nil, rerr
 			}
-			// Preserve partial-read recovery (e.g. completed sitemap lines) uncached.
+			// Share recoverable partial-read prefix uncached with concurrent waiters.
+			var finalURL *url.URL
+			if resp.Request != nil && resp.Request.URL != nil {
+				cp := *resp.Request.URL
+				finalURL = &cp
+			}
+			partial := &cachedResponse{
+				key:           key,
+				status:        resp.Status,
+				statusCode:    resp.StatusCode,
+				proto:         resp.Proto,
+				protoMajor:    resp.ProtoMajor,
+				protoMinor:    resp.ProtoMinor,
+				header:        resp.Header.Clone(),
+				finalURL:      finalURL,
+				body:          buf,
+				contentLength: int64(len(buf)),
+			}
+			cache.mu.Lock()
+			call.partial = partial
+			call.err = rerr
+			delete(cache.inflight, key)
+			close(call.done)
+			cache.mu.Unlock()
 			resp.Body = &prefixErrReadCloser{
 				prefix: bytes.NewReader(buf),
 				err:    rerr,

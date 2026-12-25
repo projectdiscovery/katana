@@ -80,6 +80,12 @@ func markFetched(ctx context.Context, requestURL string, depth int) *sitemapEntr
 	return entry
 }
 
+func unmarkFetched(ctx context.Context, requestURL string) {
+	if fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
+		delete(fetched, sitemapCacheKey(requestURL))
+	}
+}
+
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
@@ -190,13 +196,18 @@ func (r *sitemapXmlCrawler) crawlWithLimit(ctx context.Context, requestURL, root
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
 	}
 	entry := fetchedSitemap(ctx, requestURL)
-	if entry == nil {
+	created := entry == nil
+	if created {
 		entry = markFetched(ctx, requestURL, depth)
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
 	resp, err := cachedDo(ctx, r.httpclient, req, maxCachedKnownFileBytes, beforeFetch)
 	if err != nil {
+		var bfe beforeFetchError
+		if created && errors.As(err, &bfe) {
+			unmarkFetched(ctx, requestURL)
+		}
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
 	}
 	defer func() {

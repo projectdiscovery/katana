@@ -152,9 +152,24 @@ func TestKnownFilesCacheChecksCanceledContextAndPreservesNon2xxBody(t *testing.T
 
 func TestKnownFilesCacheSharesOrdinaryFailuresWithoutSerialRetries(t *testing.T) {
 	var hits atomic.Int32
+	var kf *KnownFiles
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		time.Sleep(40 * time.Millisecond)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			kf.cache.mu.Lock()
+			ready := false
+			for _, c := range kf.cache.inflight {
+				if c.waiters >= 4 {
+					ready = true
+				}
+			}
+			kf.cache.mu.Unlock()
+			if ready {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 		hj, ok := w.(http.Hijacker)
 		if !ok {
 			http.Error(w, "no hijack", http.StatusInternalServerError)
@@ -169,8 +184,8 @@ func TestKnownFilesCacheSharesOrdinaryFailuresWithoutSerialRetries(t *testing.T)
 
 	opts := retryablehttp.DefaultOptionsSpraying
 	opts.RetryMax = 0
-	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 2 * time.Second}, opts)
-	kf := New(client, "robotstxt")
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 5 * time.Second}, opts)
+	kf = New(client, "robotstxt")
 
 	var wg sync.WaitGroup
 	errs := make([]error, 5)
@@ -186,6 +201,24 @@ func TestKnownFilesCacheSharesOrdinaryFailuresWithoutSerialRetries(t *testing.T)
 	for _, err := range errs {
 		require.Error(t, err)
 	}
+}
+
+func TestFetchRootFilePropagatesBeforeFetchErrorAndSitemapUnmarks(t *testing.T) {
+	limitErr := errors.New("budget exceeded")
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 2 * time.Second}, retryablehttp.DefaultOptionsSingle)
+	ctx := withResponseCache(context.Background(), newResponseCache(4))
+	_, err := fetchRootFileWithLimit(ctx, client, nil, "http://127.0.0.1:1", "/.DS_Store", 1024, func(context.Context) error {
+		return limitErr
+	})
+	require.ErrorIs(t, err, limitErr, "beforeFetch error must not be suppressed")
+
+	ctxSM := withFetchedSitemaps(withResponseCache(context.Background(), newResponseCache(4)))
+	sm := &sitemapXmlCrawler{httpclient: client}
+	_, err = sm.crawlWithLimit(ctxSM, "http://127.0.0.1:1/sitemap.xml", "127.0.0.1", 0, func(context.Context) error {
+		return limitErr
+	})
+	require.ErrorIs(t, err, limitErr)
+	require.Nil(t, fetchedSitemap(ctxSM, "http://127.0.0.1:1/sitemap.xml"), "rejected sitemap must not remain marked fetched")
 }
 
 func TestKnownFilesCacheSeparatesRedirectScopeIdentity(t *testing.T) {
