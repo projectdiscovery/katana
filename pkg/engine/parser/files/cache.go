@@ -272,7 +272,7 @@ func isTimeoutError(err error) bool {
 // If beforeFetch is non-nil, it runs only on a cache-miss leader right before
 // client.Do, preventing LRU eviction between a pre-check and fetch from
 // bypassing the rate limiter.
-func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryablehttp.Request, maxBodyBytes int64, beforeFetch func(context.Context) error) (*http.Response, error) {
+func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryablehttp.Request, maxBodyBytes int64, lookAhead bool, beforeFetch func(context.Context) error) (*http.Response, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -372,12 +372,16 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 			return nil, err
 		}
 
-		buf, rerr := readUpTo(resp.Body, readCap+1)
+		readLimit := readCap
+		if lookAhead {
+			readLimit++
+		}
+		buf, rerr := readUpTo(resp.Body, readLimit)
 		if rerr != nil {
 			// If the caller context is still live, exactly readCap bytes arrived,
 			// and only the 1-byte look-ahead timed out, return those bytes plus
 			// the timeout error uncached so interrupted lines are not treated as EOF.
-			if ctx.Err() == nil && int64(len(buf)) >= readCap && isTimeoutError(rerr) {
+			if lookAhead && ctx.Err() == nil && int64(len(buf)) >= readCap && isTimeoutError(rerr) {
 				_ = resp.Body.Close()
 				var finalURL *url.URL
 				if resp.Request != nil && resp.Request.URL != nil {
@@ -464,7 +468,10 @@ func cachedDo(ctx context.Context, client *retryablehttp.Client, req *retryableh
 		}
 		_ = resp.Body.Close()
 
-		complete := int64(len(buf)) <= readCap
+		complete := int64(len(buf)) < readCap
+		if lookAhead {
+			complete = int64(len(buf)) <= readCap
+		}
 		body := buf
 		if !complete {
 			body = buf[:readCap]

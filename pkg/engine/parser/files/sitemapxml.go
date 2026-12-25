@@ -202,7 +202,7 @@ func (r *sitemapXmlCrawler) crawlWithLimit(ctx context.Context, requestURL, root
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := cachedDo(ctx, r.httpclient, req, maxCachedKnownFileBytes, beforeFetch)
+	resp, err := cachedDo(ctx, r.httpclient, req, maxCachedKnownFileBytes, true, beforeFetch)
 	if err != nil {
 		var bfe beforeFetchError
 		if created && errors.As(err, &bfe) {

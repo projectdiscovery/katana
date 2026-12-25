@@ -40,7 +40,7 @@ func fetchRootFileWithLimit(ctx context.Context, client *retryablehttp.Client, s
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := cachedDo(ctx, client, req, int64(limit), beforeFetch)
+	resp, err := cachedDo(ctx, client, req, int64(limit), true, beforeFetch)
 	if err != nil {
 		var bfe beforeFetchError
 		if errors.As(err, &bfe) {

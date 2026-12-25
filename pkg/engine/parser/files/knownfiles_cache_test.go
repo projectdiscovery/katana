@@ -239,3 +239,47 @@ func TestPrefixErrReadCloserPreservesPartialReadBeforeError(t *testing.T) {
 	require.Len(t, sm.URLs, 2)
 	require.Equal(t, "http://a.test/two", sm.URLs[1].Loc)
 }
+
+func TestRobotsTxtNoExtraLookAheadWait(t *testing.T) {
+	const sizeLimit = 64
+	payload := append([]byte("Disallow: /ok\n"), bytes.Repeat([]byte("a"), sizeLimit+1-len("Disallow: /ok\n"))...)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(stop)
+		srv.Close()
+	}()
+
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.RetryMax = 0
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 3 * time.Second}, opts)
+	rc := &robotsTxtCrawler{httpclient: client, maxBodySize: sizeLimit}
+	cache := newResponseCache(4)
+	ctx := withResponseCache(context.Background(), cache)
+
+	start := time.Now()
+	reqs, err := rc.Visit(ctx, srv.URL)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.Less(t, elapsed, 1500*time.Millisecond, "robots.txt must not block waiting for a second look-ahead byte")
+	require.Len(t, reqs, 1)
+	require.Contains(t, reqs[0].URL, "/ok")
+
+	// Verify the cached entry is marked incomplete since no EOF was observed.
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	require.Len(t, cache.entries, 1)
+	for _, elem := range cache.entries {
+		require.False(t, elem.Value.(*cachedResponse).complete)
+	}
+}
