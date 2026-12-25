@@ -701,7 +701,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	if response.Reader != nil {
 		response.Reader.Url, _ = url.Parse(request.URL)
 		if c.Options.Options.FormExtraction {
-			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+			extractPageForms(response)
 		}
 	}
 
@@ -1574,6 +1574,15 @@ func headerValue(headers []*proto.FetchHeaderEntry, name string) string {
 		}
 	}
 	return ""
+}
+
+// extractPageForms adds the forms of the rendered document to response, unless
+// the page plan marked it as a sign-in wall whose form is not written out.
+func extractPageForms(response *navigation.Response) {
+	if response.SkipForms {
+		return
+	}
+	response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
 }
 
 // keepPageRequests narrows what a main document hands the crawl. A classified

@@ -257,7 +257,7 @@ func loginWall(body string) bool {
 			return true
 		}
 	}
-	return strings.Contains(lower, `type="password"`) && strings.Contains(lower, "csrf")
+	return false
 }
 
 // hasPasswordInput reports whether the body carries a password field.

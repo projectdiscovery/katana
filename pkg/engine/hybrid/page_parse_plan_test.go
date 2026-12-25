@@ -1,8 +1,10 @@
 package hybrid
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -23,4 +25,23 @@ func TestKeepPageRequestsLeavesOnlyTheServiceProbe(t *testing.T) {
 
 	require.Equal(t, requests, keepPageRequests(requests, nil, "https://shop.example/svc/Orders.asmx", false),
 		"a page nothing skipped keeps every link it parsed")
+}
+
+// The page plan marks a sign-in wall before the rendered document's forms are
+// read, so form extraction must not put the wall's form back.
+func TestExtractPageFormsKeepsASignInWallsFormOut(t *testing.T) {
+	body := `<html><body><form method="post" action="/session"><input type="password" name="pass"></form></body></html>`
+	newResponse := func(skip bool) *navigation.Response {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		return &navigation.Response{Reader: doc, SkipForms: skip}
+	}
+
+	wall := newResponse(true)
+	extractPageForms(wall)
+	require.Empty(t, wall.Forms, "a sign-in wall's form is not written out")
+
+	page := newResponse(false)
+	extractPageForms(page)
+	require.Len(t, page.Forms, 1, "an ordinary page keeps its form")
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/engine/common/classify"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser/blocker"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -468,6 +469,15 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 		c.RecordSuccess(respHost)
 	}
 
+	// Classify before the result is written: a sign-in page's form is not part
+	// of what the crawl found, so it never reaches the output.
+	var verdict classify.Verdict
+	if resp != nil {
+		verdict = c.PageVerdict(req, resp)
+		if verdict.SkipForms() {
+			resp.Forms = nil
+		}
+	}
 	if inScope {
 		// the browser hands the body over whole, so this path applies -mrs
 		c.OutputBrowserResponse(req, resp, err)
@@ -497,7 +507,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 	// The plan decides what a main document leaves the crawl: nothing when the
 	// verdict skipped it, and only the ?wsdl probe when it is a classified
 	// service answer whose body is an error template.
-	skipParse, wsdlOnly := c.PageParsePlan(req, resp, c.PageVerdict(req, resp))
+	skipParse, wsdlOnly := c.PageParsePlan(req, resp, verdict)
 	if skipParse && !wsdlOnly {
 		c.ObservePage(crawlSession, nil)
 		return true

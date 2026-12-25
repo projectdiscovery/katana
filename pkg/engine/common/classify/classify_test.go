@@ -163,6 +163,21 @@ func TestClassifyPasswordFieldWithoutSignIn(t *testing.T) {
 	require.Equal(t, KindPage, verdict.Kind)
 }
 
+// Rails, Laravel and Django put a CSRF token on every page, so a sign-up or a
+// change-password form carrying one is still not a wall.
+func TestClassifyPasswordFieldWithCSRFTokenWithoutSignIn(t *testing.T) {
+	c := New(Options{})
+	verdict := c.Classify(Input{
+		URL:        "https://example.com/register",
+		StatusCode: http.StatusOK,
+		Body: `<html><head><title>Create your account</title><meta name="csrf-token" content="abc"></head>` +
+			`<body><h1>Create your account</h1><form method="post" action="/users">` +
+			`<input type="hidden" name="authenticity_token" value="abc"><input type="email" name="email">` +
+			`<input type="password" name="password"><button>Create account</button></form></body></html>`,
+	})
+	require.Equal(t, KindPage, verdict.Kind)
+}
+
 // A host that answers an unknown path with 404 and a template only teaches one
 // template per body, and the set of hosts is bounded.
 func TestClassifierTemplateSetIsBounded(t *testing.T) {
