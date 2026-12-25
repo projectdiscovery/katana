@@ -202,6 +202,31 @@ func TestEnqueueDeliversCustomFieldsWithinDepthUnderDefaultScope(t *testing.T) {
 	})
 }
 
+func TestCarriersWithDifferentFieldsAtOneURLEachReport(t *testing.T) {
+	// a page and a form submitted to it both yield GET carriers at the page URL
+	for _, depth := range []int{2, 4} {
+		shared, writer := newTestShared(3)
+		q, _ := queue.New("depth-first")
+		for _, value := range []string{"get", "post", "get"} {
+			shared.Enqueue(q, &navigation.Request{
+				Method:       http.MethodGet,
+				URL:          "https://example.com/form",
+				Depth:        depth,
+				CustomFields: map[string][]string{"token": {value}},
+			})
+		}
+		if q.Len() != 0 {
+			t.Fatalf("depth %d: carrier queued: %d", depth, q.Len())
+		}
+		if len(writer.results) != 2 {
+			t.Fatalf("depth %d: results = %d, want one per distinct field payload", depth, len(writer.results))
+		}
+		if got := writer.results[1].Request.CustomFields["token"]; len(got) != 1 || got[0] != "post" {
+			t.Fatalf("depth %d: second payload not reported: %v", depth, got)
+		}
+	}
+}
+
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
 	shared, writer := newTestShared(1)
 	sm, _ := scope.NewManager(nil, nil, "rdn", false)
