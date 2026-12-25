@@ -522,6 +522,54 @@ func (c *Crawler) Crawl(URL string) error {
 	}
 }
 
+// walkDestination captures the state the page landed on after an eager form
+// submit, discovers its navigations and keeps the graph edge, so the page the
+// last submit landed on is explored even when the action queue is empty. Its
+// links are queued and its forms go through the queued fill path, whose
+// navigateBackToStateOrigin restores the destination before they submit.
+func (c *Crawler) walkDestination(page *browser.BrowserPage, origin *types.PageState, cause *types.Action) error {
+	newState, err := newPageState(page, cause)
+	if err != nil {
+		return err
+	}
+	newState.OriginID = origin.UniqueID
+
+	if c.options.ScopeValidator != nil && !c.options.ScopeValidator(newState.URL) {
+		c.logger.Debug("Skipping eager destination walk - out of scope",
+			slog.String("url", newState.URL),
+		)
+		return c.crawlGraph.AddPageState(*newState)
+	}
+	if c.overExplosionBudget(newState) {
+		// reached, so it stays in the graph; only its links are not explored
+		return c.crawlGraph.AddPageState(*newState)
+	}
+
+	navigations, err := page.FindNavigations()
+	if err != nil {
+		if addErr := c.crawlGraph.AddPageState(*newState); addErr != nil {
+			return addErr
+		}
+		return err
+	}
+	for _, nav := range navigations {
+		key := navigationKey(nav)
+		if _, ok := c.uniqueActions[key]; ok {
+			continue
+		}
+		c.uniqueActions[key] = struct{}{}
+		if nav.Element != nil && isLogoutPage(nav.Element) {
+			continue
+		}
+		nav.OriginID = newState.UniqueID
+		nav.Depth = newState.Depth
+		if err := c.crawlQueue.Offer(nav); err != nil {
+			return err
+		}
+	}
+	return c.crawlGraph.AddPageState(*newState)
+}
+
 var ErrNoCrawlingAction = errors.New("no more actions to crawl")
 
 func navigationKey(nav *types.Action) string {
@@ -756,18 +804,72 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	// navigateBackToStateOrigin. Nothing is dispatched when AutomaticFormFill
 	// is off (same net effect as the queued no-op path).
 	if c.options.AutomaticFormFill && len(formActions) > 0 {
-		for i := len(formActions) - 1; i >= 0; i-- {
+		var eagerErr error
+		var drifted bool
+		var lastDispatched *types.Action
+		for i := len(formActions) - 1; i >= 0 && !drifted; i-- {
 			nav := formActions[i]
-			if err := c.executeCrawlStateAction(ctx, nav, page); err != nil {
+			// depth parity with the queue path, which checks the same
+			// condition when it pops the action
+			if c.options.MaxDepth > 0 && nav.Depth > c.options.MaxDepth {
+				// back to the queue: the pop-time depth check skips it like
+				// any other action collected beyond the depth budget
+				if err := c.crawlQueue.Offer(nav); err != nil {
+					return err
+				}
+				continue
+			}
+			// per-domain page budget parity with the queue path, which
+			// reserves a page for the navigation target of every action it
+			// runs: a form submit can navigate the browser to the form target
+			if !c.allowsNavigation(nav) {
+				c.logger.Debug("Skipping eager form fill past the per-domain page limit",
+					slog.String("form", nav.Form.ID),
+				)
+				continue
+			}
+			// queued-action semantics: pacing (WaitRequest) with the reserved
+			// page refunded when the wait ends the action, action hooks, and
+			// the fill itself
+			lastDispatched = nav
+			if err := c.executeQueuedAction(ctx, nav, page); err != nil {
 				c.logger.Debug("eager form fill failed",
 					slog.String("form", nav.Form.ID),
 					slog.String("error", err.Error()),
 				)
-				continue
+				eagerErr = err
 			}
-			if info, ierr := page.Info(); ierr == nil && info.URL != "" && info.URL != pageState.URL {
-				break
+			// the submit may have navigated the page (native submit or login
+			// redirect), on success or failure alike: the remaining forms of
+			// this page are stale and go back to the queue, whose
+			// navigateBackToStateOrigin restores their origin before they run
+			infoURL := ""
+			if info, ierr := page.Info(); ierr == nil {
+				infoURL = info.URL
 			}
+			if infoURL != "" && infoURL != pageState.URL {
+				for j := i - 1; j >= 0; j-- {
+					if err := c.crawlQueue.Offer(formActions[j]); err != nil {
+						return err
+					}
+				}
+				drifted = true
+			}
+		}
+		if drifted && lastDispatched != nil {
+			// walk the post-submit destination: capture its state, discover
+			// its navigations and keep the graph edge, so the page the last
+			// submit landed on is explored even when the action queue is empty
+			if err := c.walkDestination(page, pageState, lastDispatched); err != nil {
+				c.logger.Debug("eager form destination walk failed",
+					slog.String("error", err.Error()),
+				)
+			}
+		}
+		if eagerErr != nil {
+			// surface one failure per page so the run loop charges
+			// MaxFailureCount for a page whose forms all fail
+			return eagerErr
 		}
 	}
 
