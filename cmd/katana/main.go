@@ -170,6 +170,7 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.BoolVar(&options.Secrets, "kb-secrets", false, "enable secrets extractor in the knowledge base"),
 		flagSet.BoolVar(&options.ValidateSecrets, "kb-validate-secrets", false, "validate detected secrets against their provider (sends live API calls)"),
 		flagSet.BoolVar(&options.Endpoints, "kb-endpoints", false, "enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)"),
+		flagSet.BoolVarP(&options.TagEndpoints, "tag-endpoints", "te", false, "tag endpoints by function in output (e.g. login, upload, graphql, idor-candidate)"),
 		flagSet.IntVarP(&options.MaxDomainPages, "max-domain-pages", "mdp", 0, "maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)"),
 		flagSet.IntVarP(&options.StalePages, "stale-pages", "sp", 0, "stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)"),
 	)
@@ -263,6 +264,8 @@ func readFlags() (*goflags.FlagSet, error) {
 		flagSet.StringVarP(&options.PageContentSimilarThresholdStr, "page-content-similar-threshold", "pcst", "0.85", "tfidf/bm25 min score 0-1 (default 0.85)"),
 		flagSet.IntVarP(&options.PageContentSimilarBudget, "page-content-similar-budget", "pcsn", 1, "pages to fully process per similarity cluster (default 1)"),
 		flagSet.StringSliceVarP(&options.FilterPageType, "filter-page-type", "fpt", nil, "filter response with page type (e.g. error,captcha,parked)", goflags.CommaSeparatedStringSliceOptions),
+		flagSet.StringSliceVarP(&options.MatchTags, "match-tag", "mt", nil, "match results with endpoint function tag (e.g. login,upload,graphql,idor-candidate)", goflags.CommaSeparatedStringSliceOptions),
+		flagSet.StringSliceVarP(&options.FilterTags, "filter-tag", "ft", nil, "filter out results with endpoint function tag (e.g. login,upload)", goflags.CommaSeparatedStringSliceOptions),
 	)
 
 	// Rate-Limit group

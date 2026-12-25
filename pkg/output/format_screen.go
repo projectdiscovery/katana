@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // formatScreen formats the output for showing on screen.
@@ -51,6 +52,12 @@ func (w *StandardWriter) formatScreen(output *Result) ([]byte, error) {
 		builder.WriteRune('[')
 		builder.WriteString(w.aurora.Yellow("depth:" + strconv.Itoa(output.Request.Depth)).String())
 		builder.WriteRune(']')
+		if len(output.Tags) > 0 {
+			builder.WriteRune(' ')
+			builder.WriteRune('[')
+			builder.WriteString(w.aurora.Cyan(strings.Join(output.Tags, ",")).String())
+			builder.WriteRune(']')
+		}
 	}
 
 	return builder.Bytes(), nil

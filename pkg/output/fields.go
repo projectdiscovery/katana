@@ -32,6 +32,7 @@ var FieldNames = []string{
 	"kv",
 	"dir",
 	"udir",
+	"tags",
 }
 
 type fieldOutput struct {
@@ -216,6 +217,10 @@ func formatField(output *Result, fields string) []fieldOutput {
 					svalue = append(svalue, fieldOutput{field: "dir", value: directory})
 				}
 			}
+		case "tags":
+			if len(output.Tags) > 0 {
+				svalue = append(svalue, fieldOutput{field: "tags", value: strings.Join(output.Tags, ",")})
+			}
 		default:
 			if v, ok := output.Request.CustomFields[f]; ok {
 				for _, r := range v {
@@ -256,6 +261,8 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 		}
 	case "udir":
 		return udirValue(parsed)
+	case "tags":
+		return strings.Join(output.Tags, ",")
 	case "qpath":
 		if len(parsed.Query()) > 0 {
 			return fmt.Sprintf("%s?%s", parsed.EscapedPath(), parsed.Query().Encode())
