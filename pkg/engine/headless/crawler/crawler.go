@@ -528,10 +528,18 @@ func (c *Crawler) Crawl(URL string) error {
 // links are queued and its forms go through the queued fill path, whose
 // navigateBackToStateOrigin restores the destination before they submit.
 func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage, origin *types.PageState, cause *types.Action) error {
+	// pending routes of a destination that is not discovered are dropped by
+	// the deferred discard, like crawlFn's own early exits.
+	drainedRoutes := false
+	defer func() {
+		if !drainedRoutes {
+			c.spaRoutes.discard()
+		}
+	}()
 	// the same pre-discovery steps crawlFn runs on a page it reached, in the
-	// same order: an eager submit can land on a captcha page or a page whose
-	// links only appear after scrolling, and discovering either of those
-	// without the step would read the widget or miss the links.
+	// same order: an eager submit can land on a page with a captcha, a login
+	// form, or links that only appear after scrolling, and discovering it
+	// without the step would read the widget, miss auto-login, or lose links.
 	if c.options.CaptchaHandler != nil {
 		if html, htmlErr := page.HTML(); htmlErr == nil {
 			handled, solveErr := c.options.CaptchaHandler.HandleIfCaptcha(ctx, page.Page, html)
@@ -545,6 +553,15 @@ func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage
 				// Skip navigation discovery on captcha pages — the discovered
 				// links/forms belong to the captcha widget, not the real page.
 				return nil
+			}
+		}
+	}
+	if !c.loggedIn && c.options.AuthUsername != "" && c.options.DitClassifier != nil {
+		if info, err := page.Info(); err == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
+			if html, htmlErr := page.HTML(); htmlErr == nil {
+				if c.tryAutoLogin(page, html) {
+					_ = page.WaitPageLoadHeurisitics()
+				}
 			}
 		}
 	}
@@ -593,6 +610,7 @@ func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage
 	// resolve the routes of the scripts the destination loaded against the
 	// destination itself, like its own crawlFn would: left pending, a later
 	// page would drain them and resolve them against the wrong URL
+	drainedRoutes = true
 	navigations = append(c.spaRouteActions(page, newState.URL), navigations...)
 	linkBase := c.linkBase(page, newState.URL)
 	for _, nav := range navigations {
@@ -945,6 +963,8 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 					}
 				}
 				drifted = true
+			} else if err := c.enqueueNonNavigatingSubmitRoutes(page, pageState); err != nil {
+				return err
 			}
 			walkNow := driftedNow || docRewritten
 			if walkNow {
@@ -979,6 +999,36 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 
 	if len(navigations) == 0 && c.crawlQueue.Size() == 0 {
 		return ErrNoCrawlingAction
+	}
+	return nil
+}
+
+// enqueueNonNavigatingSubmitRoutes resolves the script routes loaded by a
+// submit that stayed on its origin page against that page.
+func (c *Crawler) enqueueNonNavigatingSubmitRoutes(page *browser.BrowserPage, pageState *types.PageState) error {
+	for _, nav := range c.spaRouteActions(page, pageState.URL) {
+		key := navigationKey(nav)
+		if _, ok := c.uniqueActions[key]; ok {
+			continue
+		}
+		c.uniqueActions[key] = struct{}{}
+		nav.OriginID = pageState.UniqueID
+		nav.Depth = pageState.Depth
+		if c.similarLinkFollowed(nav, pageState.URL) {
+			c.logger.Debug("Skipping navigation to a similar URL",
+				slog.String("url", nav.Input),
+			)
+			continue
+		}
+		if !c.acceptLinkIdentity(nav, pageState.URL) {
+			c.logger.Debug("Skipping navigation as link identity budget exhausted",
+				slog.Any("navigation", nav),
+			)
+			continue
+		}
+		if err := c.crawlQueue.Offer(nav); err != nil {
+			return err
+		}
 	}
 	return nil
 }
