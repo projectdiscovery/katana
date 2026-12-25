@@ -3,6 +3,7 @@ package classify
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -126,4 +127,48 @@ func TestFingerprintShortEchoedPath(t *testing.T) {
 func TestElementTextSurvivesCaseChange(t *testing.T) {
 	body := "<p>\u0130stanbul</p><title>Page not found</title>"
 	require.Equal(t, "page not found", elementText(body, "title"))
+}
+
+// A large error document taught by a 404 matches a 200 response whose first
+// ScanLimit bytes are the same: learning and matching both ignore the tail.
+func TestClassifyTemplatesUseTheScanLimit(t *testing.T) {
+	c := New(Options{})
+	prefix := `<html><body><p>` + strings.Repeat("a ", 32768) + `</p>`
+
+	learned := c.Classify(Input{
+		URL:        "https://example.com/missing",
+		StatusCode: http.StatusNotFound,
+		Body:       prefix + strings.Repeat("b ", 100000) + `<a href="/after-limit">here</a></body></html>`,
+	})
+	require.Equal(t, KindError, learned.Kind)
+
+	soft := c.Classify(Input{
+		URL:        "https://example.com/also-missing",
+		StatusCode: http.StatusOK,
+		Body:       prefix + strings.Repeat("c ", 100000) + `</body></html>`,
+	})
+	require.Equal(t, KindSoftNotFound, soft.Kind)
+	require.Contains(t, soft.Reason, "template")
+}
+
+// A 200 error page teaches only the first ScanLimit bytes too.
+func TestClassifyLearnsTemplatesUseTheScanLimit(t *testing.T) {
+	c := New(Options{})
+	prefix := `<html><head><title>Internal Server Error</title></head><body><p>` +
+		strings.Repeat("a ", 32768) + `</p>`
+
+	learned := c.Classify(Input{
+		URL:        "https://example.com/fail",
+		StatusCode: http.StatusOK,
+		Body:       prefix + strings.Repeat("b ", 100000) + `</body></html>`,
+	})
+	require.Equal(t, KindError, learned.Kind)
+
+	soft := c.Classify(Input{
+		URL:        "https://example.com/also-fail",
+		StatusCode: http.StatusOK,
+		Body:       `<html><body><p>` + strings.Repeat("a ", 32768) + `</p>` + strings.Repeat("c ", 100000) + `</body></html>`,
+	})
+	require.Equal(t, KindSoftNotFound, soft.Kind)
+	require.Contains(t, soft.Reason, "template")
 }
