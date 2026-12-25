@@ -45,3 +45,18 @@ func TestExtractPageFormsKeepsASignInWallsFormOut(t *testing.T) {
 	extractPageForms(page)
 	require.Len(t, page.Forms, 1, "an ordinary page keeps its form")
 }
+
+// A page first seen as a sign-in wall can render into an ordinary page, and
+// its forms must still reach the result after the rendered body replaces the
+// intercepted one.
+func TestRenderedPageKeepsItsFormsAfterAnInitialSignInVerdict(t *testing.T) {
+	body := `<html><body><form method="post" action="/search"><input type="text" name="q"></form></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	response := &navigation.Response{Reader: doc, SkipForms: true}
+
+	setRenderedBody(response, body)
+	extractPageForms(response)
+	require.False(t, response.SkipForms, "the rendered document is classified again")
+	require.Len(t, response.Forms, 1, "a page rendered after a sign-in verdict keeps its form")
+}

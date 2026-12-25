@@ -27,11 +27,13 @@ func TestPageParsePlanDropsASignInWallsForm(t *testing.T) {
 }
 
 // TestPageParsePlanKeepsAnOrdinaryPagesForm pins that the same call leaves a
-// page's form alone when the page is not a sign-in wall.
+// page's form alone when the page is not a sign-in wall, clearing a stale wall
+// flag from an earlier classification.
 func TestPageParsePlanKeepsAnOrdinaryPagesForm(t *testing.T) {
 	shared := &Shared{}
 	resp := &navigation.Response{
 		StatusCode: 200,
+		SkipForms:  true,
 		Forms:      []navigation.Form{{Method: "GET", Action: "/search"}},
 	}
 

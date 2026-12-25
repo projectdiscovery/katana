@@ -697,7 +697,9 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		}
 	}
 
-	response.Body = body
+	// The rendered body is classified again before its result is written, so a
+	// sign-in wall flag from the intercepted body must not hide its forms.
+	setRenderedBody(response, body)
 	if response.Reader != nil {
 		response.Reader.Url, _ = url.Parse(request.URL)
 		if c.Options.Options.FormExtraction {
@@ -1574,6 +1576,14 @@ func headerValue(headers []*proto.FetchHeaderEntry, name string) string {
 		}
 	}
 	return ""
+}
+
+// setRenderedBody replaces the intercepted body with the browser's rendered
+// HTML and clears a sign-in wall flag set from the intercepted body. The
+// rendered document is classified again before its result is written.
+func setRenderedBody(response *navigation.Response, body string) {
+	response.Body = body
+	response.SkipForms = false
 }
 
 // extractPageForms adds the forms of the rendered document to response, unless

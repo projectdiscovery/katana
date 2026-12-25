@@ -53,13 +53,15 @@ func (s *Shared) skipVerdict(req *navigation.Request, resp *navigation.Response,
 // A sign-in wall is different: its links are the site's, but its form is the
 // wall itself, so the response is marked for the parser and the form dropped.
 func (s *Shared) PageParsePlan(req *navigation.Request, resp *navigation.Response, verdict classify.Verdict) (skip, wsdlOnly bool) {
-	if resp != nil && verdict.SkipForms() {
-		// A sign-in page's form is the wall itself, not something the crawl
-		// found: it is neither submitted nor written out. The parser reads the
-		// form from the document rather than from resp.Forms, so it has to be
-		// told as well.
-		resp.SkipForms = true
-		resp.Forms = nil
+	if resp != nil {
+		resp.SkipForms = verdict.SkipForms()
+		if verdict.SkipForms() {
+			// A sign-in page's form is the wall itself, not something the crawl
+			// found: it is neither submitted nor written out. The parser reads
+			// the form from the document rather than from resp.Forms, so it
+			// has to be told as well.
+			resp.Forms = nil
+		}
 	}
 	// A page no verdict skipped is parsed in full: the probe soapServiceParser
 	// builds on a 200 is already among its links, and a service help page's
