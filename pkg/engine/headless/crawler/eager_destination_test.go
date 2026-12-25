@@ -240,3 +240,175 @@ func TestEagerFormSubmitWalksSameUrlDestination(t *testing.T) {
 	require.ElementsMatch(t, []string{"/about"}, hrefs,
 		"the post-submit document's links must be discovered and queued")
 }
+
+// TestEagerFormSubmitWalksRewrittenDocument pins the attribute-rewrite half of
+// the drift check. The state normalizer strips attributes, href among them, so
+// a same-URL response that only turns an empty href into a real one keeps the
+// same state ID: the URL check and the state check both pass, yet the page now
+// has a link discovery never saw. The walk then runs on the rewritten document
+// while the remaining forms stay put - their locators resolve on an unchanged
+// element structure.
+func TestEagerFormSubmitWalksRewrittenDocument(t *testing.T) {
+	chromium := chromiumForTests(t)
+
+	// the anchor text is identical in both versions: only the href changes,
+	// so the normalized state ID stays the same across the submit
+	const seedPage = `<!doctype html><html><body>
+		<form action="" method="post">
+			<input type="text" name="q">
+			<button type="submit">Go</button>
+		</form>
+		<a href="">about</a>
+	</body></html>`
+	const rewrittenPage = `<!doctype html><html><body>
+		<form action="" method="post">
+			<input type="text" name="q">
+			<button type="submit">Go</button>
+		</form>
+		<a href="/about">about</a>
+	</body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == http.MethodPost {
+			_, _ = fmt.Fprint(w, rewrittenPage)
+			return
+		}
+		_, _ = fmt.Fprint(w, seedPage)
+	}))
+	t.Cleanup(server.Close)
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{
+		ChromiumPath:   chromium,
+		MaxBrowsers:    1,
+		NoSandbox:      true,
+		ScopeValidator: func(string) bool { return true },
+	})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	// crawlFn returns the page to the pool itself
+
+	c := &Crawler{
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		launcher:      l,
+		crawlQueue:    queue.NewLinked([]*types.Action{}),
+		crawlGraph:    graph.NewCrawlGraph(),
+		uniqueActions: make(map[string]struct{}),
+		similarLinks:  make(map[string]struct{}),
+		options: Options{
+			AutomaticFormFill: true,
+			PageMaxTimeout:    10 * time.Second,
+		},
+	}
+	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
+
+	ctx := context.Background()
+	originalPage := page.CurrentPage()
+	page.SetPage(originalPage.Context(ctx))
+	seed := &types.Action{
+		Type:     types.ActionTypeLoadURL,
+		Input:    server.URL + "/",
+		OriginID: emptyPageHash,
+	}
+	require.NoError(t, c.crawlFn(ctx, seed, page, originalPage))
+
+	// the rewritten href is discovered even though neither the URL nor the
+	// normalized state changed
+	var hrefs []string
+	for {
+		nav, err := c.crawlQueue.Get()
+		if err != nil {
+			break
+		}
+		if nav.Element != nil && nav.Element.Attributes["href"] != "" {
+			hrefs = append(hrefs, nav.Element.Attributes["href"])
+		}
+	}
+	require.ElementsMatch(t, []string{"/about"}, hrefs,
+		"the href the response wrote in must be discovered and queued")
+}
+
+// TestEagerFormSubmitScrollsLazyDestination pins the lazy-content pass of the
+// destination walk: a form whose submit lands on a page that reveals its links
+// only on scroll loses them without the reveal step crawlFn runs before its own
+// discovery.
+func TestEagerFormSubmitScrollsLazyDestination(t *testing.T) {
+	chromium := chromiumForTests(t)
+
+	const seedPage = `<!doctype html><html><body>
+		<form action="/dashboard" method="get">
+			<input type="text" name="q">
+			<button type="submit">Go</button>
+		</form>
+	</body></html>`
+	const dashboardPage = `<!doctype html><html><head><style>body { height: 4000px; }</style></head><body>
+		<script>
+			window.addEventListener("scroll", function () {
+				if (!document.getElementById("lz")) {
+					document.body.insertAdjacentHTML("beforeend", '<a id="lz" href="/lazy">lazy</a>');
+				}
+			});
+		</script>
+	</body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/" {
+			_, _ = fmt.Fprint(w, seedPage)
+			return
+		}
+		_, _ = fmt.Fprint(w, dashboardPage)
+	}))
+	t.Cleanup(server.Close)
+
+	l, err := browser.NewLauncher(browser.LauncherOptions{
+		ChromiumPath:   chromium,
+		MaxBrowsers:    1,
+		NoSandbox:      true,
+		ScopeValidator: func(string) bool { return true },
+	})
+	require.NoError(t, err)
+	t.Cleanup(l.Close)
+	page, err := l.GetPageFromPool()
+	require.NoError(t, err)
+	// crawlFn returns the page to the pool itself
+
+	c := &Crawler{
+		logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		launcher:      l,
+		crawlQueue:    queue.NewLinked([]*types.Action{}),
+		crawlGraph:    graph.NewCrawlGraph(),
+		uniqueActions: make(map[string]struct{}),
+		similarLinks:  make(map[string]struct{}),
+		options: Options{
+			AutomaticFormFill: true,
+			PageMaxTimeout:    10 * time.Second,
+			MaxScrollSteps:    5,
+		},
+	}
+	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
+
+	ctx := context.Background()
+	originalPage := page.CurrentPage()
+	page.SetPage(originalPage.Context(ctx))
+	seed := &types.Action{
+		Type:     types.ActionTypeLoadURL,
+		Input:    server.URL + "/",
+		OriginID: emptyPageHash,
+	}
+	require.NoError(t, c.crawlFn(ctx, seed, page, originalPage))
+
+	// the scroll-revealed link of the destination is discovered and queued
+	var hrefs []string
+	for {
+		nav, err := c.crawlQueue.Get()
+		if err != nil {
+			break
+		}
+		if nav.Element != nil && nav.Element.Attributes["href"] != "" {
+			hrefs = append(hrefs, nav.Element.Attributes["href"])
+		}
+	}
+	require.ElementsMatch(t, []string{"/lazy"}, hrefs,
+		"the link the destination reveals on scroll must be discovered and queued")
+}

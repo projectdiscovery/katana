@@ -527,7 +527,36 @@ func (c *Crawler) Crawl(URL string) error {
 // last submit landed on is explored even when the action queue is empty. Its
 // links are queued and its forms go through the queued fill path, whose
 // navigateBackToStateOrigin restores the destination before they submit.
-func (c *Crawler) walkDestination(page *browser.BrowserPage, origin *types.PageState, cause *types.Action) error {
+func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage, origin *types.PageState, cause *types.Action) error {
+	// the same pre-discovery steps crawlFn runs on a page it reached, in the
+	// same order: an eager submit can land on a captcha page or a page whose
+	// links only appear after scrolling, and discovering either of those
+	// without the step would read the widget or miss the links.
+	if c.options.CaptchaHandler != nil {
+		if html, htmlErr := page.HTML(); htmlErr == nil {
+			handled, solveErr := c.options.CaptchaHandler.HandleIfCaptcha(ctx, page.Page, html)
+			if solveErr != nil {
+				gologger.Warning().Msgf("captcha solving failed: %s", solveErr)
+			}
+			if handled && solveErr == nil {
+				_ = page.WaitPageLoadHeurisitics()
+			}
+			if handled {
+				// Skip navigation discovery on captcha pages — the discovered
+				// links/forms belong to the captcha widget, not the real page.
+				return nil
+			}
+		}
+	}
+	// Scrolling fires lazy requests, so skip it on out-of-scope pages.
+	if c.options.MaxScrollSteps > 0 {
+		if info, infoErr := page.Info(); infoErr == nil && (c.options.ScopeValidator == nil || c.options.ScopeValidator(info.URL)) {
+			if _, scrollErr := c.revealLazyContent(page); scrollErr != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+	}
+
 	newState, err := newPageState(page, cause)
 	if err != nil {
 		return err
@@ -845,6 +874,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		var eagerErr error
 		var drifted bool
 		var lastDispatched *types.Action
+		// the action whose submit the destination walk records as its cause:
+		// the last one that navigated the page or rewrote its document
+		var lastWalked *types.Action
 		for i := len(formActions) - 1; i >= 0 && !drifted; i-- {
 			nav := formActions[i]
 			// depth parity with the queue path, which checks the same
@@ -886,15 +918,24 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 				infoURL = info.URL
 			}
 			driftedNow := infoURL != "" && infoURL != pageState.URL
-			if !driftedNow {
+			docRewritten := false
+			if !driftedNow && infoURL != "" {
 				// a submit can also replace the document at the same URL (a
 				// POST result page, a dashboard behind a login). The queued
 				// path explored those through the crawlFn that ran the action,
 				// so a changed document state drifts the same way a changed
 				// URL does: the remaining forms are stale on it, and its links
 				// were never discovered
-				if h, _, herr := getPageHash(page); herr == nil && h != pageState.UniqueID {
+				if h, live, herr := getPageHash(page); herr == nil && h != pageState.UniqueID {
 					driftedNow = true
+				} else if herr == nil && live != nil && live.DOM != pageState.DOM {
+					// the normalizer strips attributes, among them href, so a
+					// response that rewrites them keeps the same state ID while
+					// changing what discovery can find (an empty href that
+					// became a link). The element structure is unchanged - the
+					// remaining forms' locators still resolve - so the forms
+					// stay put and only the destination is walked again
+					docRewritten = true
 				}
 			}
 			if driftedNow {
@@ -905,12 +946,16 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 				}
 				drifted = true
 			}
+			walkNow := driftedNow || docRewritten
+			if walkNow {
+				lastWalked = lastDispatched
+			}
 		}
-		if drifted && lastDispatched != nil {
+		if lastWalked != nil {
 			// walk the post-submit destination: capture its state, discover
 			// its navigations and keep the graph edge, so the page the last
 			// submit landed on is explored even when the action queue is empty
-			if err := c.walkDestination(page, pageState, lastDispatched); err != nil {
+			if err := c.walkDestination(ctx, page, pageState, lastWalked); err != nil {
 				c.logger.Debug("eager form destination walk failed",
 					slog.String("error", err.Error()),
 				)
