@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/projectdiscovery/gologger"
@@ -36,9 +35,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	// /robots.txt feeds an attacker's directives into the results
 	if r.scope != nil {
 		root := rootHostname(URL)
-		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
-			return r.scope(u, root)
-		})
+		ctx = withRedirectScope(ctx, r.scope, root)
 	}
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
 	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
@@ -47,7 +44,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
+	resp, err := cachedDo(ctx, r.httpclient, req, int64(r.robotsSizeLimit())+1, false, nil)
 	if err != nil {
 		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
 	}

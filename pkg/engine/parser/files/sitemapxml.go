@@ -80,6 +80,12 @@ func markFetched(ctx context.Context, requestURL string, depth int) *sitemapEntr
 	return entry
 }
 
+func unmarkFetched(ctx context.Context, requestURL string) {
+	if fetched, ok := ctx.Value(fetchedSitemapsKey{}).(map[string]*sitemapEntry); ok {
+		delete(fetched, sitemapCacheKey(requestURL))
+	}
+}
+
 type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
@@ -96,9 +102,7 @@ func (r *sitemapXmlCrawler) Visit(ctx context.Context, URL string) (navigationRe
 	// scoped: a cross-origin redirect must not feed another origin's sitemap
 	// into the results
 	if r.scope != nil {
-		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
-			return r.scope(u, root)
-		})
+		ctx = withRedirectScope(ctx, r.scope, root)
 	}
 	navigationRequests, err = r.fetchSeedSitemap(ctx, fmt.Sprintf("%s/sitemap.xml", URL), root)
 	if seedSitemap == "" {
@@ -160,9 +164,7 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 		if err != nil || !r.scope(parsed, root) {
 			return nil, errOutOfScope
 		}
-		ctx = context.WithValue(ctx, redirectScopeKey{}, func(u *url.URL) bool {
-			return r.scope(u, root)
-		})
+		ctx = withRedirectScope(ctx, r.scope, root)
 	}
 	// do not spend a request slot on a sitemap that crawl would skip
 	if depth > maxSitemapDepth {
@@ -172,10 +174,9 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
 		return r.revisit(ctx, entry, root, depth)
 	}
-	if err := r.limit.wait(ctx, requestURL); err != nil {
-		return nil, err
-	}
-	return r.crawl(ctx, requestURL, root, depth)
+	return r.crawlWithLimit(ctx, requestURL, root, depth, func(c context.Context) error {
+		return r.limit.wait(c, requestURL)
+	})
 }
 
 // crawl fetches the sitemap at requestURL and returns navigation requests
@@ -183,6 +184,10 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 // and parsed recursively up to maxSitemapDepth instead of being returned as
 // crawl targets, so their URLs are discovered as well.
 func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, depth int) (navigationRequests []*navigation.Request, err error) {
+	return r.crawlWithLimit(ctx, requestURL, root, depth, nil)
+}
+
+func (r *sitemapXmlCrawler) crawlWithLimit(ctx context.Context, requestURL, root string, depth int, beforeFetch func(context.Context) error) (navigationRequests []*navigation.Request, err error) {
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
@@ -191,13 +196,18 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
 	}
 	entry := fetchedSitemap(ctx, requestURL)
-	if entry == nil {
+	created := entry == nil
+	if created {
 		entry = markFetched(ctx, requestURL, depth)
 	}
 	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
+	resp, err := cachedDo(ctx, r.httpclient, req, maxCachedKnownFileBytes, true, beforeFetch)
 	if err != nil {
+		var bfe beforeFetchError
+		if created && errors.As(err, &bfe) {
+			unmarkFetched(ctx, requestURL)
+		}
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
 	}
 	defer func() {

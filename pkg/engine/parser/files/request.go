@@ -20,6 +20,7 @@ type KnownFiles struct {
 	parsers    []visitFunc
 	httpclient *retryablehttp.Client
 	limit      *requestLimit
+	cache      *responseCache
 	robots     *robotsTxtCrawler
 	git        *gitIndexCrawler
 	dsStore    *dsStoreCrawler
@@ -83,6 +84,7 @@ func New(httpclient *retryablehttp.Client, files string, scopeValidator ...Scope
 	parser := &KnownFiles{
 		httpclient: httpclient,
 		limit:      &requestLimit{},
+		cache:      newResponseCache(maxCachedKnownFiles),
 	}
 	var scope ScopeValidator
 	if len(scopeValidator) > 0 && scopeValidator[0] != nil {
@@ -173,6 +175,7 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	// one set for the whole run, so robots.txt and sitemap.xml do not fetch
 	// the same sitemap twice
 	ctx = withFetchedSitemaps(ctx)
+	ctx = withResponseCache(ctx, k.cache)
 	for _, visitor := range k.parsers {
 		navRequests, err := visitor(ctx, URL)
 		navigationRequests = append(navigationRequests, navRequests...)
