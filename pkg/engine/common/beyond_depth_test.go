@@ -115,6 +115,118 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	}
 }
 
+func TestEnqueueDeliversCustomFieldsWithinDepthUnderDefaultScope(t *testing.T) {
+	t.Run("outputs carrier without re-queuing", func(t *testing.T) {
+		shared, writer := newTestShared(3)
+		sm, err := scope.NewManager(nil, nil, "rdn", false)
+		if err != nil {
+			t.Fatalf("scope.NewManager: %v", err)
+		}
+		shared.Options.ScopeManager = sm
+		q, _ := queue.New("depth-first")
+
+		// The page itself was queued for a visit, consuming its URL in UniqueFilter.
+		shared.Enqueue(q, &navigation.Request{
+			Method:       http.MethodGet,
+			URL:          "https://example.com/form",
+			Depth:        1,
+			RootHostname: "example.com",
+		})
+		if q.Len() != 1 {
+			t.Fatalf("expected seed page to be queued, got %d", q.Len())
+		}
+
+		carrier := &navigation.Request{
+			Method:       http.MethodGet,
+			URL:          "https://example.com/form",
+			Depth:        2,
+			RootHostname: "example.com",
+			CustomFields: map[string][]string{"email": {"a@b.c"}},
+		}
+		shared.Enqueue(q, carrier)
+
+		if q.Len() != 1 {
+			t.Fatalf("custom-fields carrier was queued for re-fetch: queue len = %d, want 1", q.Len())
+		}
+		if len(writer.results) != 1 || writer.results[0].Error != "" {
+			t.Fatalf("expected 1 custom-fields output without error, got %d results (%+v)", len(writer.results), writer.results)
+		}
+		if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
+			t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
+		}
+
+		// Re-discovering the same carrier is deduped and still does not queue.
+		shared.Enqueue(q, carrier)
+		if q.Len() != 1 || len(writer.results) != 1 {
+			t.Fatalf("duplicate carrier queue=%d results=%d, want 1 and 1", q.Len(), len(writer.results))
+		}
+
+		// Out-of-scope carrier is not output without DisplayOutScope.
+		shared.Enqueue(q, &navigation.Request{
+			Method:       http.MethodGet,
+			URL:          "https://other.org/form",
+			Depth:        2,
+			RootHostname: "example.com",
+			CustomFields: map[string][]string{"email": {"x@other.org"}},
+		})
+		if q.Len() != 1 || len(writer.results) != 1 {
+			t.Fatalf("out-of-scope carrier queue=%d results=%d, want 1 and 1", q.Len(), len(writer.results))
+		}
+	})
+
+	t.Run("delivers carrier even when max-domain-pages is reached", func(t *testing.T) {
+		shared, writer := newTestShared(3, func(o *types.Options) {
+			o.MaxDomainPages = 1
+		})
+		sm, err := scope.NewManager(nil, nil, "rdn", false)
+		if err != nil {
+			t.Fatalf("scope.NewManager: %v", err)
+		}
+		shared.Options.ScopeManager = sm
+		q, _ := queue.New("depth-first")
+
+		shared.DomainCounter("example.com").Add(1)
+		shared.Enqueue(q, &navigation.Request{
+			Method:       http.MethodGet,
+			URL:          "https://example.com/form",
+			Depth:        2,
+			RootHostname: "example.com",
+			CustomFields: map[string][]string{"email": {"a@b.c"}},
+		})
+		if q.Len() != 0 {
+			t.Fatalf("carrier must not be queued: queue len = %d", q.Len())
+		}
+		if len(writer.results) != 1 || writer.results[0].Error != "" {
+			t.Fatalf("expected 1 custom-fields output at domain page cap, got %d", len(writer.results))
+		}
+	})
+}
+
+func TestCarriersWithDifferentFieldsAtOneURLEachReport(t *testing.T) {
+	// a page and a form submitted to it both yield GET carriers at the page URL
+	for _, depth := range []int{2, 4} {
+		shared, writer := newTestShared(3)
+		q, _ := queue.New("depth-first")
+		for _, value := range []string{"get", "post", "get"} {
+			shared.Enqueue(q, &navigation.Request{
+				Method:       http.MethodGet,
+				URL:          "https://example.com/form",
+				Depth:        depth,
+				CustomFields: map[string][]string{"token": {value}},
+			})
+		}
+		if q.Len() != 0 {
+			t.Fatalf("depth %d: carrier queued: %d", depth, q.Len())
+		}
+		if len(writer.results) != 2 {
+			t.Fatalf("depth %d: results = %d, want one per distinct field payload", depth, len(writer.results))
+		}
+		if got := writer.results[1].Request.CustomFields["token"]; len(got) != 1 || got[0] != "post" {
+			t.Fatalf("depth %d: second payload not reported: %v", depth, got)
+		}
+	}
+}
+
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
 	shared, writer := newTestShared(1)
 	sm, _ := scope.NewManager(nil, nil, "rdn", false)
