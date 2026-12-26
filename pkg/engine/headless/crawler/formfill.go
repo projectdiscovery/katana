@@ -328,6 +328,16 @@ func (c *Crawler) repairInvalidFields(submitButton *rod.Element) {
 	}
 }
 
+// replaceText types value in place of the text a field already holds. Typing
+// alone inserts at the caret, after a preset value, so "Paris" became
+// "ParisParis".
+func replaceText(element *rod.Element, value string) error {
+	if err := element.SelectAllText(); err != nil {
+		return err
+	}
+	return element.Input(value)
+}
+
 func (c *Crawler) getFieldName(field *types.HTMLElement) string {
 	return deriveName(field)
 }
@@ -424,7 +434,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 					)
 				}
 			default:
-				if err := element.Input(value); err != nil {
+				if err := replaceText(element, value); err != nil {
 					c.logger.Debug("Failed to fill input field",
 						slog.String("field", fieldName),
 						slog.String("value", value),
@@ -434,7 +444,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 			}
 
 		case "TEXTAREA":
-			if err := element.Input(value); err != nil {
+			if err := replaceText(element, value); err != nil {
 				c.logger.Debug("Failed to fill textarea",
 					slog.String("field", fieldName),
 					slog.String("value", value),
