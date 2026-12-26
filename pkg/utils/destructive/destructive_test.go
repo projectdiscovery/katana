@@ -53,6 +53,11 @@ func TestLabel(t *testing.T) {
 		// the English word the Turkish one folds onto is not an action
 		{"Ode to Joy", false},
 		{"Ode", false},
+		// a phrase in the tables expects one space between its words, so the
+		// ASCII path collapses the run the way normalize does
+		{"Cancel  subscription", true},
+		{"Delete\taccount", true},
+		{"Delete  account", true},
 		// ordinary words of those languages are not actions
 		{"Speichern", false},
 		{"Enregistrer", false},
@@ -83,6 +88,7 @@ func TestIdentifier(t *testing.T) {
 		{"supprimerCompte", true},
 		{"save-changes", false},
 		{"btnSubmit", false},
+		{"btn  Delete", true},
 		{"paypal-button", false},
 	}
 	for _, test := range tests {

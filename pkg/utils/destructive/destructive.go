@@ -429,11 +429,13 @@ func normalizeASCII(s string, camel bool) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c == '_' || c == '-' || c == '.' || c == '/':
-			b = append(b, ' ')
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' ||
+			c == '_' || c == '-' || c == '.' || c == '/':
+			b = appendSpace(b)
 		case c >= 'A' && c <= 'Z':
+			// a lower-case letter followed by an upper-case one starts a word
 			if camel && i > 0 && s[i-1] >= 'a' && s[i-1] <= 'z' {
-				b = append(b, ' ')
+				b = appendSpace(b)
 			}
 			b = append(b, c+('a'-'A'))
 		default:
@@ -441,6 +443,16 @@ func normalizeASCII(s string, camel bool) string {
 		}
 	}
 	return string(b)
+}
+
+// appendSpace writes one space, and none when the string already ends with one
+// or is still empty: normalize collapses runs of spaces and drops the ones
+// around the string, and a phrase in the tables expects exactly one.
+func appendSpace(b []byte) []byte {
+	if len(b) == 0 || b[len(b)-1] == ' ' {
+		return b
+	}
+	return append(b, ' ')
 }
 
 // normalize lower-cases s, folds the diacritics of the Latin alphabets, and
