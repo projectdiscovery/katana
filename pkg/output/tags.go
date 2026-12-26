@@ -62,8 +62,8 @@ func ClassifyEndpointTags(result *Result) []string {
 	ext := strings.ToLower(path.Ext(parsed.Path))
 	query := parsed.Query()
 
-	reqCT := headerValue(result.Request.Headers, "Content-Type")
-	soapAction := headerValue(result.Request.Headers, "SOAPAction")
+	reqCT := effectiveRequestHeaderValue(result, "Content-Type")
+	soapAction := effectiveRequestHeaderValue(result, "SOAPAction")
 	var respCT, contentDisp string
 	if result.Response != nil {
 		respCT = responseHeaderValue(result.Response, "Content-Type")
@@ -103,12 +103,15 @@ func ClassifyEndpointTags(result *Result) []string {
 	}
 
 	// Response form and HTML input signals (login, register, password-reset, upload).
+	// Snapshot page-level register/password-reset classification before scanning
+	// forms so form order or extracted Response.Forms cannot suppress a valid
+	// self-posting login form on another page.
 	if result.Response != nil {
-		has := func(tag string) bool {
-			_, ok := tags[tag]
-			return ok
-		}
-		classifyResponseForms(result.Response, has, add)
+		_, pageIsRegister := tags[TagRegister]
+		_, pageIsReset := tags[TagPasswordReset]
+		pageSkipSelfPostLogin := pageIsRegister || pageIsReset
+		docURL := documentURLForResult(parsed, result.Response)
+		classifyResponseForms(result.Response, docURL, pageSkipSelfPostLogin, add)
 	}
 
 	if len(tags) == 0 {
@@ -669,16 +672,28 @@ func hasNonEmptyValue(vals []string) bool {
 	return false
 }
 
-func classifyResponseForms(resp *navigation.Response, has func(string) bool, add func(string)) {
+func documentURLForResult(reqURL *url.URL, resp *navigation.Response) *url.URL {
+	if resp != nil {
+		if resp.Reader != nil && resp.Reader.Url != nil {
+			return resp.Reader.Url
+		}
+		if resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil {
+			return resp.Resp.Request.URL
+		}
+	}
+	return reqURL
+}
+
+func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	for _, form := range resp.Forms {
 		if containsLower(form.Enctype, "multipart/form-data") {
 			add(TagUpload)
 		}
-		classifyFormAction(form.Action, add)
+		classifyFormAction(form.Action, docURL, add)
 	}
 
 	if resp.Reader != nil {
-		classifyDocumentForms(resp.Reader, has, add)
+		classifyDocumentForms(resp.Reader, docURL, pageSkipSelfPostLogin, add)
 		return
 	}
 
@@ -699,10 +714,28 @@ func classifyResponseForms(resp *navigation.Response, has func(string) bool, add
 	if !strings.Contains(lower, "<form") && !strings.Contains(lower, "<input") {
 		return
 	}
-	classifyHTMLTokens(body, has, add)
+	classifyHTMLTokens(body, docURL, pageSkipSelfPostLogin, add)
 }
 
-func isLoginPasswordForm(pwCount int, action, actionKind string, pageHas func(string) bool) bool {
+func isSelfPostingAction(action string, docURL *url.URL) bool {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	if docURL == nil {
+		return false
+	}
+	resolved, err := docURL.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(resolved.Scheme, docURL.Scheme) &&
+		strings.EqualFold(resolved.Host, docURL.Host) &&
+		resolved.Path == docURL.Path &&
+		resolved.RawQuery == docURL.RawQuery
+}
+
+func isLoginPasswordForm(pwCount int, action, actionKind string, docURL *url.URL, pageSkipSelfPostLogin bool) bool {
 	if pwCount != 1 {
 		return false
 	}
@@ -710,13 +743,13 @@ func isLoginPasswordForm(pwCount int, action, actionKind string, pageHas func(st
 		return false
 	}
 	// A self-posting form on a register or password-reset page is not a login form.
-	if action == "" && (pageHas(TagRegister) || pageHas(TagPasswordReset)) {
+	if pageSkipSelfPostLogin && isSelfPostingAction(action, docURL) {
 		return false
 	}
 	return true
 }
 
-func classifyDocumentForms(doc *goquery.Document, has func(string) bool, add func(string)) {
+func classifyDocumentForms(doc *goquery.Document, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	doc.Find("input").Each(func(_ int, sel *goquery.Selection) {
 		if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "file") {
 			add(TagUpload)
@@ -727,7 +760,8 @@ func classifyDocumentForms(doc *goquery.Document, has func(string) bool, add fun
 			add(TagUpload)
 		}
 		action, _ := form.Attr("action")
-		actionKind := classifyFormAction(action, add)
+		action = strings.TrimSpace(action)
+		actionKind := classifyFormAction(action, docURL, add)
 
 		pwCount := 0
 		form.Find("input").Each(func(_ int, sel *goquery.Selection) {
@@ -735,13 +769,13 @@ func classifyDocumentForms(doc *goquery.Document, has func(string) bool, add fun
 				pwCount++
 			}
 		})
-		if isLoginPasswordForm(pwCount, action, actionKind, has) {
+		if isLoginPasswordForm(pwCount, action, actionKind, docURL, pageSkipSelfPostLogin) {
 			add(TagLogin)
 		}
 	})
 }
 
-func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
+func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	z := html.NewTokenizer(strings.NewReader(body))
 	inForm := false
 	formAction := ""
@@ -751,7 +785,7 @@ func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
-			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, has) {
+			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
 				add(TagLogin)
 			}
 			return
@@ -760,7 +794,7 @@ func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
 			tag := strings.ToLower(string(tn))
 			switch tag {
 			case "form":
-				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, has) {
+				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
 					add(TagLogin)
 				}
 				inForm = true
@@ -776,7 +810,7 @@ func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
 							add(TagUpload)
 						} else if attr == "action" {
 							formAction = strings.TrimSpace(val)
-							formActionKind = classifyFormAction(formAction, add)
+							formActionKind = classifyFormAction(formAction, docURL, add)
 						}
 						if !more {
 							break
@@ -806,7 +840,7 @@ func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
 		case html.EndTagToken:
 			tn, _ := z.TagName()
 			if strings.EqualFold(string(tn), "form") && inForm {
-				if isLoginPasswordForm(formPwCount, formAction, formActionKind, has) {
+				if isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
 					add(TagLogin)
 				}
 				inForm = false
@@ -818,31 +852,82 @@ func classifyHTMLTokens(body string, has func(string) bool, add func(string)) {
 	}
 }
 
-func classifyFormAction(action string, add func(string)) string {
-	if action == "" {
+func classifyFormAction(action string, docURL *url.URL, add func(string)) string {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return ""
 	}
-	u, err := url.Parse(action)
+	var u *url.URL
+	var err error
+	if docURL != nil {
+		u, err = docURL.Parse(trimmed)
+	} else {
+		u, err = url.Parse(trimmed)
+	}
 	if err != nil {
 		return ""
 	}
 	segs := normalizeSegments(splitPathSegments(u.Path))
-	for _, seg := range segs {
-		if _, ok := registerSegments[seg]; ok {
-			add(TagRegister)
-			return TagRegister
-		}
-		if _, ok := passwordResetSegments[seg]; ok {
-			add(TagPasswordReset)
-			return TagPasswordReset
-		}
-		if _, ok := loginSegments[seg]; ok {
-			add(TagLogin)
-			return TagLogin
-		}
+	kind := ""
+	for i, seg := range segs {
 		if _, ok := uploadSegments[seg]; ok {
 			add(TagUpload)
 		}
+		if _, ok := registerSegments[seg]; ok {
+			add(TagRegister)
+			if kind == "" {
+				kind = TagRegister
+			}
+		}
+		if _, ok := passwordResetSegments[seg]; ok {
+			add(TagPasswordReset)
+			if kind == "" {
+				kind = TagPasswordReset
+			}
+		}
+		if _, ok := loginSegments[seg]; ok {
+			add(TagLogin)
+			if kind == "" {
+				kind = TagLogin
+			}
+		}
+		if i+1 < len(segs) {
+			next := segs[i+1]
+			if seg == "password" && (next == "reset" || next == "forgot" || next == "recover" || next == "change") {
+				add(TagPasswordReset)
+				if kind == "" {
+					kind = TagPasswordReset
+				}
+			}
+			if (seg == "forgot" || seg == "reset" || seg == "recover") && next == "password" {
+				add(TagPasswordReset)
+				if kind == "" {
+					kind = TagPasswordReset
+				}
+			}
+			if seg == "session" && next == "new" {
+				add(TagLogin)
+				if kind == "" {
+					kind = TagLogin
+				}
+			}
+		}
+	}
+	return kind
+}
+
+// effectiveRequestHeaderValue returns the header value sent on the wire when
+// available (preserving crawler -H overrides on resp.Request.Header), falling
+// back to result.Request.Headers when no HTTP response is attached.
+func effectiveRequestHeaderValue(result *Result, name string) string {
+	if result != nil && result.Response != nil && result.Response.Resp != nil &&
+		result.Response.Resp.Request != nil && result.Response.Resp.Request.Header != nil {
+		if v := result.Response.Resp.Request.Header.Get(name); v != "" {
+			return v
+		}
+	}
+	if result != nil && result.Request != nil {
+		return headerValue(result.Request.Headers, name)
 	}
 	return ""
 }

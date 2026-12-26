@@ -80,5 +80,52 @@ func TestStandardCrawl_EndpointFunctionTags(t *testing.T) {
 	require.Equal(t, []string{output.TagUpload}, gotTags[srv.URL+"/files/upload"])
 	require.Equal(t, []string{output.TagAPI, output.TagGraphQL}, gotTags[srv.URL+"/graphql"])
 	require.Equal(t, []string{output.TagAPI, output.TagIDORCandidate}, gotTags[srv.URL+"/api/v1/users/42"])
-	require.Empty(t, gotTags[srv.URL+"/blog/2026/12/25/welcome"])
+	blogTags, ok := gotTags[srv.URL+"/blog/2026/12/25/welcome"]
+	require.True(t, ok, "blog result was not delivered to OnResult")
+	require.Empty(t, blogTags)
+}
+
+func TestStandardCrawl_EndpointFunctionTagsEffectiveHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	gotTags := make(map[string][]string)
+
+	opts := &types.Options{
+		MaxDepth:      1,
+		FieldScope:    "rdn",
+		BodyReadSize:  1024 * 1024,
+		Timeout:       10,
+		Concurrency:   1,
+		Parallelism:   1,
+		RateLimit:     100,
+		Strategy:      "breadth-first",
+		Silent:        true,
+		TagEndpoints:  true,
+		CustomHeaders: []string{"SOAPAction: GetUser"},
+		OnResult: func(r output.Result) {
+			mu.Lock()
+			defer mu.Unlock()
+			gotTags[r.Request.URL] = append([]string(nil), r.Tags...)
+		},
+	}
+
+	crawlerOpts, err := types.NewCrawlerOptions(opts)
+	require.NoError(t, err)
+	defer func() { _ = crawlerOpts.Close() }()
+
+	crawler, err := New(crawlerOpts)
+	require.NoError(t, err)
+	defer func() { _ = crawler.Close() }()
+
+	target := srv.URL + "/service"
+	require.NoError(t, crawler.Crawl(target))
+
+	svcTags, ok := gotTags[target]
+	require.True(t, ok, "service result was not delivered to OnResult")
+	require.Equal(t, []string{output.TagAPI}, svcTags)
 }

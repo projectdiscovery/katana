@@ -67,6 +67,78 @@ func TestClassifyEndpointTags_FunctionalSignals(t *testing.T) {
 			want: []string{TagRegister},
 		},
 		{
+			name: "register path with hash self-posting password form does not add login",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post" action="#"><input name="email"><input type="password" name="pw"></form>`,
+				},
+			},
+			want: []string{TagRegister},
+		},
+		{
+			name: "register path with same-destination action URL does not add login (reader)",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register"},
+				Response: &navigation.Response{
+					Reader: docFromHTML(t, `<form method="post" action="/register#form"><input type="password" name="pw"></form>`),
+				},
+			},
+			want: []string{TagRegister},
+		},
+		{
+			name: "register page with separate session login form keeps login tag",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post" action="/session"><input type="password" name="pw"></form>`,
+				},
+			},
+			want: []string{TagLogin, TagRegister},
+		},
+		{
+			name: "portal with register form before self-posting login form keeps login regardless of order",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Forms:   []navigation.Form{{Method: "POST", Action: "/register"}},
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post" action="/register"><input name="email"></form><form method="post"><input type="password" name="pw"></form>`,
+				},
+			},
+			want: []string{TagLogin, TagRegister},
+		},
+		{
+			name: "portal with two-segment password reset form action tags password-reset not login",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post" action="/account/password/reset"><input type="password" name="pw"></form>`,
+				},
+			},
+			want: []string{TagPasswordReset},
+		},
+		{
+			name: "effective HTTP request headers from resp.Request override navigation.Request.Headers",
+			result: &Result{
+				Request: &navigation.Request{Method: "POST", URL: "https://example.com/service"},
+				Response: &navigation.Response{
+					Resp: &http.Response{
+						StatusCode: 200,
+						Request: &http.Request{
+							Method: "POST",
+							Header: http.Header{"Soapaction": []string{"GetUser"}},
+						},
+					},
+					Headers: navigation.Headers{"Content-Type": "text/plain"},
+				},
+			},
+			want: []string{TagAPI},
+		},
+		{
 			name: "password reset two-segment path",
 			result: &Result{
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/account/password/reset"},

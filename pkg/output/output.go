@@ -210,7 +210,26 @@ func New(options Options) (Writer, error) {
 			return nil, errkit.Wrap(err, "output: could not create output format template")
 		}
 	}
+	if !writer.tagEndpoints && requestsTagsOutput(options) {
+		gologger.Warning().Msgf("tags output requested without -tag-endpoints (-te); pass -te (or -mt/-ft) to populate endpoint tags")
+	}
 	return writer, nil
+}
+
+func requestsTagsOutput(options Options) bool {
+	if hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags") {
+		return true
+	}
+	return strings.Contains(options.OutputTemplate, "{{tags}}")
+}
+
+func hasCSVField(csv, target string) bool {
+	for _, part := range strings.Split(csv, ",") {
+		if strings.TrimSpace(part) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Write writes the result to file and/or screen.
