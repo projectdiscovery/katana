@@ -17,7 +17,7 @@ func TestCanonicalURL(t *testing.T) {
 		{"host case", "http://EXAMPLE.COM/x", "http://example.com/x"},
 		{"scheme case", "HTTPS://example.com/x", "https://example.com/x"},
 		{"scheme and host case", "HTTP://Example.Com/Path", "http://example.com/Path"},
-		{"trailing dot", "http://example.com./x", "http://example.com/x"},
+		{"trailing dot kept", "http://example.com./x", "http://example.com./x"},
 		{"http default port", "http://example.com:80/x", "http://example.com/x"},
 		{"https default port", "https://example.com:443/x", "https://example.com/x"},
 		{"ws default port", "ws://example.com:80/socket", "ws://example.com/socket"},
@@ -29,6 +29,8 @@ func TestCanonicalURL(t *testing.T) {
 		{"ipv6 expanded", "http://[0:0:0:0:0:0:0:1]/x", "http://[::1]/x"},
 		{"ipv6 upper case", "http://[::FFFF]/x", "http://[::ffff]/x"},
 		{"ipv6 other port kept", "http://[::1]:8080/x", "http://[::1]:8080/x"},
+		{"ipv6 zone keeps its escape", "http://[fe80::1%25eth0]/x", "http://[fe80::1%25eth0]/x"},
+		{"host in another script kept", "http://İ.example/x", "http://İ.example/x"},
 		{"userinfo kept", "http://user:pass@EXAMPLE.COM:80/x", "http://user:pass@example.com/x"},
 		{"backslash path", `http://example.com\dup\page`, "http://example.com/dup/page"},
 		{"backslash authority", `http://example.com\`, "http://example.com/"},
@@ -50,6 +52,7 @@ func TestCanonicalURL(t *testing.T) {
 		{"file url untouched", "file:///etc/passwd", "file:///etc/passwd"},
 		{"opaque url untouched", "mailto:Someone@Example.com", "mailto:Someone@Example.com"},
 		{"invalid escape untouched", "http://example.com/%zz", "http://example.com/%zz"},
+		{"invalid escape keeps its backslashes", `http://example.com/a\b/%zz`, `http://example.com/a\b/%zz`},
 		{"empty", "", ""},
 	}
 	for _, test := range tests {
@@ -72,4 +75,6 @@ func TestDocumentURLCanonical(t *testing.T) {
 	require.Equal(t, "http://example.com/target", resp.DocumentURL(`\target`))
 	require.Equal(t, "http://example.com/a/b/page.html?q=1", resp.DocumentURL("?q=1"))
 	require.Equal(t, "", resp.DocumentURL("#frag"))
+	require.Equal(t, "mailto:a\\b", resp.DocumentURL(`mailto:a\b`))
+	require.Equal(t, "ssh://Host.example/a%5Cb", resp.DocumentURL(`ssh://Host.example/a\b`))
 }

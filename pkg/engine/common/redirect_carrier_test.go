@@ -31,3 +31,23 @@ func TestSplitFollowedRedirectKeepsACarrierWithCustomFields(t *testing.T) {
 	require.Equal(t, location, target)
 	require.Equal(t, []*navigation.Request{carrier}, kept)
 }
+
+// a Location the page spells its own way is still the request the client
+// follows, so the parsed request for it must not be queued as a second one
+func TestSplitFollowedRedirectMatchesACanonicalTarget(t *testing.T) {
+	base, err := url.Parse("https://example.com/a")
+	require.NoError(t, err)
+	resp := &http.Response{
+		Header:  http.Header{"Location": []string{"https://EXAMPLE.COM:443/b"}},
+		Request: &http.Request{URL: base},
+	}
+	location := &navigation.Request{URL: "https://example.com/b", Attribute: "location"}
+
+	kept, target, key := splitFollowedRedirect([]*navigation.Request{location}, resp, nil)
+
+	require.Empty(t, kept)
+	require.Equal(t, location, target)
+	// the key stays the URL the client asks for: reportFollowedRedirects looks
+	// it up by that one
+	require.Equal(t, "https://EXAMPLE.COM:443/b", key)
+}

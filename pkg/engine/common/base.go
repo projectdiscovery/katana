@@ -1018,11 +1018,16 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	}
 	next.Fragment = ""
 	key = next.String()
+	// the parsed request for the Location carries the canonical form of the
+	// URL, while the client follows the one the header names, so the two are
+	// compared in the canonical form. The key itself stays as the client asks
+	// for it, since reportFollowedRedirects looks it up by the client's URL.
+	canonicalKey := navigation.CanonicalURL(key)
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		if navigation.CanonicalURL(nr.URL) != canonicalKey || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr

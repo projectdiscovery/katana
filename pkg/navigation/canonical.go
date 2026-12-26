@@ -33,9 +33,13 @@ var defaultPorts = map[string]string{
 // the URL of a reference a page makes, which a browser resolves before sending:
 //
 //   - the scheme and the host are lower case, since both are case-insensitive
-//     and a page can spell them either way
-//   - a trailing dot on the host is dropped: example.com. is example.com, the
-//     root of the DNS tree
+//     and a page can spell them either way. Only the ASCII letters are folded:
+//     a host in another script is left as written, since lower casing it is a
+//     different name and naming it in ASCII is a decision the crawler does not
+//     make
+//   - a trailing dot on the host is kept: example.com. and example.com resolve
+//     to the same address, but they are different authorities, and a virtual
+//     host can tell them apart
 //   - an empty port, or the port the scheme already implies, is dropped
 //   - a backslash is read as a slash, as a browser reads it
 //   - dot segments are resolved, including the ones written with %2e
@@ -49,6 +53,7 @@ func CanonicalURL(raw string) string {
 	if raw == "" {
 		return raw
 	}
+	original := raw
 	scheme := schemeOf(raw)
 	if _, ok := specialSchemes[scheme]; !ok {
 		return raw
@@ -56,7 +61,9 @@ func CanonicalURL(raw string) string {
 	raw = slashBackslashes(raw)
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || u.Host == "" {
-		return raw
+		// the argument is returned as it came in: a URL that does not parse
+		// keeps its bytes, including the backslashes the rewrite replaced
+		return original
 	}
 
 	var builder strings.Builder
@@ -137,16 +144,65 @@ func canonicalHost(hostport, scheme string) string {
 	}
 	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		host = addr.String()
+		// an address with a zone writes it as %zone, and a URL writes that
+		// percent sign as %25: a bare % starts an escape the request rejects
+		host = strings.Replace(host, "%", "%25", 1)
 		if addr.Is6() {
 			host = "[" + host + "]"
 		}
 	} else {
-		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		host = asciiLower(host)
 	}
 	if port == "" || port == defaultPorts[scheme] {
 		return host
 	}
 	return host + ":" + port
+}
+
+// asciiLower folds the ASCII letters of s to lower case and leaves every other
+// byte alone. A host is case-insensitive in ASCII only: lower casing a name in
+// another script is a different name.
+func asciiLower(s string) string {
+	upper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			upper = true
+			break
+		}
+	}
+	if !upper {
+		return s
+	}
+	folded := []byte(s)
+	for i, c := range folded {
+		if c >= 'A' && c <= 'Z' {
+			folded[i] = c + 'a' - 'A'
+		}
+	}
+	return string(folded)
+}
+
+// explicitScheme returns the lower case scheme a reference names, or an empty
+// string when the reference has none of its own. A scheme is the text before a
+// colon that comes before any slash, question mark or hash, and it has to be a
+// scheme name: a letter first, then letters, digits, "+", "-" and ".".
+func explicitScheme(reference string) string {
+	for i := 0; i < len(reference); i++ {
+		switch c := reference[i]; {
+		case c == ':':
+			if i == 0 {
+				return ""
+			}
+			return strings.ToLower(reference[:i])
+		case c == '/' || c == '?' || c == '#':
+			return ""
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 // canonicalPath resolves the path of a URL the way a browser does before it

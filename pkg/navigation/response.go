@@ -99,7 +99,13 @@ func (n Response) absoluteURL(path string, script bool) string {
 	// a reference is read the way a browser reads it before it is resolved: a
 	// backslash separates path segments like a slash. Resolving first would
 	// keep it, since the resolver escapes it as %5C instead of reading it.
-	if n.Resp != nil && n.Resp.Request != nil && n.Resp.Request.URL != nil {
+	if scheme := explicitScheme(path); scheme != "" {
+		// an absolute reference is read with its own scheme: a backslash in an
+		// ssh: or mailto: reference is that scheme's business, not a separator
+		if _, special := specialSchemes[scheme]; special {
+			path = slashBackslashes(path)
+		}
+	} else if n.Resp != nil && n.Resp.Request != nil && n.Resp.Request.URL != nil {
 		if _, special := specialSchemes[strings.ToLower(n.Resp.Request.URL.Scheme)]; special {
 			path = slashBackslashes(path)
 		}

@@ -41,7 +41,7 @@ func TestLinkReferenceIsReadAsABrowserReadsIt(t *testing.T) {
 		{"host case", "https://EXAMPLE.COM/dup/page", "https://example.com/dup/page"},
 		{"scheme and host case", "HTTPS://Example.Com/dup/page", "https://example.com/dup/page"},
 		{"default port", "https://example.com:443/dup/page", "https://example.com/dup/page"},
-		{"trailing dot", "https://example.com./dup/page", "https://example.com/dup/page"},
+		{"trailing dot kept", "https://example.com./dup/page", "https://example.com./dup/page"},
 		{"backslash", `\dup\page`, "https://example.com/dup/page"},
 		{"backslash segment", `/dup\page`, "https://example.com/dup/page"},
 		{"encoded dot segment", "/a/%2e%2e/dup/page", "https://example.com/dup/page"},
