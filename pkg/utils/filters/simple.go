@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/hmap/store/hybrid"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 const (
@@ -85,9 +84,5 @@ func (s *Simple) IsCycle(url string) bool {
 		return true
 	}
 
-	if sequence := stringsutil.LongestRepeatingSequence(url); sequence.Count >= MaxSequenceCount && len(sequence.Sequence) > MinSequenceLength {
-		return true
-	}
-
-	return false
+	return hasRepeatedGram(url)
 }

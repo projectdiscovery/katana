@@ -1,0 +1,187 @@
+package filters
+
+import (
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// repeatedBlockURL is a url whose path is one block repeated until the url is
+// about size bytes long: the shape of a crawl that follows the same link over
+// and over.
+func repeatedBlockURL(block string, size int) string {
+	var b strings.Builder
+	b.WriteString("https://example.com/")
+	for b.Len() < size {
+		b.WriteString(block)
+	}
+	return b.String()
+}
+
+// countedURL is a url that appends a counter to the same piece, the other shape
+// a crawl loop takes.
+func countedURL(count int) string {
+	var b strings.Builder
+	b.WriteString("https://example.com/")
+	for i := 0; i < count; i++ {
+		b.WriteString("abcdefghijk")
+		b.WriteString(string(rune('0' + i%10)))
+		b.WriteString("/")
+	}
+	return b.String()
+}
+
+// uniqueURL is a url of about size bytes whose windows do not repeat: the path
+// is drawn from a fixed alphabet with a fixed seed, so the url is the same on
+// every run and still has the character mix of a real query string.
+func uniqueURL(size int) string {
+	random := rand.New(rand.NewSource(7))
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	var b strings.Builder
+	b.WriteString("https://example.com/search?")
+	for b.Len() < size {
+		b.WriteByte(alphabet[random.Intn(len(alphabet))])
+	}
+	return b.String()
+}
+
+// A url that repeats one block is a cycle, whatever its length: this is the
+// shape the longest-repeated-sequence scan missed, because the longest repeated
+// sequence of a long repeated url occurs only a few times.
+func TestIsCycleDetectsRepeatedBlock(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	for _, size := range []int{200, 500, 1200, 2400, 4000} {
+		url := repeatedBlockURL("abcdefghijk/", size)
+		require.True(t, filter.IsCycle(url), "a %d byte url repeating one block is a cycle", len(url))
+	}
+
+	// the same, with a block long enough to look like a path segment
+	require.True(t, filter.IsCycle(repeatedBlockURL("product/list?page=2&", 2000)))
+}
+
+// A url that appends a counter to the same piece is a cycle too.
+func TestIsCycleDetectsCountedURL(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	require.True(t, filter.IsCycle(countedURL(12)))
+}
+
+// A url that repeats nothing is not a cycle, at any length.
+func TestIsCycleKeepsUniqueURLs(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	for _, size := range []int{20, 100, 1000, 4000} {
+		require.False(t, filter.IsCycle(uniqueURL(size)), "a %d byte url that repeats nothing is not a cycle", size)
+	}
+
+	for _, url := range []string{
+		"",
+		"https://example.com/",
+		"https://example.com/a/b/c",
+		"https://example.com/?a=1&b=2",
+	} {
+		require.False(t, filter.IsCycle(url), "url %q", url)
+	}
+}
+
+// The randomized urls of a small alphabet repeat short pieces by chance, so
+// they exercise the counting: a url comes out a cycle exactly when some eleven
+// byte window occurs MaxSequenceCount times.
+func TestIsCycleMatchesWindowCount(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	random := rand.New(rand.NewSource(11))
+	alphabets := []string{"ab", "abc", "ab/", "abcdefghij", "0123456789abcdef"}
+	for i := 0; i < 300; i++ {
+		alphabet := alphabets[random.Intn(len(alphabets))]
+		size := 20 + random.Intn(400)
+		var b strings.Builder
+		for b.Len() < size {
+			b.WriteByte(alphabet[random.Intn(len(alphabet))])
+		}
+		url := b.String()
+		require.Equal(t, windowCountReference(url), filter.IsCycle(url), "url %q", url)
+	}
+}
+
+// windowCountReference counts the windows of the url without the rolling hash.
+func windowCountReference(url string) bool {
+	if len(url) > MaxChromeURLLength {
+		return true
+	}
+	counts := make(map[string]int)
+	for i := 0; i+cycleGramLength <= len(url); i++ {
+		window := url[i : i+cycleGramLength]
+		counts[window]++
+		if counts[window] >= MaxSequenceCount {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHasRepeatedGram(t *testing.T) {
+	// shorter than one window
+	require.False(t, hasRepeatedGram("short"))
+	// a window repeated MaxSequenceCount times
+	require.True(t, hasRepeatedGram(strings.Repeat("abcdefghijk", MaxSequenceCount)))
+	// one repetition less than the limit
+	require.False(t, hasRepeatedGram(strings.Repeat("abcdefghijk", MaxSequenceCount-1)))
+	// a window ten bytes long is too short to start a cycle
+	require.False(t, hasRepeatedGram(strings.Repeat("abcdefghij", MaxSequenceCount)))
+	// a url of distinct windows
+	require.False(t, hasRepeatedGram(uniqueURL(4000)))
+}
+
+// The urls the crawl meets are mostly not cycles, and the check runs on every
+// url the crawl discovers.
+func BenchmarkIsCycleNonCyclic4K(b *testing.B) {
+	filter, err := NewSimple()
+	require.NoError(b, err)
+	b.Cleanup(filter.Close)
+	url := uniqueURL(4000)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if filter.IsCycle(url) {
+			b.Fatal("url reported as a cycle")
+		}
+	}
+}
+
+func BenchmarkIsCycleCyclic4K(b *testing.B) {
+	filter, err := NewSimple()
+	require.NoError(b, err)
+	b.Cleanup(filter.Close)
+	url := repeatedBlockURL("abcdefghijk/", 4000)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !filter.IsCycle(url) {
+			b.Fatal("url not reported as a cycle")
+		}
+	}
+}
+
+// BenchmarkWindowCountReference4K is the counting without the rolling hash, for
+// the comparison.
+func BenchmarkWindowCountReference4K(b *testing.B) {
+	url := uniqueURL(4000)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if windowCountReference(url) {
+			b.Fatal("url reported as a cycle")
+		}
+	}
+}
