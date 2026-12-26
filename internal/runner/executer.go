@@ -8,6 +8,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -42,10 +43,10 @@ func (r *Runner) ExecuteCrawling() error {
 	}
 
 	// a zero limit blocks the first input forever, so an unset Parallelism runs
-	// the inputs one at a time instead of hanging with no output
+	// with the default instead of hanging with no output
 	parallelism := r.options.Parallelism
 	if parallelism < 1 {
-		parallelism = 1
+		parallelism = types.DefaultOptions.Parallelism
 	}
 	wg := sizedwaitgroup.New(parallelism)
 	for _, input := range inputs {

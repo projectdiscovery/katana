@@ -155,7 +155,13 @@ func queryKeys(rawQuery string) []string {
 		if pair == "" {
 			continue
 		}
-		name, _, _ := strings.Cut(pair, "=")
+		name, value, _ := strings.Cut(pair, "=")
+		// url.ParseQuery refuses a pair it cannot read, so a name it would have
+		// dropped has to be dropped here too: a semicolon is not a separator
+		// any more, and an escape that is not two hex digits is an error
+		if strings.ContainsRune(pair, ';') || !hasValidEscapes(name) || !hasValidEscapes(value) {
+			continue
+		}
 		if unescaped, err := url.QueryUnescape(name); err == nil {
 			name = unescaped
 		}
@@ -169,4 +175,24 @@ func queryKeys(rawQuery string) []string {
 		sort.Strings(keys)
 	}
 	return keys
+}
+
+// hasValidEscapes reports whether every percent sign of s starts an escape of
+// two hex digits, which is what url.QueryUnescape accepts. The check reads the
+// string without decoding it, since the fingerprint never needs the value.
+func hasValidEscapes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+			return false
+		}
+		i += 2
+	}
+	return true
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }

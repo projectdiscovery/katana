@@ -160,7 +160,9 @@ func TestQueryKeys(t *testing.T) {
 		"a":           {"a"},
 		"a=1&b":       {"a", "b"},
 		"a=1&&b=2":    {"a", "b"},
-		"x=%zz&y=1":   {"x", "y"},
+		"x=%zz&y=1":   {"y"},
+		"a=1;b=2":     {},
+		"a%2=1&b=2":   {"b"},
 		"page=2&sort": {"page", "sort"},
 	}
 	for raw, want := range cases {
