@@ -29,6 +29,40 @@ func TestResumeRefusesAChangedDeduplicationSetting(t *testing.T) {
 	require.Empty(t, fingerprintDiff(saved, current))
 }
 
+// Page content similarity is another deduplication rule, and the mode, distance,
+// threshold and budget decide which repeated pages are accepted. A resume that
+// changes any of them must be refused, and the -sdd alias is the same rule as
+// -pcs.
+func TestResumeRefusesChangedPageContentSimilarity(t *testing.T) {
+	saved := crawlFingerprint(&types.Options{
+		PageContentSimilar:             true,
+		PageContentSimilarMode:         "simhash",
+		PageContentSimilarDistance:     3,
+		PageContentSimilarThresholdStr: "0.85",
+		PageContentSimilarBudget:       1,
+	})
+	current := crawlFingerprint(&types.Options{
+		SimilarityDeduplication:        true,
+		PageContentSimilarMode:         "bm25",
+		PageContentSimilarDistance:     5,
+		PageContentSimilarThresholdStr: "0.9",
+		PageContentSimilarBudget:       2,
+	})
+	require.Equal(t, []string{
+		"-pcsd: 3 -> 5",
+		"-pcsm: simhash -> bm25",
+		"-pcsn: 1 -> 2",
+		"-pcst: 0.85 -> 0.9",
+	}, fingerprintDiff(saved, current))
+
+	saved = crawlFingerprint(&types.Options{PageContentSimilar: true})
+	current = crawlFingerprint(&types.Options{SimilarityDeduplication: true})
+	require.Empty(t, fingerprintDiff(saved, current), "the -pcs and -sdd aliases are the same rule")
+
+	current = crawlFingerprint(&types.Options{})
+	require.Contains(t, fingerprintDiff(saved, current), "-pcs: true -> false")
+}
+
 // A save keeps the checkpoint it replaces under a backup name until the
 // replacement is durable. When neither a hard link nor a copy can keep it, the
 // save has to stop: replacing the checkpoint would leave nothing to put back

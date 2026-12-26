@@ -106,6 +106,13 @@ func crawlFingerprint(options *types.Options) map[string]string {
 		"-ef":   join(options.ExtensionFilter),
 		"-em":   join(options.ExtensionsMatch),
 		"-ndef": strconv.FormatBool(options.NoDefaultExtFilter),
+		// page content similarity decides whether a repeated body is parsed
+		// and crawled, so it changes which URLs the crawl accepts
+		"-pcs":  strconv.FormatBool(options.ContentSimilarityEnabled()),
+		"-pcsm": options.PageContentSimilarMode,
+		"-pcsd": strconv.Itoa(options.PageContentSimilarDistance),
+		"-pcst": options.PageContentSimilarThresholdStr,
+		"-pcsn": strconv.Itoa(options.PageContentSimilarBudget),
 	}
 }
 
