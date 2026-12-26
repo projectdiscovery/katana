@@ -141,3 +141,66 @@ func TestNewCrawlerOptionsRejectsUnknownAIProvider(t *testing.T) {
 	_, err := NewCrawlerOptions(&Options{AIProvider: "gpt"})
 	require.ErrorContains(t, err, "invalid -ai-provider")
 }
+
+// TestParseHeadlessOptionalArgumentsSwitchForms guards the shape of a browser
+// switch: Chrome writes a switch with one or two leading dashes, so both name a
+// switch. A single-dash switch was taken for a value of the switch before it,
+// and with no switch before it the value was dropped, so the browser never got
+// the switch and nothing said why.
+func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  map[string]string
+	}{
+		{
+			name:  "single dash switch",
+			input: "-no-sandbox",
+			want:  map[string]string{"-no-sandbox": ""},
+		},
+		{
+			name:  "double dash switch",
+			input: "--no-sandbox",
+			want:  map[string]string{"--no-sandbox": ""},
+		},
+		{
+			name:  "single dash switch with a value",
+			input: "-window-size=1920,1080",
+			want:  map[string]string{"-window-size": "1920,1080"},
+		},
+		{
+			name:  "value with no switch before it",
+			input: "1080",
+			want:  map[string]string{},
+		},
+		{
+			name:  "negative number stays a value",
+			input: "-1",
+			want:  map[string]string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strsl := goflags.StringSlice{}
+			for _, v := range strings.Split(tt.input, ",") {
+				//nolint
+				strsl.Set(v)
+			}
+			opt := Options{HeadlessOptionalArguments: strsl}
+			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
+		})
+	}
+}
+
+// TestParseCustomHeadersSkipsEmptyName guards a header written without a name:
+// it is not a header, and storing it sends a field with an empty name on every
+// request, which the HTTP client refuses.
+func TestParseCustomHeadersSkipsEmptyName(t *testing.T) {
+	strsl := goflags.StringSlice{}
+	for _, v := range []string{": value", "  : value", "X-Test: kept"} {
+		//nolint
+		strsl.Set(v)
+	}
+	opt := Options{CustomHeaders: strsl}
+	require.Equal(t, map[string]string{"X-Test": "kept"}, opt.ParseCustomHeaders())
+}
