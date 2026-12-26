@@ -197,3 +197,36 @@ func TestRedirectDropsCredentialsWhenTheResolvedHostChanges(t *testing.T) {
 
 	require.False(t, seen.Load(), "credentials reached another host")
 }
+
+// a redirect that stays on the host net/http resolved the Location to keeps the
+// credentials: net/http forwards them to a subdomain of the host that sent the
+// page, and this client only drops them for a host its own resolution changed
+func TestRedirectKeepsCredentialsOnTheHostNetHttpChose(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client.HTTPClient.CheckRedirect)
+
+	via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+	req := &http.Request{
+		URL:    mustParseURL(t, "https://www.example.com/landing"),
+		Header: http.Header{},
+		Response: &http.Response{Header: http.Header{
+			"Location": []string{"https://www.example.com/landing"},
+		}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	return parsed
+}

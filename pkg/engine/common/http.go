@@ -128,13 +128,17 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 				if location := req.Response.Header.Get("Location"); location != "" {
 					if resolved := navigation.ResolveReference(via[len(via)-1].URL, location); resolved != "" {
 						if parsed, err := url.Parse(resolved); err == nil {
+							// net/http decided which headers this hop carries from
+							// the host it read the Location as, and it keeps them
+							// for a subdomain of the host that sent the page. Only
+							// a host this rewrite changed loses the credentials: a
+							// Location that reads as a path can name another host
+							// once its backslash is read as a slash, and the
+							// credentials of the page that redirected are not sent
+							// there.
+							resolvedURL := req.URL
 							req.URL = parsed
-							// net/http decided which headers this hop carries
-							// before its destination was known, and a Location
-							// that reads as a path can name another host once its
-							// backslash is read as a slash: the credentials of the
-							// page that redirected are not sent there
-							if previous := via[len(via)-1].URL; previous != nil && !sameHostname(previous, req.URL) {
+							if !sameHostname(resolvedURL, parsed) {
 								for _, name := range redirectCredentials {
 									req.Header.Del(name)
 								}
