@@ -118,9 +118,10 @@ func scanGrams(s string) (block, repeated bool) {
 			seen = gramCount{count: 1, end: i}
 		}
 		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
-			// the block result stands on its own: no window has been counted as
-			// many times as a repeated gram needs, so that result is unchanged
-			return true, repeated
+			// the block is found, but the scan goes on: the windows after this
+			// point are still counted, and the repeated-gram answer is the one
+			// that count gives, not the block result
+			block = true
 		}
 		if !known && len(counts) >= maxCycleWindows {
 			continue
@@ -128,5 +129,5 @@ func scanGrams(s string) (block, repeated bool) {
 		seen.last = start
 		counts[hash] = seen
 	}
-	return false, repeated
+	return block, repeated
 }
