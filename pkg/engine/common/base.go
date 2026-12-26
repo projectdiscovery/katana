@@ -1013,7 +1013,13 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 		return found, nil, ""
 	}
 	next, err := resp.Request.URL.Parse(location)
-	if err != nil || (inScope != nil && !inScope(next)) {
+	if err != nil {
+		return found, nil, ""
+	}
+	// the client requests the hop with an internationalized host in its ASCII
+	// form, so the scope check names the same host as the request it sends
+	next.Host = navigation.AsciiHostPort(next.Host)
+	if inScope != nil && !inScope(next) {
 		return found, nil, ""
 	}
 	next.Fragment = ""

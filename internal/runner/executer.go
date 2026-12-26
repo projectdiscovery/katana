@@ -20,10 +20,19 @@ func (r *Runner) ExecuteCrawling() error {
 	if r.crawler == nil {
 		return errkit.New("crawler is not initialized")
 	}
-	inputs := dedupeTargets(r.parseInputs())
-	if len(inputs) == 0 {
+	// the policy is asked about the spelling the target was given in and about
+	// the one the crawl requests: a host in its own script and its ASCII form
+	// are one host, and an exclusion written either way has to hold
+	allowed := func(target string) bool {
+		return r.networkpolicy.Validate(target) && common.ValidateNetworkPolicy(r.networkpolicy, addSchemeIfNotExists(target))
+	}
+	raw := r.parseInputs()
+	if len(raw) == 0 {
 		return errkit.New("no input provided for crawling")
 	}
+	// a run whose every target is excluded still runs: it crawls nothing and
+	// reports that, as it did before the targets were normalized here
+	inputs := dedupeTargets(raw, allowed)
 
 	for _, input := range inputs {
 		_ = r.state.InFlightUrls.Set(addSchemeIfNotExists(input), struct{}{})
@@ -113,10 +122,14 @@ func isASCIIString(s string) bool {
 // dedupeTargets returns the targets with a scheme and without repeats. Two
 // targets that differ only in the spelling of an internationalized host are one
 // target, and crawling it twice would report every page of it twice.
-func dedupeTargets(inputs []string) []string {
+func dedupeTargets(inputs []string, allowed func(string) bool) []string {
 	unique := make([]string, 0, len(inputs))
 	seen := make(map[string]struct{}, len(inputs))
 	for _, input := range inputs {
+		if allowed != nil && !allowed(input) {
+			gologger.Info().Msgf("Skipping excluded host %s", input)
+			continue
+		}
 		target := addSchemeIfNotExists(input)
 		if _, ok := seen[target]; ok {
 			continue

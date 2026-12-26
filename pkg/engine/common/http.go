@@ -111,7 +111,12 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			}
 			// a hop to an internationalized host is requested in the ASCII form a
 			// resolver is asked for, which is the form the parsed request for the
-			// same Location carries
+			// same Location carries. The hop is checked as its Location names it
+			// first, so an exclusion written in the host's own script holds for
+			// it: the rewrite would hide that spelling from the policy.
+			if len(scopeValidator) > 0 && scopeValidator[0] != nil && !scopeValidator[0](req.URL) {
+				return http.ErrUseLastResponse
+			}
 			req.URL.Host = navigation.AsciiHostPort(req.URL.Host)
 			// A redirect to a host that is out of scope is not followed: the
 			// request would reach a host the user excluded, and its body would

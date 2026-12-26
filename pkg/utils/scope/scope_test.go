@@ -401,3 +401,20 @@ func TestManagerValidateDNKeywordWithUnicodeHost(t *testing.T) {
 	require.NoError(t, err, "could not validate url")
 	require.False(t, validated, "another host should stay out of scope")
 }
+
+// an ordinary ASCII host keeps the result a case-sensitive custom regex gave it
+// before internationalized hosts were read in their own script
+func TestManagerValidateCustomScopeKeepsASCIICase(t *testing.T) {
+	manager, err := NewManager(nil, nil, `^example\.com$`, false)
+	require.NoError(t, err, "could not create scope manager")
+
+	parsed, _ := urlutil.Parse("https://EXAMPLE.com/x")
+	validated, err := manager.Validate(parsed.URL, "EXAMPLE.com")
+	require.NoError(t, err, "could not validate url")
+	require.False(t, validated, "a case sensitive regex should not match another case")
+
+	parsed, _ = urlutil.Parse("https://example.com/x")
+	validated, err = manager.Validate(parsed.URL, "example.com")
+	require.NoError(t, err, "could not validate url")
+	require.True(t, validated, "the same case should still match")
+}

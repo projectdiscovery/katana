@@ -153,6 +153,11 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		// the crawl requests an internationalized host in its ASCII form, so a
 		// regex written in the host's own script is matched against that form
 		// too: the host reaches this check already converted
+		// only a name written in ASCII labels has another form to read: an
+		// ordinary ASCII host keeps the result of the regex as it was
+		if !strings.Contains(strings.ToLower(target), "xn--") {
+			return false, nil
+		}
 		unicode := unicodeHostname(target)
 		if unicode == target {
 			return false, nil
