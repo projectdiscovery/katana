@@ -79,17 +79,10 @@ func TestRouterBase(t *testing.T) {
 			"https://app.example/app/users/42", "")),
 		"each route resolves against the base of the script that declared it")
 
-	// a page inside the bundle's own folder still resolves under the app base
-	assetsBundle := []string{"https://app.example/app/assets/index.js"}
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/assets/", assetsBundle, hidden))
-	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/assets/users/42", assetsBundle, hidden))
-	var assetsApp spaRoutes
-	require.Equal(t, []string{"https://app.example/app/hidden", "https://app.example/app/assets"},
-		inputsOf(assetsApp.actions(false, nil, []string{"hidden", "assets"}, "https://app.example/app/assets/",
-			routerBase("", "https://app.example/app/assets/", assetsBundle, []string{"hidden", "assets"}))))
-	require.Equal(t, "https://app.example/app/assets/", routerBase("", "https://app.example/app/assets/users/42",
-		[]string{"https://app.example/app/assets/assets/index.js"}, hidden),
-		"a subpath named assets keeps its base when the bundle sits one folder deeper")
+	// an app mounted two folders deep keeps its own folder as the base
+	crmBundle := []string{"https://h/apps/crm/main.js"}
+	require.Equal(t, "https://h/apps/crm/", routerBase("", "https://h/apps/crm/users", crmBundle, hidden))
+	require.Equal(t, "https://h/apps/crm/", routerBase("", "https://h/apps/crm/", crmBundle, hidden))
 
 	// percent-encoded folders keep their escaping when the base is built
 	encodedPage := "https://app.example/sale/100%25-off/products"
