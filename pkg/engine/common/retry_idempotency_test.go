@@ -41,9 +41,9 @@ func doMethod(t *testing.T, retries int, method, url string, body []byte) (*http
 	require.NoError(t, err)
 	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil, nil)
 	require.NoError(t, err)
-	req, err := retryablehttp.NewRequest(method, url, body)
+	ctx := WithRequestMethod(context.Background(), method)
+	req, err := retryablehttp.NewRequestWithContext(ctx, method, url, body)
 	require.NoError(t, err)
-	req.Request = req.Request.WithContext(WithRequestMethod(req.Request.Context(), method))
 	return client.Do(req)
 }
 
