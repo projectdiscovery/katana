@@ -47,7 +47,7 @@ func TestSplitFollowedRedirectMatchesACanonicalTarget(t *testing.T) {
 
 	require.Empty(t, kept)
 	require.Equal(t, location, target)
-	// the key stays the URL the client asks for: reportFollowedRedirects looks
-	// it up by that one
-	require.Equal(t, "https://EXAMPLE.COM:443/b", key)
+	// the key is the canonical URL the client asks for, which is the one
+	// reportFollowedRedirects looks up
+	require.Equal(t, "https://example.com/b", key)
 }

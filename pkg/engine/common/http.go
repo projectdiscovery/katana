@@ -109,6 +109,15 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(via) == 10 {
 				return errkit.New("stopped after 10 redirects")
 			}
+			// The hop is requested in the canonical form the parsed request for
+			// the same Location carries, so the response reported for it is the
+			// response of the URL the crawl records, and the comparison in
+			// splitFollowedRedirect names one URL.
+			if canonical := navigation.CanonicalURL(req.URL.String()); canonical != req.URL.String() {
+				if parsed, err := url.Parse(canonical); err == nil {
+					req.URL = parsed
+				}
+			}
 			// A redirect to a host that is out of scope is not followed: the
 			// request would reach a host the user excluded, and its body would
 			// be reported as the page of the in-scope URL. The redirect response

@@ -93,3 +93,17 @@ func TestScriptURLCanonical(t *testing.T) {
 	require.Equal(t, "http://example.com/app.js", resp.ScriptURL("/a/%2e%2e/app.js"))
 	require.Equal(t, "http://example.com/app.js", resp.ScriptURL("HTTP://EXAMPLE.COM:080/app.js"))
 }
+
+// an encoded dot segment in a reference is resolved in order with the literal
+// ones around it, the way a browser resolves them
+func TestDocumentURLResolvesEncodedDotSegmentsInOrder(t *testing.T) {
+	base, err := url.Parse("http://h/a/b/c")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	require.Equal(t, "http://h/x", resp.DocumentURL("%2e%2e/../x"))
+	require.Equal(t, "http://h/a/y", resp.DocumentURL("x/%2e%2e/../y"))
+	require.Equal(t, "http://h/a/x", resp.DocumentURL("../x"))
+	require.Equal(t, "http://h/a/x", resp.DocumentURL("%2E%2E/x"))
+	require.Equal(t, "http://h/a/b/x?q=%2e%2e", resp.DocumentURL("x?q=%2e%2e"))
+}

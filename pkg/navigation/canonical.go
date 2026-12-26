@@ -291,3 +291,37 @@ func dotSegments(segment string) dotSegment {
 	}
 	return dotSegmentNone
 }
+
+// literalDotSegments writes each whole dot segment of a reference as the dots
+// it stands for, leaving the query and the fragment alone. The resolver reads
+// ".", ".." and their percent-escaped spellings in one ordered pass only when
+// they are written as dots, so the escaped ones are written that way first.
+func literalDotSegments(reference string) string {
+	if !strings.Contains(strings.ToLower(reference), "%2e") {
+		return reference
+	}
+	end := len(reference)
+	for i := 0; i < len(reference); i++ {
+		if reference[i] == '?' || reference[i] == '#' {
+			end = i
+			break
+		}
+	}
+	head := reference[:end]
+	segments := strings.Split(head, "/")
+	changed := false
+	for i, segment := range segments {
+		switch dotSegments(segment) {
+		case dotSegmentSingle:
+			segments[i] = "."
+			changed = true
+		case dotSegmentDouble:
+			segments[i] = ".."
+			changed = true
+		}
+	}
+	if !changed {
+		return reference
+	}
+	return strings.Join(segments, "/") + reference[end:]
+}

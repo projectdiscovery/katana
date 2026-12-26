@@ -99,6 +99,11 @@ func (n Response) absoluteURL(path string, script bool) string {
 	// a reference is read the way a browser reads it before it is resolved: a
 	// backslash separates path segments like a slash. Resolving first would
 	// keep it, since the resolver escapes it as %5C instead of reading it.
+	// a dot segment written as %2e is a dot segment to a browser, and it has to
+	// be read as one before the reference is resolved: the resolver drops a
+	// literal ".." and the segment before it, so "%2e%2e/../x" would lose the
+	// encoded segment instead of resolving it in order
+	path = literalDotSegments(path)
 	if scheme := explicitScheme(path); scheme != "" {
 		// an absolute reference is read with its own scheme: a backslash in an
 		// ssh: or mailto: reference is that scheme's business, not a separator
