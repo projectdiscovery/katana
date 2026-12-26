@@ -66,6 +66,23 @@ func cleanURLReference(path string) string {
 	return path
 }
 
+// escapeStrayPercents writes a "%" that starts no escape sequence before the
+// query as "%25". A browser requests such a link, but url.Parse rejects it.
+func escapeStrayPercents(path string) string {
+	path, query, hasQuery := strings.Cut(path, "?")
+	var sb strings.Builder
+	for i := 0; i < len(path); i++ {
+		sb.WriteByte(path[i])
+		if path[i] == '%' && (i+2 >= len(path) || !isHexDigit(path[i+1]) || !isHexDigit(path[i+2])) {
+			sb.WriteString("25")
+		}
+	}
+	if hasQuery {
+		sb.WriteString("?" + query)
+	}
+	return sb.String()
+}
+
 // DocumentURL resolves a reference the document itself makes, writing its
 // query in the charset of the page; a URL a script built must use ScriptURL
 // instead, because a script's strings are UTF-8 whatever charset the page was
@@ -97,7 +114,10 @@ func (n Response) absoluteURL(path string, script bool) string {
 		return ""
 	}
 
-	absURL, err := n.Resp.Request.URL.Parse(path)
+	// the fragment is not requested, and a "%" in it must not lose the link
+	path, _, _ = strings.Cut(path, "#")
+
+	absURL, err := n.Resp.Request.URL.Parse(escapeStrayPercents(path))
 	if err != nil {
 		return ""
 	}

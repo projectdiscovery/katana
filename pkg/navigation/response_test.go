@@ -53,3 +53,22 @@ func TestDocumentURLWritesAnInternationalizedHostInASCII(t *testing.T) {
 	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s:8443/x", resp.DocumentURL("https://例子.中国:8443/x"))
 	require.Equal(t, "https://example.com/x", resp.DocumentURL("https://example.com/x"))
 }
+
+func TestDocumentURLKeepsLinksWithAStrayPercent(t *testing.T) {
+	base, err := url.Parse("https://example.com/dir/page.html")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	tests := map[string]string{
+		"/sale/50%-off":              "https://example.com/sale/50%25-off",
+		"100%":                       "https://example.com/dir/100%25",
+		"/a%2":                       "https://example.com/a%252",
+		"/a%20b%2Fc%zz":              "https://example.com/a%20b%2Fc%25zz",
+		"/search?q=100%&p=1":         "https://example.com/search?q=100%&p=1",
+		"/page#50%":                  "https://example.com/page",
+		"https://other.test/1%.html": "https://other.test/1%25.html",
+	}
+	for in, want := range tests {
+		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)
+	}
+}
