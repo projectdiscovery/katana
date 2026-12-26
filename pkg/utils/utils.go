@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strconv"
 	"fmt"
 	"slices"
 	"sort"
@@ -20,14 +21,32 @@ func IsURL(url string) bool {
 	return false
 }
 
+// LinkValue is one link-value of a Link header: the target and the rel
+// parameter that says what the target is for.
+type LinkValue struct {
+	Target string
+	Rel    string
+}
+
 // ParseLinkTag parses a Link header value (RFC 8288) returning the link targets.
+func ParseLinkTag(value string) []string {
+	values := ParseLinkTagValues(value)
+	urls := make([]string, 0, len(values))
+	for _, link := range values {
+		urls = append(urls, link.Target)
+	}
+	return urls
+}
+
+// ParseLinkTagValues parses a Link header value (RFC 8288) returning the
+// link-values with the rel each one names.
 //
 // Each link-value is a <target> followed by optional ;-separated parameters,
 // and link-values are separated by commas. Commas and semicolons are legal
 // inside the <target> and inside quoted parameter values, so the value is
 // scanned rather than split on those characters.
-func ParseLinkTag(value string) []string {
-	urls := make([]string, 0)
+func ParseLinkTagValues(value string) []LinkValue {
+	values := make([]LinkValue, 0)
 	unclosed := false
 
 	for i := 0; i < len(value); {
@@ -47,11 +66,19 @@ func ParseLinkTag(value string) []string {
 			start += lt + 1
 		}
 		// an empty target is a valid URI reference (the current document)
-		urls = append(urls, strings.TrimSpace(value[start:end]))
+		target := strings.TrimSpace(value[start:end])
 
-		// skip the parameters up to the comma that ends this link-value,
+		// read the parameters up to the comma that ends this link-value,
 		// ignoring commas inside quoted strings
 		i = end + 1
+		rel := ""
+		paramStart := i
+		flushParam := func(stop int) {
+			if param := linkParam(value[paramStart:stop], "rel"); param != "" {
+				rel = param
+			}
+		}
+		closed := false
 		// once a quote has no closing quote, no later quote can have one
 		// either, so the rest of the value is scanned for commas only
 	scan:
@@ -68,13 +95,45 @@ func ParseLinkTag(value string) []string {
 				} else {
 					unclosed = true
 				}
+			case ';':
+				flushParam(i)
+				paramStart = i + 1
 			case ',':
+				flushParam(i)
 				i++
+				closed = true
 				break scan
 			}
 		}
+		if !closed {
+			// the last link-value ends with the header
+			flushParam(len(value))
+		}
+		values = append(values, LinkValue{Target: target, Rel: rel})
 	}
-	return urls
+	return values
+}
+
+// linkParam returns the value of the named parameter of one link-value, or ""
+// when the parameter is absent. The value may be quoted, and a quoted value
+// carries backslash escapes.
+func linkParam(segment, name string) string {
+	segment = strings.TrimSpace(segment)
+	if segment == "" {
+		return ""
+	}
+	key, value, ok := strings.Cut(segment, "=")
+	if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
+		return ""
+	}
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return unquoted
+		}
+		return strings.Trim(value, `"`)
+	}
+	return value
 }
 
 // closingQuote returns the index of the quote that closes a quoted string whose
