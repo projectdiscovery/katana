@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"golang.org/x/net/idna"
 	"net/url"
 	"strings"
 )
@@ -16,7 +17,10 @@ func ParseHostHeaders(values []string) (HostHeaders, error) {
 	for i, value := range values {
 		host, header, ok := strings.Cut(value, "=")
 		name, headerValue, okHeader := strings.Cut(header, ":")
-		host = strings.ToLower(strings.TrimSpace(host))
+		// the ASCII form is read before the case is folded: lower casing a name in
+		// another script first can turn it into a different name, while folding
+		// the ASCII form is what the request's host compares against
+		host = strings.ToLower(asciiHostname(strings.TrimSpace(host)))
 		name = strings.TrimSpace(name)
 		if !ok || !okHeader || host == "" || name == "" || strings.ContainsAny(host, "/:") {
 			// the entry is not echoed: it may carry a credential
@@ -47,7 +51,22 @@ func (h HostHeaders) For(rawURL string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	return h[strings.ToLower(u.Hostname())]
+	return h[strings.ToLower(asciiHostname(u.Hostname()))]
+}
+
+// asciiHostname returns an internationalized host in the ASCII form the crawl
+// requests, and an ASCII host as it is. A -host-header written for a host in its
+// own script then reaches the request the crawl makes for it.
+func asciiHostname(host string) string {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+				return ascii
+			}
+			return host
+		}
+	}
+	return host
 }
 
 // MergeHeaderValue returns the value to send for name when added is set on

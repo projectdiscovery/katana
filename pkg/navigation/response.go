@@ -102,6 +102,10 @@ func (n Response) absoluteURL(path string, script bool) string {
 		return ""
 	}
 	absURL.Fragment = ""
+	// an internationalized host names a page a resolver is asked for in its
+	// ASCII form, which is the form a browser requests and the form the page
+	// would be deduplicated by
+	absURL.Host = AsciiHostPort(absURL.Host)
 	if absURL.Scheme == "//" {
 		absURL.Scheme = n.Resp.Request.URL.Scheme
 	}

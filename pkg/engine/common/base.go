@@ -94,7 +94,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		hostBackoffs: backoffCache,
 	}
 	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil, nil)
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not create http client")
 		}
@@ -918,6 +918,12 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	s.sessionReady(queue)
+	var policyValidator PolicyValidator
+	if s.Options.NetworkPolicy != nil {
+		policyValidator = func(u *url.URL) bool {
+			return ValidateNetworkPolicy(s.Options.NetworkPolicy, u.String())
+		}
+	}
 	var scopeValidator ScopeValidator
 	if s.Options.ScopeManager != nil || s.Options.NetworkPolicy != nil {
 		scopeValidator = func(u *url.URL) bool {
@@ -965,7 +971,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
-		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
+		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator, policyValidator)
 		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
 			// reported with the response the client follows to, see Do
 			crawlSession.redirects.Store(key, target)
@@ -977,7 +983,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the final response may not repeat
 		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
-	}, pageBudget, scopeValidator)
+	}, pageBudget, policyValidator, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
@@ -1007,28 +1013,59 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 // response is the one that gets parsed, so queueing the target as well would
 // request it a second time. It also returns the URL the client will request,
 // without its fragment.
-func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator) (kept []*navigation.Request, target *navigation.Request, key string) {
+func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inScope ScopeValidator, policy PolicyValidator) (kept []*navigation.Request, target *navigation.Request, key string) {
 	location := resp.Header.Get("Location")
 	if location == "" || resp.Request == nil {
 		return found, nil, ""
 	}
 	next, err := resp.Request.URL.Parse(location)
-	if err != nil || (inScope != nil && !inScope(next)) {
+	if err != nil {
+		return found, nil, ""
+	}
+	// the hop is checked against -exclude as its Location names it, so an
+	// exclusion written in the host's own script holds for it, and then the
+	// scope rules on the form the client requests, so a rule written for the
+	// ASCII form holds too
+	if policy != nil && !policy(next) {
+		return found, nil, ""
+	}
+	next.Host = navigation.AsciiHostPort(next.Host)
+	if inScope != nil && !inScope(next) {
 		return found, nil, ""
 	}
 	next.Fragment = ""
-	key = next.String()
+	// the client requests the hop with an internationalized host in its ASCII
+	// form, so the key is that form: reportFollowedRedirects looks the hop up by
+	// the URL the client asked for
+	key = requestedURL(next.String())
+	// the request the parser built carries the host in the form a resolver is
+	// asked for, while the client follows the one the header names, so the two
+	// are compared in that form. The key itself stays as the client asks for it,
+	// since reportFollowedRedirects looks it up by the client's URL.
+	requestedKey := key
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		if requestedURL(nr.URL) != requestedKey || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
 		}
 	}
 	return kept, target, key
+}
+
+// requestedURL returns rawURL with an internationalized host written in the
+// ASCII form a resolver is asked for, and without a fragment.
+func requestedURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	parsed.Fragment = ""
+	parsed.Host = navigation.AsciiHostPort(parsed.Host)
+	return parsed.String()
 }
 
 // reportFollowedRedirects reports the targets the http client followed redirects

@@ -2,12 +2,14 @@ package runner
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -18,10 +20,19 @@ func (r *Runner) ExecuteCrawling() error {
 	if r.crawler == nil {
 		return errkit.New("crawler is not initialized")
 	}
-	inputs := r.parseInputs()
-	if len(inputs) == 0 {
+	// the policy is asked about the spelling the target was given in and about
+	// the one the crawl requests: a host in its own script and its ASCII form
+	// are one host, and an exclusion written either way has to hold
+	allowed := func(target string) bool {
+		return r.networkpolicy.Validate(target) && common.ValidateNetworkPolicy(r.networkpolicy, addSchemeIfNotExists(target))
+	}
+	raw := r.parseInputs()
+	if len(raw) == 0 {
 		return errkit.New("no input provided for crawling")
 	}
+	// a run whose every target is excluded still runs: it crawls nothing and
+	// reports that, as it did before the targets were normalized here
+	inputs := dedupeTargets(raw, allowed)
 
 	for _, input := range inputs {
 		_ = r.state.InFlightUrls.Set(addSchemeIfNotExists(input), struct{}{})
@@ -76,7 +87,60 @@ func (r *Runner) ExecuteCrawling() error {
 
 // scheme less urls are skipped and are required for headless mode and other purposes
 // this method adds scheme if given input does not have any
+// addSchemeIfNotExists returns the target with a scheme, and with an
+// internationalized host in the ASCII form the crawl can request.
 func addSchemeIfNotExists(inputURL string) string {
+	return asciiHostURL(withScheme(inputURL))
+}
+
+// asciiHostURL returns rawURL with an internationalized host written in its
+// ASCII form. A URL that is already ASCII, or one that does not parse, comes
+// back unchanged.
+func asciiHostURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || isASCIIString(parsed.Host) {
+		return rawURL
+	}
+	ascii := navigation.AsciiHostPort(parsed.Host)
+	if ascii == parsed.Host {
+		return rawURL
+	}
+	parsed.Host = ascii
+	return parsed.String()
+}
+
+// isASCIIString reports whether every byte of s is ASCII.
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// dedupeTargets returns the targets with a scheme and without repeats. Two
+// targets that differ only in the spelling of an internationalized host are one
+// target, and crawling it twice would report every page of it twice.
+func dedupeTargets(inputs []string, allowed func(string) bool) []string {
+	unique := make([]string, 0, len(inputs))
+	seen := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		if allowed != nil && !allowed(input) {
+			gologger.Info().Msgf("Skipping excluded host %s", input)
+			continue
+		}
+		target := addSchemeIfNotExists(input)
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		unique = append(unique, target)
+	}
+	return unique
+}
+
+func withScheme(inputURL string) string {
 	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}
