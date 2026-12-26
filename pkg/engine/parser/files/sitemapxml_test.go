@@ -203,7 +203,9 @@ func TestSitemapXmlCrawlerGzipNestedSitemapAndLimiter(t *testing.T) {
 		urls = append(urls, navReq.URL)
 	}
 	require.Contains(t, urls, ts.URL+"/gz-page")
-	require.Equal(t, []string{"/index.xml", "/child.xml.gz"}, limited)
+	// every known-file request waits for the crawl's limits, the robots.txt
+	// fetch that named the sitemap included
+	require.Equal(t, []string{"/robots.txt", "/index.xml", "/child.xml.gz"}, limited)
 }
 
 // A visitor error must not drop the requests already found by earlier visitors.

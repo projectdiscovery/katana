@@ -23,7 +23,9 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 		Depth:        request.Depth + 1,
 		RootHostname: s.Hostname,
 	}
-	ctx := context.WithValue(s.Ctx, navigation.Depth{}, request.Depth)
+	// the retry policy reads the method from the context: a form submission is
+	// not sent again once the server may have received it
+	ctx := common.WithRequestMethod(context.WithValue(s.Ctx, navigation.Depth{}, request.Depth), request.Method)
 	httpReq, err := http.NewRequestWithContext(ctx, request.Method, request.URL, nil)
 	if err != nil {
 		return response, err

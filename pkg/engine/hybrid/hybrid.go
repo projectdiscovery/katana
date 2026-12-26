@@ -474,7 +474,7 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 
 	respHost := common.ResponseHost(resp, reqHost)
 	if resp != nil && common.IsThrottled(resp.StatusCode) {
-		c.RecordThrottle(respHost, resp.StatusCode)
+		c.RecordThrottle(respHost, resp.StatusCode, common.ResponseRetryAfter(resp))
 	} else if resp != nil {
 		c.RecordSuccess(respHost)
 	}

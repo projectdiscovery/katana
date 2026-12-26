@@ -275,7 +275,9 @@ func TestDSStoreCrawlerVisit(t *testing.T) {
 	}
 	require.Equal(t, []string{"/admin", "/db.sql.bak", "/admin/export.php"}, got)
 	require.Equal(t, []string{"/.DS_Store", "/admin/.DS_Store"}, fetched, "a file with an extension is not taken for a folder")
-	require.Equal(t, []string{"/admin/"}, limited, "every fetch after the first goes through the request limiter")
+	// every known-file request goes through the request limiter, the first one
+	// included: a resumed crawl or a second seed on the host is paced too
+	require.Equal(t, []string{"/.DS_Store", "/admin/.DS_Store"}, limited, "every known-file fetch goes through the request limiter")
 }
 
 func TestDSStoreCrawlerStopsAtMaxDepth(t *testing.T) {

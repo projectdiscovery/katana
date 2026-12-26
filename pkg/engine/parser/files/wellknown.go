@@ -31,13 +31,16 @@ type wellKnownCrawler struct {
 	httpclient  *retryablehttp.Client
 	scope       ScopeValidator
 	maxBodySize int
+	hooks       *requestHooks
+	limit       *requestLimit
+	cache       *bodyCache
 }
 
 // Visit fetches the well-known files at the origin of URL and returns a
 // request for every endpoint they list.
 func (w *wellKnownCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	for _, name := range wellKnownFiles {
-		file, err := fetchRootFile(ctx, w.httpclient, w.scope, URL, "/.well-known/"+name, sizeLimit(w.maxBodySize, maxWellKnownSize))
+		file, err := fetchRootFile(ctx, w.httpclient, w.scope, w.hooks, w.limit, w.cache, URL, "/.well-known/"+name, sizeLimit(w.maxBodySize, maxWellKnownSize))
 		if err != nil {
 			return navigationRequests, err
 		}

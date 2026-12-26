@@ -46,6 +46,10 @@ const (
 
 type hostBackoff struct {
 	consecutive atomic.Int32
+	// notBefore is the time the host asked the crawl to wait until, from the
+	// Retry-After of a throttle, as unix nanoseconds. Zero means it asked for
+	// nothing beyond the crawl's own backoff.
+	notBefore atomic.Int64
 }
 
 const hostBackoffsCacheSize = 10000
@@ -93,26 +97,47 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		Options:      options,
 		hostBackoffs: backoffCache,
 	}
-	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
-		if err != nil {
-			return nil, errkit.Wrap(err, "could not create http client")
-		}
-		shared.knownFilesClient = httpclient
-		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
-			validated, err := options.ValidateScope(u.String(), rootHostname)
-			return err == nil && validated
-		})
-		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
-		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
-	}
-
 	// create an empty cookie jar, this is used to store cookies during the crawl
 	jar, err := httputil.NewCookieJar()
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not create cookie jar")
 	}
 	shared.Jar = jar
+
+	if options.Options.KnownFiles != "" {
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
+		if err != nil {
+			return nil, errkit.Wrap(err, "could not create http client")
+		}
+		shared.knownFilesClient = httpclient
+		// a known file is a request to the target like any other: it carries the
+		// crawl's headers and cookies, so a site that serves robots.txt or
+		// sitemap.xml only to a signed-in client still gives them to the crawl
+		applyCookieJar(httpclient, jar)
+		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
+			validated, err := options.ValidateScope(u.String(), rootHostname)
+			return err == nil && validated
+		})
+		shared.KnownFiles.SetMaxBodySize(options.Options.BodyReadSize)
+		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
+		shared.KnownFiles.SetRequestDecorator(func(req *retryablehttp.Request) {
+			for name, value := range shared.Headers {
+				req.Header.Set(name, value)
+				if strings.EqualFold(name, "Host") {
+					req.Host = value
+				}
+			}
+		})
+		// a throttle on a known file paces the host like one on a page does:
+		// otherwise the crawl fetches the rest of the known files from a host
+		// that just asked it to wait
+		shared.KnownFiles.SetResponseObserver(func(resp *http.Response) {
+			if resp == nil || !IsThrottled(resp.StatusCode) {
+				return
+			}
+			shared.RecordThrottle(strings.ToLower(RespondingHost(resp, "")), resp.StatusCode, RetryAfterWait(resp.Header))
+		})
+	}
 
 	if options.Options.FilterSimilar {
 		shared.PathTrie = utils.NewPathTrie(options.Options.FilterSimilarThreshold)
@@ -705,15 +730,25 @@ func (s *Shared) ApplyBackoff(host string) {
 func (s *Shared) ApplyBackoffContext(ctx context.Context, host string) error {
 	b := s.backoffFor(host)
 	n := b.consecutive.Load()
-	if n <= 0 {
+	delay := time.Duration(0)
+	if n > 0 {
+		delay = time.Duration(math.Min(
+			float64(backoffBase)*math.Pow(2, float64(n-1)),
+			float64(backoffMax),
+		))
+		jitter := time.Duration(rand.Int64N(int64(delay) / 2))
+		delay += jitter
+	}
+	// the host may have asked for a longer wait than the backoff would take
+	if until := b.notBefore.Load(); until > 0 {
+		if wait := time.Until(time.Unix(0, until)); wait > delay {
+			delay = wait
+		}
+	}
+	if delay <= 0 {
 		return nil
 	}
-	delay := time.Duration(math.Min(
-		float64(backoffBase)*math.Pow(2, float64(n-1)),
-		float64(backoffMax),
-	))
-	jitter := time.Duration(rand.Int64N(int64(delay) / 2))
-	timer := time.NewTimer(delay + jitter)
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -723,10 +758,29 @@ func (s *Shared) ApplyBackoffContext(ctx context.Context, host string) error {
 	}
 }
 
-// RecordThrottle increments backoff state for a throttled host.
-func (s *Shared) RecordThrottle(host string, statusCode int) {
+// RecordThrottle increments backoff state for a throttled host. A Retry-After
+// the server sent is kept too: it is the wait the server asked for, which the
+// crawl's own backoff can only guess at. A wait past retryAfterCap is capped,
+// because a host asking for an hour is asking the crawl to stop rather than to
+// pace itself.
+func (s *Shared) RecordThrottle(host string, statusCode int, retryAfter time.Duration) {
 	b := s.backoffFor(host)
 	b.consecutive.Add(1)
+	if retryAfter > 0 {
+		if retryAfter > retryAfterCap {
+			retryAfter = retryAfterCap
+		}
+		until := time.Now().Add(retryAfter).UnixNano()
+		for {
+			current := b.notBefore.Load()
+			if until <= current {
+				break
+			}
+			if b.notBefore.CompareAndSwap(current, until) {
+				break
+			}
+		}
+	}
 	gologger.Debug().Msgf("Host %s returned %d, backing off", host, statusCode)
 }
 
@@ -736,6 +790,8 @@ func (s *Shared) RecordSuccess(host string) {
 	if b.consecutive.Load() > 0 {
 		b.consecutive.Add(-1)
 	}
+	// the host answered: a wait it asked for earlier is over
+	b.notBefore.Store(0)
 }
 
 // IsThrottled returns true if the status code indicates rate limiting.
@@ -1194,7 +1250,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 
 			respHost := ResponseHost(resp, reqHost)
 			if resp != nil && IsThrottled(resp.StatusCode) {
-				s.RecordThrottle(respHost, resp.StatusCode)
+				s.RecordThrottle(respHost, resp.StatusCode, ResponseRetryAfter(resp))
 			} else if resp != nil {
 				s.RecordSuccess(respHost)
 			}

@@ -571,7 +571,7 @@ func TestDoCancelsDuringBackoff(t *testing.T) {
 			shared, err := common.NewShared(options)
 			require.NoError(t, err)
 			for i := 0; i < 8; i++ {
-				shared.RecordThrottle("throttled.example.test", 429)
+				shared.RecordThrottle("throttled.example.test", 429, 0)
 			}
 
 			c := &Crawler{Shared: shared}
