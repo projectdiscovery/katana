@@ -205,20 +205,33 @@ func Identifier(s string) bool {
 	return words.MatchString(normalize(s, true)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
 }
 
+// splitTarget splits a target into the path, the query and the fragment the
+// rules read apart. A value url.Parse rejects, such as one carrying a broken
+// escape, is split the same way rather than read whole as a path: its query
+// is a query there too, and a word inside it says nothing about the path.
+func splitTarget(raw string) (path, query, fragment string) {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Path, u.RawQuery, u.Fragment
+	}
+	rest := raw
+	if i := strings.IndexByte(rest, '#'); i >= 0 {
+		fragment = rest[i+1:]
+		rest = rest[:i]
+	}
+	if i := strings.IndexByte(rest, '?'); i >= 0 {
+		query = rest[i+1:]
+		rest = rest[:i]
+	}
+	return rest, query, fragment
+}
+
 // URL reports whether a link or form target names a destructive action, such
 // as /logout, /account/delete or /admin?action=delete.
 func URL(raw string) bool {
 	if raw == "" {
 		return false
 	}
-	path := raw
-	query := ""
-	fragment := ""
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-		query = u.RawQuery
-		fragment = u.Fragment
-	}
+	path, query, fragment := splitTarget(raw)
 	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) {
 		return true
 	}
@@ -234,10 +247,7 @@ func Target(raw string) bool {
 	if URL(raw) {
 		return true
 	}
-	path := raw
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-	}
+	path, _, _ := splitTarget(raw)
 	// the segment keeps its case here: normalize lower-cases it and splits
 	// camelCase, which lowercasing the path first would lose
 	for _, segment := range strings.Split(path, "/") {
@@ -275,7 +285,8 @@ func queryNamesAction(query string) bool {
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if actionPattern.MatchString(foldedName) || diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
+		if actionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) ||
+			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -283,7 +294,7 @@ func queryNamesAction(query string) bool {
 		}
 		// a parameter named after a payment or a removal is a field of an
 		// ordinary listing until its value says the action is on
-		if labelPattern.MatchString(foldedName) {
+		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) {
 			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
 				return true
 			}

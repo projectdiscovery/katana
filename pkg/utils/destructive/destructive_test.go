@@ -136,6 +136,17 @@ func TestURL(t *testing.T) {
 		// a payment word in a path is prose; only an action word is read there
 		{"/guide/购买", false},
 		{"/guide/删除", true},
+		// the words of a script written without spaces are read in a parameter
+		// name too, each under the rule of its own group
+		{"/users?删除=1", true},
+		{"/users?删除=0", false},
+		{"/shop?购买=1", true},
+		{"/shop?购买=monthly", false},
+		{"/app#/users?删除=1", true},
+		// a target the url parser rejects is still split into path and query
+		{"/search?q=delete+account#%zz", false},
+		{"/account/delete#%zz", true},
+		{"/admin?action=delete#%zz", true},
 	}
 	for _, test := range tests {
 		if got := URL(test.url); got != test.want {
