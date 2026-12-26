@@ -147,6 +147,14 @@ func buildFingerprint(u *url.URL, path string) string {
 // through url.Values, which unescapes every value of every parameter to build
 // values the fingerprint never looks at.
 func queryKeys(rawQuery string) []string {
+	// the query parser refuses a query past its limit of pairs, and a
+	// fingerprint has to group a URL the way the crawl reads it: past that limit
+	// the names are the ones the parser reports, which is what u.Query() gave
+	// before this function read the query itself
+	if strings.Count(rawQuery, "&") >= queryPairLimit {
+		values, _ := url.ParseQuery(rawQuery)
+		return sortedKeys(values)
+	}
 	keys := make([]string, 0, 4)
 	seen := make(map[string]struct{}, 4)
 	for rawQuery != "" {
@@ -169,6 +177,22 @@ func queryKeys(rawQuery string) []string {
 			continue
 		}
 		seen[name] = struct{}{}
+		keys = append(keys, name)
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
+	return keys
+}
+
+// queryPairLimit is the number of pairs url.ParseQuery reads before it gives up
+// on a query, which net/url does not export.
+const queryPairLimit = 10000
+
+// sortedKeys returns the names of values in order.
+func sortedKeys(values url.Values) []string {
+	keys := make([]string, 0, len(values))
+	for name := range values {
 		keys = append(keys, name)
 	}
 	if len(keys) > 1 {

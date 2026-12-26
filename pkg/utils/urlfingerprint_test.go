@@ -2,8 +2,11 @@ package utils
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestContainsHexLetter(t *testing.T) {
@@ -479,5 +482,19 @@ func TestFingerprintURL_NilTrieSameAsRegexOnly(t *testing.T) {
 		if withNil != withEmpty {
 			t.Errorf("nil trie vs empty trie differ for %q:\n  nil   = %q\n  empty = %q", u, withNil, withEmpty)
 		}
+	}
+}
+
+// a query past the parser's pair limit groups the way the parser reads it, so a
+// fingerprint does not invent names the crawl never sees
+func TestQueryKeysMatchesTheParserAtItsPairLimit(t *testing.T) {
+	for _, query := range []string{
+		strings.Repeat("a&", 9999) + "b",
+		strings.Repeat("a&", 10000) + "b",
+		strings.Repeat("a&", 10001) + "b",
+	} {
+		parsed, err := url.Parse("https://example.com/?" + query)
+		require.NoError(t, err)
+		require.Equal(t, sortedKeys(parsed.Query()), queryKeys(parsed.RawQuery))
 	}
 }
