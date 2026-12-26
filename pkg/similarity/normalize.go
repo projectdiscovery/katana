@@ -115,8 +115,14 @@ func tokenize(text string) []string {
 }
 
 // isUnsegmented reports whether a rune belongs to a script that does not
-// separate words with spaces.
+// separate words with spaces. The prolonged sound mark belongs to no script of
+// its own but is part of the run it follows, so コーヒー stays one run instead of
+// being cut into single characters around the mark.
 func isUnsegmented(r rune) bool {
+	switch r {
+	case 'ー', 'ｰ':
+		return true
+	}
 	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)
 }
 

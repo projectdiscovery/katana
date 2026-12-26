@@ -54,3 +54,13 @@ func TestTokenize_MixedScripts(t *testing.T) {
 	require.Contains(t, tokens, "测试")
 	require.Contains(t, tokens, "docs")
 }
+
+// TestNormalize_KanaWithSoundMarksHasSignal checks that a kana word with a
+// prolonged sound mark is one run: the mark belongs to no script of its own, so
+// a run cut at it left single characters that were dropped.
+func TestNormalize_KanaWithSoundMarksHasSignal(t *testing.T) {
+	doc, ok := Normalize([]byte("<html><body><main>コーヒー ケーキ ビール チーズ ソース</main></body></html>"))
+	require.True(t, ok, "kana words with sound marks produced no signal")
+	require.GreaterOrEqual(t, len(doc.Tokens), minTokensForSimilarity)
+	require.Contains(t, doc.Tokens, "コー")
+}
