@@ -100,6 +100,12 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		}
 		shared.knownFilesClient = httpclient
 		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
+			// a known file is a request like any other: a host the user excluded
+			// is not asked for its robots.txt, its sitemaps or its folders, and a
+			// sitemap index naming one does not reach it either
+			if !ValidateNetworkPolicy(options.NetworkPolicy, u.String()) {
+				return false
+			}
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
