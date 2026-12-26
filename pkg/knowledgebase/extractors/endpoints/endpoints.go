@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 const Name = "endpoints"
@@ -85,7 +86,7 @@ func (e *Extractor) Extract(_ string, req *http.Request, resp *http.Response) ma
 // pathLower is the lowercased URL path (no scheme/host/query) so that
 // substring/segment checks aren't fooled by hostnames or query params.
 func classify(method, pathLower, reqCT, respCT, soapAction string) string {
-	if soapAction != "" || containsAny(reqCT, "soap+xml") || containsAny(respCT, "soap+xml") {
+	if soapAction != "" || hasMediaTypeSuffix(reqCT, "soap+xml") || hasMediaTypeSuffix(respCT, "soap+xml") {
 		return "soap"
 	}
 	if hasPathSegment(pathLower, "graphql") ||
@@ -96,7 +97,7 @@ func classify(method, pathLower, reqCT, respCT, soapAction string) string {
 
 	isJSON := isJSONMediaType(reqCT) || isJSONMediaType(respCT)
 	isXML := isXMLMediaType(reqCT) || isXMLMediaType(respCT)
-	isForm := containsAny(reqCT, "application/x-www-form-urlencoded") || containsAny(reqCT, "multipart/form-data")
+	isForm := mediaTypeOf(reqCT) == "application/x-www-form-urlencoded" || mediaTypeOf(reqCT) == "multipart/form-data"
 
 	apiPath := matchesAPIPath(pathLower)
 	mutating := isMutatingVerb(method)
@@ -178,25 +179,31 @@ func containsAny(haystack, needle string) bool {
 // suffixes count: application/problem+json and application/vnd.api+json are
 // JSON documents whose media type names their format.
 func isJSONMediaType(contentType string) bool {
-	return containsAny(contentType, "application/json") || hasMediaTypeSuffix(contentType, "+json")
+	return mediaTypeOf(contentType) == "application/json" || hasMediaTypeSuffix(contentType, "+json")
 }
 
 // isXMLMediaType reports whether a content type is XML, with the same rule for
 // the structured suffixes as isJSONMediaType.
 func isXMLMediaType(contentType string) bool {
-	return containsAny(contentType, "application/xml") ||
-		containsAny(contentType, "text/xml") ||
-		hasMediaTypeSuffix(contentType, "+xml")
+	mediaType := mediaTypeOf(contentType)
+	return mediaType == "application/xml" || mediaType == "text/xml" || strings.HasSuffix(mediaType, "+xml")
+}
+
+// mediaTypeOf returns the media type of a Content-Type header without its
+// parameters, so a parameter that happens to name another type is not read as
+// that type.
+func mediaTypeOf(contentType string) string {
+	if contentType == "" {
+		return ""
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(mediaType))
 }
 
 // hasMediaTypeSuffix reports whether the media type of a Content-Type header
-// ends with suffix, ignoring its parameters.
+// ends with suffix.
 func hasMediaTypeSuffix(contentType, suffix string) bool {
-	if contentType == "" {
-		return false
-	}
-	mediaType, _, _ := strings.Cut(contentType, ";")
-	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(mediaType)), suffix)
+	return strings.HasSuffix(mediaTypeOf(contentType), suffix)
 }
 
 func primaryContentType(respCT, reqCT string) string {
@@ -252,7 +259,9 @@ func paramNames(rawQuery string) []string {
 		if name == "" {
 			continue
 		}
-		if decoded, err := url.QueryUnescape(name); err == nil {
+		// a name that decodes to bytes which are not UTF-8 keeps its escaped
+		// spelling, since two such names would otherwise print the same
+		if decoded, err := url.QueryUnescape(name); err == nil && utf8.ValidString(decoded) {
 			name = decoded
 		}
 		if _, ok := seen[name]; ok {

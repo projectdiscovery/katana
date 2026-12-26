@@ -44,3 +44,16 @@ func TestStructuredSuffixXMLIsRecognised(t *testing.T) {
 		t.Fatalf("application/atom+xml produced %#v, want a rest endpoint", out)
 	}
 }
+
+// TestMediaTypeParametersAreNotTheType checks that a parameter which happens to
+// name another media type does not decide the class.
+func TestMediaTypeParametersAreNotTheType(t *testing.T) {
+	out := extractWithType(t, "POST", "https://example.com/widgets", `text/plain; note="text/xml"`)
+	if out != nil {
+		t.Fatalf("a text/plain response classified as %#v", out)
+	}
+	withCharset := extractWithType(t, "POST", "https://example.com/widgets", "text/xml; charset=utf-8")
+	if withCharset == nil || withCharset["class"] != "rest" {
+		t.Fatalf("text/xml with a charset produced %#v, want a rest endpoint", withCharset)
+	}
+}

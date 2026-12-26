@@ -42,3 +42,15 @@ func TestQueryParameterNamesAreDecoded(t *testing.T) {
 		t.Fatalf("params = %v, want %v", params, want)
 	}
 }
+
+// TestQueryParameterNamesKeepUndecodableBytes checks that a name whose decoded
+// bytes are not valid UTF-8 keeps its escaped spelling, so two such names stay
+// apart.
+func TestQueryParameterNamesKeepUndecodableBytes(t *testing.T) {
+	out := extractFor(t, "GET", "https://example.com/x?a%FF=1&a%FE=2&ok%20name=3")
+	params, _ := out["params"].([]string)
+	want := []string{"a%FF", "a%FE", "ok name"}
+	if !reflect.DeepEqual(params, want) {
+		t.Fatalf("params = %v, want %v", params, want)
+	}
+}
