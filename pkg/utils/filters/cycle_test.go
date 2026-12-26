@@ -388,3 +388,30 @@ func TestLoopWithAVariedBlockIsStillACycle(t *testing.T) {
 
 	require.True(t, filter.IsCycle("https://example.com/"+strings.Repeat("subdir/page/", MaxSequenceCount+2)), "a repeated directory is a cycle")
 }
+
+// padding is written percent-encoded as often as plainly: a parameter padded
+// with "%00" is a run of one byte once it is decoded, and main crawled it.
+func TestPercentEncodedPaddingIsNotACycle(t *testing.T) {
+	for name, url := range map[string]string{
+		"percent-zero":  "https://example.com/?q=" + strings.Repeat("%00", 40),
+		"percent-slash": "https://example.com/x" + strings.Repeat("%2F", 40),
+	} {
+		t.Run(name, func(t *testing.T) {
+			filter, err := NewSimple()
+			require.NoError(t, err)
+			t.Cleanup(filter.Close)
+			require.False(t, filter.IsCycle(url), "percent-encoded padding was dropped as a cycle")
+		})
+	}
+}
+
+// the exemption is for one byte repeated, not for anything percent-encoded: a
+// block of different escaped bytes that repeats is still a cycle.
+func TestPercentEncodedVarietyIsStillACycle(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := "https://example.com/" + strings.Repeat("%41%42%43%44%45%46%47%48%49%4A%4B%4C", MaxSequenceCount+2)
+	require.True(t, filter.IsCycle(url), "a repeated block of different escaped bytes was not caught")
+}

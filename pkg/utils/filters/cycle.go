@@ -1,5 +1,6 @@
 package filters
 
+
 // cycleGramLength is the length of the shortest window that can start a
 // sequence long enough to count as a cycle: the repeated sequence has to be
 // longer than MinSequenceLength.
@@ -94,7 +95,7 @@ func scanGrams(s string) (block, repeated bool) {
 		if known {
 			if period == 0 {
 				distance := start - seen.last
-				if s[start:i+1] == s[start-distance:i+1-distance] && !singleByteRun(s[start:i+1]) {
+				if s[start:i+1] == s[start-distance:i+1-distance] && !paddingWindow(s, start, i+1) {
 					period, run = distance, cycleGramLength
 					// the bytes before the window that already equal the byte one
 					// period back are part of the run. Adopting a period in the
@@ -113,7 +114,7 @@ func scanGrams(s string) (block, repeated bool) {
 				// A window of one repeated byte is a padded value - base64 of a
 				// zero-filled buffer, a long filler run - not a loop the crawl
 				// walked into, so it does not count as a repeated sequence.
-				if seen.count >= MaxSequenceCount && !singleByteRun(s[start:start+cycleGramLength]) {
+				if seen.count >= MaxSequenceCount && !paddingWindow(s, start, start+cycleGramLength) {
 					repeated = true
 				}
 			}
@@ -135,17 +136,78 @@ func scanGrams(s string) (block, repeated bool) {
 	return block, repeated
 }
 
+// paddingWindow reports whether the bytes in s[start:end] are one byte
+// repeated, once the window is widened to the escapes it cuts through: a window
+// that starts inside "%2F" begins with a hex digit, which would otherwise read
+// as a second byte and hide the run.
+func paddingWindow(s string, start, end int) bool {
+	for start > 0 && start < end {
+		if s[start-1] == '%' {
+			start--
+			continue
+		}
+		if start >= 2 && s[start-2] == '%' {
+			start--
+			continue
+		}
+		break
+	}
+	return singleByteRun(s[start:end])
+}
+
 // singleByteRun reports whether s is one byte repeated. A url that holds such a
 // run - a padded parameter, a zero-filled buffer written as base64 - is not a
 // cycle, though every window in it recurs at period one.
+//
+// Padding is written either as the byte itself or percent-encoded, and a run of
+// "%00" is a run of one byte once it is decoded. The decoded bytes are compared,
+// so the escape letters are not taken for variety; a window that ends inside an
+// escape compares the bytes that are whole, which is what a sliding window over
+// an encoded run looks like.
 func singleByteRun(s string) bool {
 	if s == "" {
 		return true
 	}
-	for i := 1; i < len(s); i++ {
-		if s[i] != s[0] {
+	var first byte
+	seen := false
+	for i := 0; i < len(s); {
+		var b byte
+		if s[i] == '%' {
+			if i+2 >= len(s) {
+				// the window ends inside an escape: the bytes before it stand
+				break
+			}
+			high, okHigh := unhex(s[i+1])
+			low, okLow := unhex(s[i+2])
+			if !okHigh || !okLow {
+				return false
+			}
+			b = high<<4 | low
+			i += 3
+		} else {
+			b = s[i]
+			i++
+		}
+		if !seen {
+			first, seen = b, true
+			continue
+		}
+		if b != first {
 			return false
 		}
 	}
 	return true
+}
+
+// unhex returns the value of one hexadecimal digit.
+func unhex(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
 }
