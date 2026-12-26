@@ -1095,6 +1095,12 @@ func defaultSubmitter(doc, form *goquery.Selection) *goquery.Selection {
 // asking d about fields the rules cannot fill
 func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, allowDestructive bool) ResponseParserFunc {
 	return func(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+		if resp == nil || resp.SkipForms {
+			// A sign-in wall's form is the wall: submitting it would send the
+			// crawl's credentials to the page that refused them. The formaction
+			// is the same submission, so it is dropped with the form.
+			return nil
+		}
 		resp.Reader.Find(`button[formaction], input[type="submit" i][formaction], input[type="image" i][formaction]`).Each(func(i int, item *goquery.Selection) {
 			src, ok := item.Attr("formaction")
 			if !ok || src == "" {
@@ -1272,6 +1278,11 @@ func deciderContext(resp *navigation.Response) context.Context {
 }
 
 func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider, allowDestructive bool) (navigationRequests []*navigation.Request) {
+	if resp == nil || resp.SkipForms {
+		// A sign-in wall's form is the wall: submitting it would send the
+		// crawl's credentials to the page that refused them.
+		return nil
+	}
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
 		href, _ := item.Attr("action")
 		encType, ok := item.Attr("enctype")

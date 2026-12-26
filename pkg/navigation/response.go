@@ -46,6 +46,7 @@ type Response struct {
 	Technologies       []string       `json:"technologies,omitempty"`
 	Raw                string         `json:"raw,omitempty"`
 	Forms              []Form         `json:"forms,omitempty"`
+	SkipForms          bool           `json:"-"`
 	XhrRequests        []Request      `json:"xhr_requests,omitempty"`
 	StoredResponsePath string         `json:"stored_response_path,omitempty"`
 	KnowledgeBase      map[string]any `json:"knowledgebase,omitempty"`

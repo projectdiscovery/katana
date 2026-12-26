@@ -101,6 +101,11 @@ type Options struct {
 	OutputFile string
 	// KnownFiles enables crawling of knows files like robots.txt, sitemap.xml, etc
 	KnownFiles string
+	// PageClassify enables classifying each response before it is parsed, so an
+	// error document, a soft 404 or a bot-protection challenge is not crawled.
+	// It is off by default: a single-page app answers every route with the same
+	// shell, which looks like a soft 404 next to the host's missing-path page.
+	PageClassify bool
 	// Fields is the fields to format in output
 	Fields string
 	// StoreFields is the fields to store in separate per-host files
