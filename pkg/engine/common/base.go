@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -347,11 +348,17 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 	// a host the crawl requests in its ASCII form is the same host as the name
 	// its own script writes, so an exclusion written that way holds for it
 	if unicode := navigation.UnicodeHostname(hostname); unicode != hostname {
-		if !np.Validate(unicode) {
+		// an exclusion can name a port, and the port of the link is the one
+		// the exclusion has to match: the ASCII host carries it too
+		unicodeHost := unicode
+		if port := u.Port(); port != "" {
+			unicodeHost = net.JoinHostPort(unicode, port)
+		}
+		if !np.Validate(unicodeHost) {
 			return false
 		}
 		for _, rx := range np.DenyRules {
-			if rx.MatchString(unicode) {
+			if rx.MatchString(unicodeHost) {
 				return false
 			}
 		}

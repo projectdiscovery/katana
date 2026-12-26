@@ -273,4 +273,10 @@ func TestValidateNetworkPolicyExcludesAnInternationalizedHost(t *testing.T) {
 
 	require.False(t, ValidateNetworkPolicy(policy, "https://xn--fsqu00a.xn--fiqs8s/x"))
 	require.True(t, ValidateNetworkPolicy(policy, "https://example.com/x"))
+
+	// an exclusion that names a port holds for the ASCII form the crawl
+	// requests, and only for that port
+	withPort := &networkpolicy.NetworkPolicy{DenyRules: map[string]*regexp.Regexp{"idn-port": regexp.MustCompile(`例子\.中国:8443$`)}}
+	require.False(t, ValidateNetworkPolicy(withPort, "https://xn--fsqu00a.xn--fiqs8s:8443/x"))
+	require.True(t, ValidateNetworkPolicy(withPort, "https://xn--fsqu00a.xn--fiqs8s:9443/x"))
 }
