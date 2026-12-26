@@ -215,7 +215,52 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	httpResp.Request = resp.Resp.Request.WithContext(ctx)
 	parsed := *resp
 	parsed.Resp = &httpResp
+	parsed.Reader = withNoscriptContent(resp.Reader)
 	return &parsed
+}
+
+// withNoscriptContent returns doc with the markup of each <noscript> parsed
+// into elements. An HTML parser with scripting on, as browsers and
+// x/net/html are, keeps that markup as text, so the links a site offers
+// browsers without JavaScript are not elements the tag parsers can find.
+// The document is copied only when it has such markup.
+func withNoscriptContent(doc *goquery.Document) *goquery.Document {
+	withMarkup := doc.Find("noscript").FilterFunction(func(_ int, s *goquery.Selection) bool {
+		return noscriptHasMarkup(s)
+	})
+	if withMarkup.Length() == 0 {
+		return doc
+	}
+	expanded := goquery.CloneDocument(doc)
+	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
+		node := s.Get(0)
+		if node.Parent == nil || node.Parent.Type != html.ElementNode || !noscriptHasMarkup(s) {
+			return
+		}
+		context := node.Parent
+		if context.DataAtom == atom.Head {
+			// a head context drops body elements such as <img> and <a>
+			context = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+		}
+		// goquery's ReplaceWithHtml panics on markup the parser rejects, such
+		// as nesting past its depth limit; that markup stays text instead
+		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), context)
+		if err != nil {
+			return
+		}
+		for _, n := range nodes {
+			node.Parent.InsertBefore(n, node)
+		}
+		node.Parent.RemoveChild(node)
+	})
+	return expanded
+}
+
+// noscriptHasMarkup reports whether the parser kept the content of a
+// <noscript> as text. Inside <svg> or <math> its children are already
+// elements and are left as they are.
+func noscriptHasMarkup(s *goquery.Selection) bool {
+	return s.Children().Length() == 0 && strings.TrimSpace(s.Text()) != ""
 }
 
 // documentBase returns the URL that references in the HTML of resp resolve
