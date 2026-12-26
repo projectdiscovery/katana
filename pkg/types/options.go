@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
@@ -326,10 +327,30 @@ func (options *Options) ParseCustomHeaders() map[string]string {
 	customHeaders := make(map[string]string)
 	for _, v := range options.CustomHeaders {
 		if headerParts := strings.SplitN(v, ":", 2); len(headerParts) >= 2 {
-			customHeaders[strings.Trim(headerParts[0], " ")] = strings.Trim(headerParts[1], " ")
+			// a header with no name is not a header: storing it would send a
+			// field with an empty name on every request, which the HTTP client
+			// refuses, and the scan would fail with an error that names no cause.
+			name := strings.TrimSpace(headerParts[0])
+			if name == "" {
+				continue
+			}
+			customHeaders[name] = strings.TrimSpace(headerParts[1])
 		}
 	}
 	return customHeaders
+}
+
+// isHeadlessFlagToken reports whether a token names a browser switch rather than
+// continuing the value of the switch before it. Chrome writes its switches with
+// one or two leading dashes, so "-no-sandbox" and "--no-sandbox" are the same
+// switch, and a token with no dash is a value: the character after the dashes
+// has to be a letter, which keeps a negative number a value.
+func isHeadlessFlagToken(token string) bool {
+	trimmed := strings.TrimLeft(token, "-")
+	if trimmed == token || trimmed == "" {
+		return false
+	}
+	return unicode.IsLetter(rune(trimmed[0]))
 }
 
 func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
@@ -348,10 +369,17 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 				optionalArguments[key] = value
 				lastKey = key
 			}
-		} else if !strings.HasPrefix(v, "--") {
-			optionalArguments[lastKey] += "," + v
-		} else {
+		} else if isHeadlessFlagToken(v) {
 			optionalArguments[v] = ""
+			lastKey = v
+		} else if lastKey != "" {
+			// a value that follows a switch without one is that switch's first
+			// value, not a second one
+			if current := optionalArguments[lastKey]; current != "" {
+				optionalArguments[lastKey] = current + "," + v
+			} else {
+				optionalArguments[lastKey] = v
+			}
 		}
 	}
 	return optionalArguments
