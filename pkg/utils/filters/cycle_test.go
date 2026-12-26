@@ -1,10 +1,12 @@
 package filters
 
 import (
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
 
+	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,13 +66,15 @@ func TestIsCycleDetectsRepeatedBlock(t *testing.T) {
 	require.True(t, filter.IsCycle(repeatedBlockURL("product/list?page=2&", 2000)))
 }
 
-// A url that appends a counter to the same piece is a cycle too.
+// A url that appends a counter to the same piece is a cycle when the piece is
+// its longest repeat, as it was before: the shape is also a parameter listed
+// with ten values, so the longest repeating sequence still decides it.
 func TestIsCycleDetectsCountedURL(t *testing.T) {
 	filter, err := NewSimple()
 	require.NoError(t, err)
 	t.Cleanup(filter.Close)
 
-	require.True(t, filter.IsCycle(countedURL(12)))
+	require.True(t, filter.IsCycle(countedURL(10)))
 }
 
 // A url that repeats nothing is not a cycle, at any length.
@@ -93,9 +97,10 @@ func TestIsCycleKeepsUniqueURLs(t *testing.T) {
 	}
 }
 
-// The randomized urls of a small alphabet repeat short pieces by chance, so
-// they exercise the counting: a url comes out a cycle exactly when some eleven
-// byte window occurs MaxSequenceCount times.
+// The randomized urls of a small alphabet repeat short pieces by chance, and
+// the ones built from a repeated block repeat it a random number of times, so
+// they exercise both the window count and the block check against a reference
+// that uses neither the rolling hash nor the period the scan picks.
 func TestIsCycleMatchesWindowCount(t *testing.T) {
 	filter, err := NewSimple()
 	require.NoError(t, err)
@@ -103,23 +108,55 @@ func TestIsCycleMatchesWindowCount(t *testing.T) {
 
 	random := rand.New(rand.NewSource(11))
 	alphabets := []string{"ab", "abc", "ab/", "abcdefghij", "0123456789abcdef"}
-	for i := 0; i < 300; i++ {
-		alphabet := alphabets[random.Intn(len(alphabets))]
-		size := 20 + random.Intn(400)
+	randomString := func(alphabet string, size int) string {
 		var b strings.Builder
 		for b.Len() < size {
 			b.WriteByte(alphabet[random.Intn(len(alphabet))])
 		}
-		url := b.String()
-		require.Equal(t, windowCountReference(url), filter.IsCycle(url), "url %q", url)
+		return b.String()
+	}
+	for i := 0; i < 600; i++ {
+		alphabet := alphabets[random.Intn(len(alphabets))]
+		url := randomString(alphabet, 20+random.Intn(400))
+		if i%2 == 1 {
+			block := randomString(alphabet, 1+random.Intn(30))
+			url = randomString(alphabet, random.Intn(20)) +
+				strings.Repeat(block, 5+random.Intn(20)) +
+				randomString(alphabet, random.Intn(20))
+		}
+		require.Equal(t, cycleReference(url), filter.IsCycle(url), "url %q", url)
 	}
 }
 
-// windowCountReference counts the windows of the url without the rolling hash.
-func windowCountReference(url string) bool {
+// cycleReference is IsCycle written plainly: a block repeated back to back, or
+// the longest repeating sequence check on a url short enough for it.
+func cycleReference(url string) bool {
 	if len(url) > MaxChromeURLLength {
 		return true
 	}
+	for period := 1; period < len(url); period++ {
+		run := 0
+		for i := period; i < len(url); i++ {
+			if url[i] != url[i-period] {
+				run = 0
+				continue
+			}
+			run++
+			if run >= cycleGramLength && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
+				return true
+			}
+		}
+	}
+	if len(url) > maxSequenceScanLength {
+		return false
+	}
+	sequence := stringsutil.LongestRepeatingSequence(url)
+	return sequence.Count >= MaxSequenceCount && len(sequence.Sequence) > MinSequenceLength
+}
+
+// windowCountReference counts the disjoint windows of the url without the
+// rolling hash.
+func windowCountReference(url string) bool {
 	counts := make(map[string]int)
 	ends := make(map[string]int)
 	for i := 0; i+cycleGramLength <= len(url); i++ {
@@ -169,6 +206,53 @@ func TestIsCycleKeepsRunsOfOneByte(t *testing.T) {
 	} {
 		require.False(t, filter.IsCycle(url), "url %q", url)
 	}
+}
+
+// A parameter named again with a new value each time is a filter or a list of
+// ids, not a loop: the values break the repeat. These are crawled as before.
+func TestIsCycleKeepsRepeatedParameters(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	colours := []string{"red", "blue", "green", "black", "white", "yellow", "purple", "orange", "brown", "grey"}
+	var colour, category, product, facet strings.Builder
+	colour.WriteString("https://shop.example.com/s?q=shoes")
+	category.WriteString("https://shop.example.com/c?x=1")
+	product.WriteString("https://example.com/list?")
+	facet.WriteString("https://shop.example.com/c?")
+	for i := 0; i < 10; i++ {
+		fmt.Fprintf(&colour, "&color%%5B%%5D=%s", colours[i])
+		fmt.Fprintf(&category, "&category_id=%d", i+1)
+		fmt.Fprintf(&product, "product_id=%d&", 100+i)
+		fmt.Fprintf(&facet, "&filter[category]=%d", i+1)
+	}
+	for _, url := range []string{colour.String(), category.String(), product.String(), facet.String()} {
+		require.False(t, filter.IsCycle(url), "url %q", url)
+	}
+}
+
+// The window count agrees with a plain count of disjoint windows.
+func TestHasRepeatedGramMatchesWindowCount(t *testing.T) {
+	random := rand.New(rand.NewSource(13))
+	for i := 0; i < 300; i++ {
+		var b strings.Builder
+		size := 20 + random.Intn(400)
+		for b.Len() < size {
+			b.WriteByte("ab/"[random.Intn(3)])
+		}
+		require.Equal(t, windowCountReference(b.String()), hasRepeatedGram(b.String()), "url %q", b.String())
+	}
+}
+
+func TestRepeatsBlock(t *testing.T) {
+	require.True(t, repeatsBlock(strings.Repeat("abcdefghijk", MaxSequenceCount)))
+	require.False(t, repeatsBlock(strings.Repeat("abcdefghijk", MaxSequenceCount-1)))
+	// a block with a run of one byte inside it: the run hides the period in the
+	// first copy, so the repeat is counted from the second
+	require.True(t, repeatsBlock("x"+strings.Repeat("aaaaaaaaaaaaab/", MaxSequenceCount+1)))
+	// the same piece with a counter after it repeats no block
+	require.False(t, repeatsBlock(strings.TrimPrefix(countedURL(12), "https://example.com/")))
 }
 
 // The urls the crawl meets are mostly not cycles, and the check runs on every

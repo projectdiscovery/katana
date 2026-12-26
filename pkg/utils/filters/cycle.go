@@ -17,31 +17,46 @@ const cycleGramBase uint64 = 1099511628211
 // again, and the table stays a few megabytes.
 const maxCycleWindows = 1 << 16
 
-// gramCount is how often a window occurs without overlap, and where the last
-// counted occurrence ends.
+// gramCount is how often a window occurs without overlap, where the last
+// counted occurrence ends, and where the latest occurrence starts.
 type gramCount struct {
 	count int
 	end   int
+	last  int
 }
 
 // hasRepeatedGram reports whether s holds some window of cycleGramLength bytes
 // at least MaxSequenceCount times, counting only occurrences that do not
 // overlap.
+func hasRepeatedGram(s string) bool {
+	_, repeated := scanGrams(s)
+	return repeated
+}
+
+// repeatsBlock reports whether s repeats one block back to back at least
+// MaxSequenceCount times, the block or the repeated part at least
+// cycleGramLength bytes long.
+func repeatsBlock(s string) bool {
+	block, _ := scanGrams(s)
+	return block
+}
+
+// scanGrams makes one pass over s and reports both repeatsBlock and
+// hasRepeatedGram.
 //
-// This is the cycle test. A url that keeps finding new pages builds a path or a
-// query by repeating a piece: the same directory over and over, or the same
-// link with a counter appended. Both shapes repeat a window of this length at
-// least MaxSequenceCount times, the second one with the counter after it, so
-// counting windows finds them in one pass over the url instead of comparing
-// every pair of positions.
+// A url that keeps following the same link repeats one block: the same
+// directory over and over. Its windows recur at the period of the block, so
+// once a window recurs the scan compares each byte with the byte one period
+// back, and the run of equal bytes is the repeated part. A repeated parameter
+// name with a different value each time does not repeat a block: the values
+// break the run.
 //
 // The windows are counted by a rolling hash, so a collision can report a repeat
-// the url does not have. The window length is eleven bytes and the limit is ten
-// occurrences, which a collision inside one url would have to reach: a url that
-// trips it holds at least ten copies of an eleven byte piece either way.
-func hasRepeatedGram(s string) bool {
+// the url does not have. A period is taken only after the bytes of the window
+// match, so a collision does not start a run.
+func scanGrams(s string) (block, repeated bool) {
 	if len(s) < cycleGramLength {
-		return false
+		return false, false
 	}
 
 	// the weight of the byte leaving the window on each step, base^(L-1)
@@ -63,21 +78,44 @@ func hasRepeatedGram(s string) bool {
 	// occurrence of the same window, so a run of one byte is not ten copies
 	counts := make(map[uint64]gramCount, windowCount)
 	counts[hash] = gramCount{count: 1, end: cycleGramLength - 1}
+	// period is the distance of the block being followed and run the bytes in a
+	// row that equal the byte one period back
+	period, run := 0, 0
 	for i := cycleGramLength; i < len(s); i++ {
 		hash = (hash-uint64(s[i-cycleGramLength])*highPower)*cycleGramBase + uint64(s[i])
-		seen, counted := counts[hash]
-		if !counted && len(counts) >= maxCycleWindows {
+		start := i - cycleGramLength + 1
+		if period > 0 && s[i] == s[i-period] {
+			run++
+		} else {
+			period, run = 0, 0
+		}
+
+		seen, known := counts[hash]
+		if known {
+			if period == 0 {
+				distance := start - seen.last
+				if s[start:i+1] == s[start-distance:i+1-distance] {
+					period, run = distance, cycleGramLength
+				}
+			}
+			if i-seen.end >= cycleGramLength {
+				seen.count++
+				seen.end = i
+				if seen.count >= MaxSequenceCount {
+					repeated = true
+				}
+			}
+		} else {
+			seen = gramCount{count: 1, end: i}
+		}
+		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
+			return true, true
+		}
+		if !known && len(counts) >= maxCycleWindows {
 			continue
 		}
-		if counted && i-seen.end < cycleGramLength {
-			continue
-		}
-		seen.count++
-		if seen.count >= MaxSequenceCount {
-			return true
-		}
-		seen.end = i
+		seen.last = start
 		counts[hash] = seen
 	}
-	return false
+	return false, repeated
 }

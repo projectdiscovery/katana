@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/hmap/store/hybrid"
+	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 const (
@@ -15,6 +16,10 @@ const (
 	MinSequenceLength = 10
 	MaxSequenceCount  = 10
 )
+
+// maxSequenceScanLength bounds the url handed to the longest repeating
+// sequence scan, which is quadratic in the url: about ten milliseconds here.
+const maxSequenceScanLength = 4096
 
 // Simple is a simple unique URL filter.
 //
@@ -84,5 +89,18 @@ func (s *Simple) IsCycle(url string) bool {
 		return true
 	}
 
-	return hasRepeatedGram(url)
+	block, repeated := scanGrams(url)
+	if block {
+		return true
+	}
+	// any other url is a cycle by the longest repeating sequence: a sequence
+	// longer than MinSequenceLength found MaxSequenceCount times. Such a url
+	// holds that many disjoint copies of one window, so the window count rules
+	// out most urls without the scan, which is quadratic and so runs only up to
+	// the length the crawler bounded it to before.
+	if !repeated || len(url) > maxSequenceScanLength {
+		return false
+	}
+	sequence := stringsutil.LongestRepeatingSequence(url)
+	return sequence.Count >= MaxSequenceCount && len(sequence.Sequence) > MinSequenceLength
 }
