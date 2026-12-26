@@ -25,7 +25,10 @@ func TestSPARoutesCollect(t *testing.T) {
 	routes.collect(result("https://app.example/bundle", "text/javascript; charset=utf-8", `[{path:"b",component:B},{path:"c",component:C}]`), inScope)
 	routes.collect(result("https://cdn.other.example/main.js", "application/javascript", `[{path:"foreign",component:F}]`), inScope)
 	routes.collect(result("https://app.example/", "text/html", `<script>[{path:"inline",component:I}]</script>`), inScope)
-	require.Equal(t, []string{"a", "b", "b", "c"}, routes.drain(), "routes come from in-scope scripts")
+	gotRoutes, gotScripts := routes.drainWithScripts()
+	require.Equal(t, []string{"a", "b", "b", "c"}, gotRoutes, "routes come from in-scope scripts")
+	require.Equal(t, []string{"https://app.example/main.js", "https://app.example/main.js", "https://app.example/bundle", "https://app.example/bundle"}, gotScripts,
+		"each route keeps the script that declared it")
 	require.Empty(t, routes.drain())
 
 	routes.collect(result("https://app.example/main.js", "", config), inScope)
@@ -59,6 +62,39 @@ func TestRouterBase(t *testing.T) {
 		"the script that shares the most with the page names the base")
 	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/app/", []string{"https://cdn.example/app/main.js"}, hidden),
 		"a script on another host says nothing of the page's base")
+	require.Equal(t, "https://app.example/admin/", routerBase("https://app.example/admin/", "https://app.example/app/users/42", bundle, hidden),
+		"a base element wins over a script-derived base")
+
+	// routes from a root-hosted script next to a subpath bundle keep the root
+	var mixed spaRoutes
+	require.Equal(t, []string{"https://app.example/app/hidden", "https://app.example/settings"},
+		inputsOf(mixed.actionsByScript(false, nil,
+			[]string{"hidden", "settings"},
+			[]string{"https://app.example/app/assets/index.js", "https://app.example/shared.js"},
+			"https://app.example/app/users/42", "")),
+		"each route resolves against the base of the script that declared it")
+
+	// a page inside the bundle's own folder still resolves under the app base
+	assetsBundle := []string{"https://app.example/app/assets/index.js"}
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/assets/", assetsBundle, hidden))
+	require.Equal(t, "https://app.example/app/", routerBase("", "https://app.example/app/assets/users/42", assetsBundle, hidden))
+	var assetsApp spaRoutes
+	require.Equal(t, []string{"https://app.example/app/hidden", "https://app.example/app/assets"},
+		inputsOf(assetsApp.actions(false, nil, []string{"hidden", "assets"}, "https://app.example/app/assets/",
+			routerBase("", "https://app.example/app/assets/", assetsBundle, []string{"hidden", "assets"}))))
+	require.Equal(t, "https://app.example/app/assets/", routerBase("", "https://app.example/app/assets/users/42",
+		[]string{"https://app.example/app/assets/assets/index.js"}, hidden),
+		"a subpath named assets keeps its base when the bundle sits one folder deeper")
+
+	// percent-encoded folders keep their escaping when the base is built
+	encodedPage := "https://app.example/sale/100%25-off/products"
+	encodedBundle := []string{"https://app.example/sale/100%25-off/assets/main.js"}
+	require.Equal(t, "https://app.example/sale/100%25-off/", routerBase("", encodedPage, encodedBundle, hidden))
+	var escaped spaRoutes
+	require.Equal(t, []string{"https://app.example/sale/100%25-off/hidden"},
+		inputsOf(escaped.actions(false, nil, hidden, encodedPage, routerBase("", encodedPage, encodedBundle, hidden))))
+	require.Equal(t, "https://app.example/team%23one/", routerBase("", "https://app.example/team%23one/",
+		[]string{"https://app.example/team%23one/main.js"}, hidden))
 
 	// an app at the root whose bundle sits in a folder named like its routes
 	rootBundle := []string{"https://app.example/admin/main.js"}

@@ -50,7 +50,9 @@ func (r *spaRoutes) collect(result *output.Result, inScope func(string) bool) {
 		return
 	}
 	r.pending = append(r.pending, routes...)
-	r.pendingScripts = append(r.pendingScripts, result.Request.URL)
+	for range routes {
+		r.pendingScripts = append(r.pendingScripts, result.Request.URL)
+	}
 }
 
 // newTarget records target and reports whether it was not queued before.
@@ -72,7 +74,8 @@ func (r *spaRoutes) drain() []string {
 	return routes
 }
 
-// drainWithScripts takes the pending routes and the scripts they came from.
+// drainWithScripts takes the pending routes and, for each route, the script
+// that declared it.
 func (r *spaRoutes) drainWithScripts() ([]string, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -118,7 +121,38 @@ func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL stri
 	if value, err := browserPage.Eval(`() => document.querySelector('base[href]') ? document.baseURI : ''`); err == nil {
 		baseElement = value.Value.Str()
 	}
-	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, routerBase(baseElement, pageURL, scripts, routes))
+	return c.spaRoutes.actionsByScript(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, scripts, pageURL, baseElement)
+}
+
+// actionsByScript resolves each script's routes against the base that script
+// implies, so a root-hosted script next to a subpath bundle keeps its routes
+// at the site root.
+func (r *spaRoutes) actionsByScript(allowDestructive bool, inScope func(string) bool, routes, scripts []string, pageURL, baseElement string) []*types.Action {
+	type routeGroup struct {
+		script string
+		routes []string
+	}
+	var groups []routeGroup
+	index := make(map[string]int)
+	for i, route := range routes {
+		script := ""
+		if i < len(scripts) {
+			script = scripts[i]
+		}
+		at, ok := index[script]
+		if !ok {
+			at = len(groups)
+			index[script] = at
+			groups = append(groups, routeGroup{script: script})
+		}
+		groups[at].routes = append(groups[at].routes, route)
+	}
+	var actions []*types.Action
+	for _, group := range groups {
+		base := routerBase(baseElement, pageURL, []string{group.script}, group.routes)
+		actions = append(actions, r.actions(allowDestructive, inScope, group.routes, pageURL, base)...)
+	}
+	return actions
 }
 
 // routerBase is the URL a history router's paths start from: the <base>
@@ -135,17 +169,22 @@ func routerBase(baseElement, pageURL string, scripts, routes []string) string {
 	if err != nil {
 		return pageURL
 	}
-	pageDirs := strings.Split(strings.Trim(page.Path, "/"), "/")
+	pageDirs := strings.Split(strings.Trim(page.EscapedPath(), "/"), "/")
 	shared := 0
 	for _, script := range scripts {
 		parsed, err := url.Parse(script)
 		if err != nil || parsed.Scheme != page.Scheme || parsed.Host != page.Host {
 			continue
 		}
-		scriptDirs := strings.Split(strings.Trim(path.Dir(parsed.Path), "/"), "/")
+		scriptDirs := strings.Split(strings.Trim(path.Dir(parsed.EscapedPath()), "/"), "/")
 		n := 0
 		for n < len(pageDirs) && n < len(scriptDirs) && pageDirs[n] != "" && pageDirs[n] == scriptDirs[n] {
 			n++
+		}
+		// a page inside the bundle's own folder (for example /app/assets/
+		// with /app/assets/index.js) names the asset folder, not the app base
+		if n > 1 && n == len(scriptDirs) {
+			n--
 		}
 		shared = max(shared, n)
 	}
