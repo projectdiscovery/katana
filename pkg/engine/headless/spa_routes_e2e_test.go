@@ -142,5 +142,6 @@ func TestE2E_Crawl_VisitsSPARouterRoutes(t *testing.T) {
 		}, "/app/users/42")
 		require.Positive(t, hits["/api/app/hidden"], "route /hidden was never visited under the app's subpath, hits=%v", hits)
 		require.Zero(t, hits["/api/hidden"], "route /hidden was resolved against the origin")
+		require.Zero(t, hits["/hidden"], "the rejected origin route was still loaded, hits=%v", hits)
 	})
 }

@@ -51,6 +51,11 @@ func TestRouterBase(t *testing.T) {
 	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", []string{"https://app.example/app.js"}, hidden), "without <base> a route is absolute")
 	require.Equal(t, "https://app.example/", routerBase("", "https://app.example/users/42", nil, hidden))
 	require.Equal(t, "https://app.example/app/", routerBase("https://app.example/app/", "https://app.example/app/users/42", nil, hidden))
+	var rootPage spaRoutes
+	require.Equal(t, []string{"https://app.example/hidden"},
+		inputsOf(rootPage.actions(false, nil, hidden, "https://app.example/",
+			routerBase("", "https://app.example/", []string{"https://app.example/app.js"}, hidden))),
+		"a root page with a script keeps the origin")
 
 	// an app built for a subpath serves its bundle there, with no <base>
 	bundle := []string{"https://app.example/app/assets/index-1a2b.js"}
