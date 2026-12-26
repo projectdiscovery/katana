@@ -94,8 +94,8 @@ func classify(method, pathLower, reqCT, respCT, soapAction string) string {
 		return "graphql"
 	}
 
-	isJSON := containsAny(reqCT, "application/json") || containsAny(respCT, "application/json")
-	isXML := containsAny(reqCT, "application/xml") || containsAny(respCT, "application/xml")
+	isJSON := isJSONMediaType(reqCT) || isJSONMediaType(respCT)
+	isXML := isXMLMediaType(reqCT) || isXMLMediaType(respCT)
 	isForm := containsAny(reqCT, "application/x-www-form-urlencoded") || containsAny(reqCT, "multipart/form-data")
 
 	apiPath := matchesAPIPath(pathLower)
@@ -113,20 +113,36 @@ func classify(method, pathLower, reqCT, respCT, soapAction string) string {
 	return ""
 }
 
-// apiPathSegments are substrings whose presence in the URL path strongly
-// suggests an API endpoint. Kept intentionally generous; the classifier still
-// requires a structured content-type or a mutating verb to actually return
-// "rest", so individual false positives don't surface as endpoints on their
-// own.
+// apiPathSegments are the path segments whose presence suggests an API
+// endpoint. A segment is compared whole, so "/api" and "/api/" are the same
+// endpoint and a word that merely starts with "api" is not one. Kept
+// intentionally generous; the classifier still requires a structured
+// content-type or a mutating verb to return "rest".
 var apiPathSegments = []string{
-	"/api/", "/v1/", "/v2/", "/v3/", "/rest/", "/rpc/",
-	"/jsonrpc", "/.well-known/", "/oauth/", "/openapi",
+	"api", "v1", "v2", "v3", "rest", "rpc", "oauth",
+}
+
+// apiPathSegmentPrefixes are the starts of a segment that mark an API path,
+// such as "jsonrpc" in "jsonrpc.php" or ".well-known" in
+// ".well-known/openid-configuration".
+var apiPathSegmentPrefixes = []string{
+	"jsonrpc", ".well-known", "openapi",
 }
 
 func matchesAPIPath(pathLower string) bool {
-	for _, seg := range apiPathSegments {
-		if strings.Contains(pathLower, seg) {
-			return true
+	for _, seg := range strings.Split(pathLower, "/") {
+		if seg == "" {
+			continue
+		}
+		for _, name := range apiPathSegments {
+			if seg == name {
+				return true
+			}
+		}
+		for _, prefix := range apiPathSegmentPrefixes {
+			if strings.HasPrefix(seg, prefix) {
+				return true
+			}
 		}
 	}
 	return false
@@ -156,6 +172,31 @@ func containsAny(haystack, needle string) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(haystack), needle)
+}
+
+// isJSONMediaType reports whether a content type is JSON. The structured
+// suffixes count: application/problem+json and application/vnd.api+json are
+// JSON documents whose media type names their format.
+func isJSONMediaType(contentType string) bool {
+	return containsAny(contentType, "application/json") || hasMediaTypeSuffix(contentType, "+json")
+}
+
+// isXMLMediaType reports whether a content type is XML, with the same rule for
+// the structured suffixes as isJSONMediaType.
+func isXMLMediaType(contentType string) bool {
+	return containsAny(contentType, "application/xml") ||
+		containsAny(contentType, "text/xml") ||
+		hasMediaTypeSuffix(contentType, "+xml")
+}
+
+// hasMediaTypeSuffix reports whether the media type of a Content-Type header
+// ends with suffix, ignoring its parameters.
+func hasMediaTypeSuffix(contentType, suffix string) bool {
+	if contentType == "" {
+		return false
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(mediaType)), suffix)
 }
 
 func primaryContentType(respCT, reqCT string) string {
@@ -189,8 +230,11 @@ func authScheme(authHeader string) string {
 }
 
 // paramNames returns the deduplicated names of query parameters in first-seen
-// order. Dedup is intentionally case-sensitive: "Q" and "q" are kept as two
-// names because most APIs treat parameter casing as significant.
+// order. A name is reported decoded, the way the client wrote it: "filter%5B"
+// is the parameter "filter[", and the two spellings of a space, "+" and "%20",
+// are one name. A name that does not decode is kept as it arrived. Dedup is
+// intentionally case-sensitive: "Q" and "q" are kept as two names because most
+// APIs treat parameter casing as significant.
 func paramNames(rawQuery string) []string {
 	if rawQuery == "" {
 		return nil
@@ -207,6 +251,9 @@ func paramNames(rawQuery string) []string {
 		}
 		if name == "" {
 			continue
+		}
+		if decoded, err := url.QueryUnescape(name); err == nil {
+			name = decoded
 		}
 		if _, ok := seen[name]; ok {
 			continue
