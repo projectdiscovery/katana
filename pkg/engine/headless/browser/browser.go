@@ -386,8 +386,7 @@ type BrowserPage struct {
 	pageMu         sync.RWMutex
 	closeOnce      sync.Once
 	events         sync.WaitGroup
-	cbMu           sync.Mutex
-	cbTail         chan struct{}
+	ordered        orderedRunner
 	Browser        *rod.Browser
 	cancel         context.CancelFunc
 	userDataDir    string
@@ -1002,38 +1001,20 @@ func (b *BrowserPage) newNavigationResponse(httpresp *http.Response, body []byte
 	}
 }
 
-// observeWithoutBody reports an exchange whose body is not read (redirects,
-// failures) to the traffic callback.
 // runOrdered runs prepare on its own goroutine, then the function it returns
-// once the callbacks of every earlier call have finished. The goroutine counts
+// in pause order, one at a time (see orderedRunner). The goroutine counts
 // toward WaitEvents.
 func (b *BrowserPage) runOrdered(prepare func() func()) {
-	b.cbMu.Lock()
-	prev := b.cbTail
-	mine := make(chan struct{})
-	b.cbTail = mine
-	b.cbMu.Unlock()
-
 	b.events.Add(1)
 	if b.launcher != nil {
 		b.launcher.events.Add(1)
 	}
-	go func() {
-		defer func() {
-			close(mine)
-			b.events.Done()
-			if b.launcher != nil {
-				b.launcher.events.Done()
-			}
-		}()
-		run := prepare()
-		if prev != nil {
-			<-prev
+	b.ordered.submit(prepare, runEventLoop, func() {
+		b.events.Done()
+		if b.launcher != nil {
+			b.launcher.events.Done()
 		}
-		if run != nil {
-			runEventLoop(run)
-		}
-	}()
+	})
 }
 
 // reportBody hands a response whose body was captured to the callbacks.
@@ -1074,6 +1055,8 @@ func (b *BrowserPage) reportBody(e *proto.FetchRequestPaused, body []byte) {
 	}
 }
 
+// observeWithoutBody reports an exchange whose body is not read (redirects,
+// failures) to the traffic callback.
 func (b *BrowserPage) observeWithoutBody(e *proto.FetchRequestPaused) {
 	callback := b.launcher.opts.TrafficCallback
 	if callback == nil {
