@@ -42,7 +42,7 @@ func TestRedirect_CustomHeaders_KeptInScope(t *testing.T) {
 		return true
 	}
 
-	client, _, err := BuildHttpClient(dialer, options, nil, nil, nil, nil, scopeValidator)
+	client, _, err := BuildHttpClient(dialer, options, nil, nil, nil, scopeValidator)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest("GET", ts.URL+"/redirect", nil)
@@ -127,7 +127,7 @@ func TestRedirect_InScopeChain_StillFollowed(t *testing.T) {
 	require.NoError(t, err)
 
 	var callbacks atomic.Int32
-	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, func(*http.Response, int) { callbacks.Add(1) }, nil,
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, func(*http.Response, int) { callbacks.Add(1) }, nil, nil,
 		func(*url.URL) bool { return true })
 	require.NoError(t, err)
 

@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sync"
 	"testing"
+
+	"github.com/projectdiscovery/networkpolicy"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -261,4 +264,13 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 	// does not carry the websocket url over to a resumed run
 	_, active := q.Snapshot()
 	require.Empty(t, active)
+}
+
+// an exclusion written in a host's own script holds for the ASCII form the crawl
+// requests for it
+func TestValidateNetworkPolicyExcludesAnInternationalizedHost(t *testing.T) {
+	policy := &networkpolicy.NetworkPolicy{DenyRules: map[string]*regexp.Regexp{"idn": regexp.MustCompile(`例子\.中国`)}}
+
+	require.False(t, ValidateNetworkPolicy(policy, "https://xn--fsqu00a.xn--fiqs8s/x"))
+	require.True(t, ValidateNetworkPolicy(policy, "https://example.com/x"))
 }

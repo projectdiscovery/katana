@@ -35,6 +35,16 @@ func AsciiHostPort(hostport string) string {
 	return ascii + ":" + port
 }
 
+// UnicodeHostname returns host in the form its own script writes it, when it is
+// an ASCII name that has one, and unchanged when it is not or cannot be read.
+func UnicodeHostname(host string) string {
+	unicode, err := idna.Lookup.ToUnicode(host)
+	if err != nil {
+		return host
+	}
+	return unicode
+}
+
 // isASCIIString reports whether every byte of s is ASCII.
 func isASCIIString(s string) bool {
 	for i := 0; i < len(s); i++ {

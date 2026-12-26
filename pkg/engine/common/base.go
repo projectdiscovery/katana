@@ -344,6 +344,18 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			return false
 		}
 	}
+	// a host the crawl requests in its ASCII form is the same host as the name
+	// its own script writes, so an exclusion written that way holds for it
+	if unicode := navigation.UnicodeHostname(hostname); unicode != hostname {
+		if !np.Validate(unicode) {
+			return false
+		}
+		for _, rx := range np.DenyRules {
+			if rx.MatchString(unicode) {
+				return false
+			}
+		}
+	}
 	return true
 }
 
