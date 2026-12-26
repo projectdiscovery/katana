@@ -43,9 +43,28 @@ var segmentPatterns = []segmentPattern{
 	{regexp.MustCompile(`^\d+$`), "{num}", nil},
 }
 
+// isHexOrDash reports whether every byte of segment is a hex digit or a dash.
+func isHexOrDash(segment string) bool {
+	for i := 0; i < len(segment); i++ {
+		switch c := segment[i]; {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // normalizeSegment checks a single path segment against heuristic patterns.
 // Returns the placeholder if matched, or the original segment if no pattern matches.
 func normalizeSegment(segment string) (string, bool) {
+	// every pattern is made of hex digits and dashes, so a segment holding any
+	// other byte cannot match one. Most path segments are words, so this is the
+	// check that decides them, without running nine expressions over the
+	// segment.
+	if !isHexOrDash(segment) {
+		return segment, false
+	}
 	for _, p := range segmentPatterns {
 		if p.regex.MatchString(segment) {
 			if p.validate != nil && !p.validate(segment) {
@@ -113,7 +132,7 @@ func buildFingerprint(u *url.URL, path string) string {
 	b.WriteString(path)
 
 	if u.RawQuery != "" {
-		keys := sortedQueryKeys(u.Query())
+		keys := queryKeys(u.RawQuery)
 		if len(keys) > 0 {
 			b.WriteByte('?')
 			b.WriteString(strings.Join(keys, "&"))
@@ -123,12 +142,31 @@ func buildFingerprint(u *url.URL, path string) string {
 	return b.String()
 }
 
-// sortedQueryKeys extracts and sorts query parameter keys.
-func sortedQueryKeys(params url.Values) []string {
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
+// queryKeys returns the names of the parameters of a raw query, without
+// repeats and sorted. It reads the names off the raw query instead of going
+// through url.Values, which unescapes every value of every parameter to build
+// values the fingerprint never looks at.
+func queryKeys(rawQuery string) []string {
+	keys := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	for rawQuery != "" {
+		var pair string
+		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if pair == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(pair, "=")
+		if unescaped, err := url.QueryUnescape(name); err == nil {
+			name = unescaped
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		keys = append(keys, name)
 	}
-	sort.Strings(keys)
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
 	return keys
 }

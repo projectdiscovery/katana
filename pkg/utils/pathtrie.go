@@ -22,9 +22,31 @@ const DefaultMaxHosts = 10000
 // Host tracking is bounded by an LRU cache to prevent unbounded memory
 // growth during large crawls.
 type PathTrie struct {
-	mu        sync.Mutex
+	// locks are taken by the host a call fingerprints. A crawl walks one trie
+	// per host and every worker fingerprints the urls it discovers, so a single
+	// lock would put all of them in one queue; with a stripe per host the tries
+	// of two hosts are walked at the same time, and one host's trie is still
+	// walked by one caller at a time. The stripes are fixed in number, so the
+	// locks cost nothing per host.
+	locks     [lockStripes]sync.Mutex
+	// roots is the per-host trie cache, which is safe for concurrent use
 	roots     *lru.Cache[string, *trieNode]
 	threshold int
+}
+
+// lockStripes is the number of mutexes the trie keeps. A lock per host would be
+// a map that grows with every host a crawl meets, so a fixed set of stripes
+// keeps the memory bounded and still spreads the hosts of a crawl over them.
+const lockStripes = 64
+
+// lockFor returns the stripe of host, by an FNV-1a hash of the name.
+func (t *PathTrie) lockFor(host string) *sync.Mutex {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(host); i++ {
+		hash ^= uint32(host[i])
+		hash *= 16777619
+	}
+	return &t.locks[hash%lockStripes]
 }
 
 type trieNode struct {
@@ -50,8 +72,9 @@ func NewPathTrie(threshold int) *PathTrie {
 // a new slice where promoted positions are replaced with "{param}".
 // Non-promoted segments are registered in the trie for future cardinality tracking.
 func (t *PathTrie) Fingerprint(host string, segments []string) []string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	lock := t.lockFor(host)
+	lock.Lock()
+	defer lock.Unlock()
 
 	root, ok := t.roots.Get(host)
 	if !ok {
