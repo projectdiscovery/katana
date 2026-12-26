@@ -100,10 +100,14 @@ func (n Response) absoluteURL(path string, script bool) string {
 	if resolved == "" {
 		return ""
 	}
+	// the query encoding serializes the URL when it changes the query, and a
+	// serialization writes the host its own way, so the canonical form is taken
+	// again: a reference with a query that needed encoding and one with the same
+	// query already encoded are one URL
 	if script {
-		return EncodeQueryAsUTF8(resolved)
+		return CanonicalURL(EncodeQueryAsUTF8(resolved))
 	}
-	return EncodeQueryInCharset(resolved, n.Charset)
+	return CanonicalURL(EncodeQueryInCharset(resolved, n.Charset))
 }
 
 // ResolveReference returns reference resolved against base in the form a

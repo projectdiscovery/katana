@@ -119,3 +119,16 @@ func TestResolveReferenceKeepsNonSpecialSchemes(t *testing.T) {
 	require.Equal(t, "http://h/x", ResolveReference(base, "%2e%2e/../x"))
 	require.Equal(t, "http://h/x", ResolveReference(base, `%2e%2e\../x`))
 }
+
+// a reference whose query needed encoding and one whose query was already
+// encoded are one URL, host and all
+func TestScriptURLCanonicalAfterQueryEncoding(t *testing.T) {
+	base, err := url.Parse("http://İ.example/")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	require.Equal(t,
+		resp.ScriptURL("/x?q=%C3%A9"),
+		resp.ScriptURL("/x?q=é"),
+		"an encoded and a plain query name one URL")
+}

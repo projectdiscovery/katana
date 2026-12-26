@@ -53,6 +53,16 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return t.base.RoundTrip(req)
 }
 
+// redirectCredentials are the headers net/http does not forward to another host
+// on a redirect, listed here because this client decides the destination of a
+// hop after net/http has made that decision.
+var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
+
+// sameHostname reports whether two URLs name the same host, whatever the case.
+func sameHostname(a, b *url.URL) bool {
+	return a != nil && b != nil && strings.EqualFold(a.Hostname(), b.Hostname())
+}
+
 type ScopeValidator func(u *url.URL) bool
 
 // PageBudget is asked before the client follows a redirect. Returning false
@@ -119,6 +129,16 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 					if resolved := navigation.ResolveReference(via[len(via)-1].URL, location); resolved != "" {
 						if parsed, err := url.Parse(resolved); err == nil {
 							req.URL = parsed
+							// net/http decided which headers this hop carries
+							// before its destination was known, and a Location
+							// that reads as a path can name another host once its
+							// backslash is read as a slash: the credentials of the
+							// page that redirected are not sent there
+							if previous := via[len(via)-1].URL; previous != nil && !sameHostname(previous, req.URL) {
+								for _, name := range redirectCredentials {
+									req.Header.Del(name)
+								}
+							}
 						}
 					}
 				}

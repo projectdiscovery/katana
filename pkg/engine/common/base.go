@@ -1020,15 +1020,15 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	if err != nil || (inScope != nil && !inScope(next)) {
 		return found, nil, ""
 	}
-	// the client requests the hop in this form, which is the form the parsed
-	// request for it carries, so the key and the comparison both use it:
-	// reportFollowedRedirects looks the hop up by the URL the client asked for
-	key = resolved
+	// the key is the URL the client asks for as it serializes it, which is what
+	// reportFollowedRedirects looks up: a host that is not ASCII is written
+	// escaped there, while the resolved form keeps the name as it was read
+	key = next.String()
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if navigation.CanonicalURL(nr.URL) != key || len(nr.CustomFields) > 0 {
+		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr

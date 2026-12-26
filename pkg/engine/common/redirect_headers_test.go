@@ -162,3 +162,38 @@ func TestRedirect_NoScopeValidator_Followed(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode, "without a scope check (-ns) redirects are followed")
 }
+
+// a Location that reads as a path but names another host once its backslash is
+// read as a slash does not carry the credentials of the page that redirected
+func TestRedirectDropsCredentialsWhenTheResolvedHostChanges(t *testing.T) {
+	var seen atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			seen.Store(true)
+		}
+		_, _ = w.Write([]byte("other"))
+	}))
+	defer other.Close()
+	// the same listener under another name, so the resolved hop names another
+	// host: the hostname is what the credentials policy is decided on
+	otherHost := "localhost:" + strings.TrimPrefix(other.URL, "http://127.0.0.1:")
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, `/\`+otherHost+"/x", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	req, err := retryablehttp.NewRequest(http.MethodGet, origin.URL+"/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.False(t, seen.Load(), "credentials reached another host")
+}
