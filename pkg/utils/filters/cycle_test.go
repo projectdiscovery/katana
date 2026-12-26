@@ -188,8 +188,10 @@ func TestHasRepeatedGram(t *testing.T) {
 	require.False(t, hasRepeatedGram(strings.Repeat("0", 40)))
 	require.False(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength-1)))
 	require.True(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength)))
-	// a block shorter than a window still repeats it without overlap
-	require.True(t, hasRepeatedGram(strings.Repeat("abc/", 40)))
+	// a block shorter than a window repeats itself without overlap, which is the
+	// block result, not a window counted ten times
+	require.True(t, repeatsBlock(strings.Repeat("abc/", 40)))
+	require.False(t, hasRepeatedGram(strings.Repeat("abc/", 40)))
 }
 
 // A run of one byte is not a loop: an all-zero address or a padded id repeats
@@ -333,4 +335,27 @@ func BenchmarkIsCycleUnique1M(b *testing.B) {
 			b.Fatal("url reported as a cycle")
 		}
 	}
+}
+
+// a block that repeats from the start of the path is a cycle at exactly the
+// number of copies it needs, even when the block holds a short repeat of its
+// own that starts the scan's run before the block period is known
+func TestIsCycleCountsAnExactNumberOfCopies(t *testing.T) {
+	var block strings.Builder
+	block.WriteString(strings.Repeat("a", 13))
+	for i := 0; i < 128; i++ {
+		block.WriteString(fmt.Sprintf("%03x/", i))
+	}
+	url := "https://example.com/x" + strings.Repeat(block.String(), MaxSequenceCount)
+
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	require.True(t, filter.IsCycle(url), "a url repeating one block exactly %d times is a cycle", MaxSequenceCount)
+}
+
+// the block result stands on its own: a window that recurs at the period of a
+// block is not a window counted ten times without overlap
+func TestHasRepeatedGramDoesNotFollowABlockResult(t *testing.T) {
+	require.True(t, repeatsBlock(strings.Repeat("abc", 37)))
+	require.False(t, hasRepeatedGram(strings.Repeat("abc", 37)))
 }

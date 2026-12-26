@@ -96,6 +96,15 @@ func scanGrams(s string) (block, repeated bool) {
 				distance := start - seen.last
 				if s[start:i+1] == s[start-distance:i+1-distance] {
 					period, run = distance, cycleGramLength
+					// the bytes before the window that already equal the byte one
+					// period back are part of the run. Adopting a period in the
+					// middle of a block that repeats from the start would otherwise
+					// throw them away, and a url holding exactly the number of
+					// copies a cycle needs would end one period short of it.
+					limit := MaxSequenceCount * max(period, cycleGramLength)
+					for k := start - 1; k-distance >= 0 && run < limit && s[k] == s[k-distance]; k-- {
+						run++
+					}
 				}
 			}
 			if i-seen.end >= cycleGramLength {
@@ -109,7 +118,9 @@ func scanGrams(s string) (block, repeated bool) {
 			seen = gramCount{count: 1, end: i}
 		}
 		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
-			return true, true
+			// the block result stands on its own: no window has been counted as
+			// many times as a repeated gram needs, so that result is unchanged
+			return true, repeated
 		}
 		if !known && len(counts) >= maxCycleWindows {
 			continue
