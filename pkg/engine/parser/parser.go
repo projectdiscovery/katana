@@ -101,10 +101,18 @@ func NewResponseParser() *Parser {
 
 // parseResponse runs the response parsers on the navigation response
 func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	return p.parseResponse(resp, 0)
+}
+
+// parseResponse parses one document, and the inline documents its iframes carry
+// in srcdoc, which nest up to maxSrcDocNesting deep.
+func (p *Parser) parseResponse(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
 	resp = withDocumentBase(resp)
 	for _, parser := range *p {
 		switch {
-		case parser.parserType == headerParser && resp.Resp != nil:
+		// the header parsers describe the response itself, and an inline
+		// document has no response of its own: it is carried by the page's
+		case parser.parserType == headerParser && resp.Resp != nil && srcDocDepth == 0:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		case parser.parserType == bodyParser && resp.Reader != nil:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
@@ -112,6 +120,46 @@ func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		}
 	}
+	return append(navigationRequests, p.parseSrcDocFrames(resp, srcDocDepth)...)
+}
+
+// maxSrcDocNesting bounds how deep the inline documents of iframes are read.
+// An srcdoc attribute holds a whole HTML document, which can hold an iframe
+// with an srcdoc of its own; the limit stops a page that nests them.
+const maxSrcDocNesting = 5
+
+// parseSrcDocFrames reads the links of the inline documents that iframes carry
+// in their srcdoc attribute. The attribute is a document, not a reference: it
+// used to be handed to the endpoint expressions as if it were a script, so a
+// link such as <a href="/admin"> or an image at logo.png was missed, and a path
+// with a dot in its last segment came back cut at the dot.
+func (p *Parser) parseSrcDocFrames(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
+	if srcDocDepth >= maxSrcDocNesting || resp == nil || resp.Reader == nil || resp.Resp == nil || resp.Resp.Request == nil {
+		return nil
+	}
+	resp.Reader.Find("iframe[srcdoc]").Each(func(i int, item *goquery.Selection) {
+		srcDoc, ok := item.Attr("srcdoc")
+		if !ok || strings.TrimSpace(srcDoc) == "" {
+			return
+		}
+		reader, err := goquery.NewDocumentFromReader(strings.NewReader(srcDoc))
+		if err != nil {
+			return
+		}
+		// an inline document has no url of its own: its references resolve
+		// against the page that carries it, exactly as they do in a browser, and
+		// a <base> of its own resolves against that page's base
+		inline := *resp
+		inline.Reader = reader
+		inline.Body = srcDoc
+		if base := srcDocBase(resp, reader); base != nil {
+			ctx := context.WithValue(inline.Resp.Request.Context(), documentBaseKey{}, base)
+			httpResp := *inline.Resp
+			httpResp.Request = inline.Resp.Request.WithContext(ctx)
+			inline.Resp = &httpResp
+		}
+		navigationRequests = append(navigationRequests, p.parseResponse(&inline, srcDocDepth+1)...)
+	})
 	return
 }
 
@@ -148,6 +196,12 @@ type documentBaseKey struct{}
 // document base URL, so it is found once per parse rather than per reference.
 func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Reader == nil {
+		return resp
+	}
+	// a document read inside another one, such as the srcdoc of an iframe, has
+	// no base of its own: it resolves against the base of the page that carries
+	// it, which is already in the context
+	if _, ok := resp.Resp.Request.Context().Value(documentBaseKey{}).(*url.URL); ok {
 		return resp
 	}
 	ctx := context.WithValue(resp.Resp.Request.Context(), documentBaseKey{}, findDocumentBase(resp))
@@ -188,6 +242,32 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 		return base
 	}
 	return requestURL
+}
+
+// srcDocBase returns the base the references of an inline document resolve
+// against: its own <base> resolved against the base of the page that carries it,
+// or that page's base when it has none.
+func srcDocBase(parent *navigation.Response, reader *goquery.Document) *url.URL {
+	inherited := documentBase(parent)
+	if reader == nil {
+		return inherited
+	}
+	for _, node := range reader.Nodes {
+		href, ok := firstBaseHref(node)
+		if !ok {
+			continue
+		}
+		reference, err := url.Parse(href)
+		if err != nil {
+			return inherited
+		}
+		base := inherited.ResolveReference(reference)
+		if base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
+			return inherited
+		}
+		return base
+	}
+	return inherited
 }
 
 // firstBaseHref returns the href of the first HTML <base> element with one,
@@ -456,13 +536,6 @@ func bodyIframeTagParser(resp *navigation.Response) (navigationRequests []*navig
 		src, ok := item.Attr("src")
 		if ok && src != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(src, "iframe", "src", resp))
-		}
-		srcDoc, ok := item.Attr("srcdoc")
-		if ok && srcDoc != "" {
-			endpoints := utils.ExtractRelativeEndpoints(srcDoc)
-			for _, item := range endpoints {
-				navigationRequests = append(navigationRequests, newDocumentRequest(item, "iframe", "srcdoc", resp))
-			}
 		}
 	})
 	return
