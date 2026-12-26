@@ -1017,18 +1017,38 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 		return found, nil, ""
 	}
 	next.Fragment = ""
-	key = next.String()
+	// the client requests the hop with an internationalized host in its ASCII
+	// form, so the key is that form: reportFollowedRedirects looks the hop up by
+	// the URL the client asked for
+	key = requestedURL(next.String())
+	// the request the parser built carries the host in the form a resolver is
+	// asked for, while the client follows the one the header names, so the two
+	// are compared in that form. The key itself stays as the client asks for it,
+	// since reportFollowedRedirects looks it up by the client's URL.
+	requestedKey := key
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		if requestedURL(nr.URL) != requestedKey || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
 		}
 	}
 	return kept, target, key
+}
+
+// requestedURL returns rawURL with an internationalized host written in the
+// ASCII form a resolver is asked for, and without a fragment.
+func requestedURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	parsed.Fragment = ""
+	parsed.Host = navigation.AsciiHostPort(parsed.Host)
+	return parsed.String()
 }
 
 // reportFollowedRedirects reports the targets the http client followed redirects

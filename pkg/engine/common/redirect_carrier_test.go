@@ -31,3 +31,21 @@ func TestSplitFollowedRedirectKeepsACarrierWithCustomFields(t *testing.T) {
 	require.Equal(t, location, target)
 	require.Equal(t, []*navigation.Request{carrier}, kept)
 }
+
+// a Location naming an internationalized host is the request the client
+// follows, even though the parsed request for it carries the ASCII form
+func TestSplitFollowedRedirectMatchesAnInternationalizedTarget(t *testing.T) {
+	base, err := url.Parse("https://example.com/a")
+	require.NoError(t, err)
+	resp := &http.Response{
+		Header:  http.Header{"Location": []string{"https://例子.中国/next"}},
+		Request: &http.Request{URL: base},
+	}
+	location := &navigation.Request{URL: "https://xn--fsqu00a.xn--fiqs8s/next", Attribute: "location"}
+
+	kept, target, key := splitFollowedRedirect([]*navigation.Request{location}, resp, nil)
+
+	require.Empty(t, kept)
+	require.Equal(t, location, target)
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/next", key)
+}

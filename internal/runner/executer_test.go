@@ -36,3 +36,20 @@ func TestAddSchemeIfNotExistsWritesAnInternationalizedHostInASCII(t *testing.T) 
 	require.Equal(t, "https://example.com/path", addSchemeIfNotExists("example.com/path"))
 	require.Equal(t, "http://example.com:80/path", addSchemeIfNotExists("example.com:80/path"))
 }
+
+// two targets that differ only in the spelling of an internationalized host are
+// one target, and a host written as an escape is the same host
+func TestDedupeTargetsCollapsesAnInternationalizedHost(t *testing.T) {
+	targets := dedupeTargets([]string{
+		"https://例子.中国/x",
+		"https://xn--fsqu00a.xn--fiqs8s/x",
+		"https://%E4%BE%8B%E5%AD%90.%E4%B8%AD%E5%9B%BD/x",
+		"example.com/x",
+		"example.com/y",
+	})
+	require.Equal(t, []string{
+		"https://xn--fsqu00a.xn--fiqs8s/x",
+		"https://example.com/x",
+		"https://example.com/y",
+	}, targets)
+}

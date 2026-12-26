@@ -124,6 +124,11 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	// a trailing dot marks the root of the DNS tree: example.com. is example.com
 	hostname = strings.TrimSuffix(hostname, ".")
 	rootHostname = strings.TrimSuffix(rootHostname, ".")
+	// an internationalized name and its ASCII form are one host: a seed and a
+	// link to it can be written either way, and only the ASCII form is looked
+	// up, so the two spellings have to be in scope for each other
+	hostname = asciiHostname(hostname)
+	rootHostname = asciiHostname(rootHostname)
 	// netip parses zoned IPv6 literals, which net.ParseIP rejects, so the host
 	// of http://[::1%25.example.com]/ is the address ::1, not a name under
 	// example.com. An IP has no domain name: an IP host or root matches only
@@ -142,13 +147,18 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 				target += "."
 			}
 		}
-		return m.fieldScopePattern.MatchString(target), nil
+		if m.fieldScopePattern.MatchString(target) {
+			return true, nil
+		}
+		// the crawl requests an internationalized host in its ASCII form, so a
+		// regex written in the host's own script is matched against that form
+		// too: the host reaches this check already converted
+		unicode := unicodeHostname(target)
+		if unicode == target {
+			return false, nil
+		}
+		return m.fieldScopePattern.MatchString(unicode), nil
 	}
-	// an internationalized name and its ASCII form are one host: a seed and a
-	// link to it can be written either way, and only the ASCII form is looked
-	// up, so the two spellings have to be in scope for each other
-	hostname = asciiHostname(hostname)
-	rootHostname = asciiHostname(rootHostname)
 	rootAddr, rootIsIP := parseIPAddr(rootHostname)
 	if hostIsIP || rootIsIP {
 		if !hostIsIP || !rootIsIP {
@@ -175,7 +185,9 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		// dn is a domain-name keyword scope (see the -field-scope docs): any host
 		// whose name contains the keyword is in scope. DNS is case-insensitive, so
 		// compare without regard to case (the fqdn path above already uses EqualFold).
-		return strings.Contains(strings.ToLower(hostname), strings.ToLower(dn)), nil
+		// The keyword is read in the name's own script: bücher.de contains bücher,
+		// while its ASCII form xn--bcher-kva.de does not.
+		return strings.Contains(strings.ToLower(unicodeHostname(hostname)), strings.ToLower(unicodeHostname(dn))), nil
 	case rdnDnsScopeField:
 		// Match the registrable domain itself or any of its subdomains. A label
 		// boundary is required so look-alike domains that merely share the root as
@@ -183,6 +195,16 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		return matchesDomainOrSubdomain(hostname, rdn), nil
 	}
 	return false, nil
+}
+
+// unicodeHostname returns host in the form its own script writes it, when it is
+// an ASCII name that has one, and unchanged when it is not or cannot be read.
+func unicodeHostname(host string) string {
+	unicode, err := idna.Lookup.ToUnicode(host)
+	if err != nil {
+		return host
+	}
+	return unicode
 }
 
 // asciiHostname returns host in its ASCII form when it is an internationalized

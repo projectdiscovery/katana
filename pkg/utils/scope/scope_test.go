@@ -362,3 +362,42 @@ func TestManagerValidateInternationalizedHost(t *testing.T) {
 		})
 	}
 }
+
+// a custom regex written in the host's own script matches the host the crawl
+// requests, which is the ASCII form
+func TestManagerValidateCustomScopeUnicodeHost(t *testing.T) {
+	manager, err := NewManager(nil, nil, `^例子\.中国$`, false)
+	require.NoError(t, err, "could not create scope manager")
+
+	parsed, _ := urlutil.Parse("https://xn--fsqu00a.xn--fiqs8s/x")
+	validated, err := manager.Validate(parsed.URL, "xn--fsqu00a.xn--fiqs8s")
+	require.NoError(t, err, "could not validate url")
+	require.True(t, validated, "unicode regex should match the ascii form of the host")
+
+	parsed, _ = urlutil.Parse("https://example.com/x")
+	validated, err = manager.Validate(parsed.URL, "example.com")
+	require.NoError(t, err, "could not validate url")
+	require.False(t, validated, "unicode regex should not match another host")
+}
+
+// the dn keyword is read in the name's own script: bücher.de contains bücher,
+// its ASCII form does not
+func TestManagerValidateDNKeywordWithUnicodeHost(t *testing.T) {
+	manager, err := NewManager(nil, nil, "dn", false)
+	require.NoError(t, err, "could not create scope manager")
+
+	parsed, _ := urlutil.Parse("https://xn--bcher-kva.de/x")
+	validated, err := manager.Validate(parsed.URL, "xn--bcher-kva.de")
+	require.NoError(t, err, "could not validate url")
+	require.True(t, validated, "keyword should match the name in its own script")
+
+	parsed, _ = urlutil.Parse("https://xn--shop-bcher-feb.de/x")
+	validated, err = manager.Validate(parsed.URL, "xn--bcher-kva.de")
+	require.NoError(t, err, "could not validate url")
+	require.True(t, validated, "subdomain keyword should match the name in its own script")
+
+	parsed, _ = urlutil.Parse("https://example.com/x")
+	validated, err = manager.Validate(parsed.URL, "xn--bcher-kva.de")
+	require.NoError(t, err, "could not validate url")
+	require.False(t, validated, "another host should stay out of scope")
+}

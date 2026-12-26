@@ -109,6 +109,10 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(via) == 10 {
 				return errkit.New("stopped after 10 redirects")
 			}
+			// a hop to an internationalized host is requested in the ASCII form a
+			// resolver is asked for, which is the form the parsed request for the
+			// same Location carries
+			req.URL.Host = navigation.AsciiHostPort(req.URL.Host)
 			// A redirect to a host that is out of scope is not followed: the
 			// request would reach a host the user excluded, and its body would
 			// be reported as the page of the in-scope URL. The redirect response

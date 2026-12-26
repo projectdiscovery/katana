@@ -20,7 +20,7 @@ func (r *Runner) ExecuteCrawling() error {
 	if r.crawler == nil {
 		return errkit.New("crawler is not initialized")
 	}
-	inputs := r.parseInputs()
+	inputs := dedupeTargets(r.parseInputs())
 	if len(inputs) == 0 {
 		return errkit.New("no input provided for crawling")
 	}
@@ -88,11 +88,8 @@ func addSchemeIfNotExists(inputURL string) string {
 // ASCII form. A URL that is already ASCII, or one that does not parse, comes
 // back unchanged.
 func asciiHostURL(rawURL string) string {
-	if isASCIIString(rawURL) {
-		return rawURL
-	}
 	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Host == "" {
+	if err != nil || parsed.Host == "" || isASCIIString(parsed.Host) {
 		return rawURL
 	}
 	ascii := navigation.AsciiHostPort(parsed.Host)
@@ -111,6 +108,23 @@ func isASCIIString(s string) bool {
 		}
 	}
 	return true
+}
+
+// dedupeTargets returns the targets with a scheme and without repeats. Two
+// targets that differ only in the spelling of an internationalized host are one
+// target, and crawling it twice would report every page of it twice.
+func dedupeTargets(inputs []string) []string {
+	unique := make([]string, 0, len(inputs))
+	seen := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		target := addSchemeIfNotExists(input)
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		unique = append(unique, target)
+	}
+	return unique
 }
 
 func withScheme(inputURL string) string {
