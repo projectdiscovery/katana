@@ -67,6 +67,23 @@ func cleanURLReference(path string) string {
 	return path
 }
 
+// escapeStrayPercents writes a "%" that starts no escape sequence before the
+// query as "%25". A browser requests such a link, but url.Parse rejects it.
+func escapeStrayPercents(path string) string {
+	path, query, hasQuery := strings.Cut(path, "?")
+	var sb strings.Builder
+	for i := 0; i < len(path); i++ {
+		sb.WriteByte(path[i])
+		if path[i] == '%' && (i+2 >= len(path) || !isHexDigit(path[i+1]) || !isHexDigit(path[i+2])) {
+			sb.WriteString("25")
+		}
+	}
+	if hasQuery {
+		sb.WriteString("?" + query)
+	}
+	return sb.String()
+}
+
 // DocumentURL resolves a reference the document itself makes, writing its
 // query in the charset of the page; a URL a script built must use ScriptURL
 // instead, because a script's strings are UTF-8 whatever charset the page was
@@ -123,6 +140,9 @@ func ResolveReference(base *url.URL, reference string) string {
 	if reference == "" || strings.HasPrefix(reference, "#") {
 		return ""
 	}
+	// the fragment is not requested, and a "%" in it must not lose the link
+	reference, _, _ = strings.Cut(reference, "#")
+	reference = escapeStrayPercents(reference)
 	// a reference is read the way a browser reads it before it is resolved: a
 	// backslash separates path segments like a slash, and a dot segment written
 	// as %2e is a dot segment. Both have to be read before the resolver runs:
@@ -138,7 +158,6 @@ func ResolveReference(base *url.URL, reference string) string {
 	if _, special := specialSchemes[scheme]; special {
 		reference = literalDotSegments(slashBackslashes(reference))
 	}
-
 	resolved, err := base.Parse(reference)
 	if err != nil {
 		return ""
