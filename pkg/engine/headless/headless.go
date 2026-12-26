@@ -9,8 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lmittmann/tint"
@@ -26,6 +28,11 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 )
+
+type activeCrawler interface {
+	Close()
+	WaitEvents()
+}
 
 type Headless struct {
 	logger  *slog.Logger
@@ -47,8 +54,15 @@ type Headless struct {
 	hooks Hooks
 
 	mu             sync.Mutex
-	activeCrawlers map[*crawler.Crawler]struct{}
+	activeCrawlers map[activeCrawler]struct{}
 	blockWarned    sync.Map
+
+	// fetchMu keeps recording a fetched row and dropping its held found row
+	// one step, against a concurrent flush writing the found row instead.
+	fetchMu sync.Mutex
+	// foundByScope tracks the held found rows of active crawls per identity so
+	// a fetch can drop its held row and Close can flush them on interrupt.
+	foundByScope map[string]map[*foundRows]struct{}
 }
 
 // New returns a new headless crawler instance
@@ -58,7 +72,7 @@ func New(options *types.CrawlerOptions) (*Headless, error) {
 	headless := &Headless{
 		logger:         logger,
 		options:        options,
-		activeCrawlers: make(map[*crawler.Crawler]struct{}),
+		activeCrawlers: make(map[activeCrawler]struct{}),
 		domainPages:    &sync.Map{},
 	}
 	if options.Options.FilterSimilar {
@@ -84,9 +98,51 @@ func (h *Headless) writeResult(result *output.Result) error {
 		return err
 	}
 	if h.options.Options.OnResult != nil {
-		h.options.Options.OnResult(*result)
+		callOnResult(h.options.Options.OnResult, *result)
 	}
 	return nil
+}
+
+var resultCallbackEntry atomic.Uintptr
+
+//go:noinline
+func callOnResult(fn types.OnResultCallback, result output.Result) {
+	if resultCallbackEntry.Load() == 0 {
+		var pcs [1]uintptr
+		if n := runtime.Callers(1, pcs[:]); n > 0 {
+			frame, _ := runtime.CallersFrames(pcs[:n]).Next()
+			if frame.Entry != 0 {
+				resultCallbackEntry.Store(frame.Entry)
+			}
+		}
+	}
+	fn(result)
+}
+
+func inResultCallback() bool {
+	target := resultCallbackEntry.Load()
+	if target == 0 {
+		return false
+	}
+	pcs := make([]uintptr, 64)
+	for {
+		n := runtime.Callers(2, pcs)
+		if n < len(pcs) {
+			pcs = pcs[:n]
+			break
+		}
+		pcs = make([]uintptr, len(pcs)*2)
+	}
+	frames := runtime.CallersFrames(pcs)
+	for {
+		frame, more := frames.Next()
+		if frame.Entry == target {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // dropCustomHeaders removes the -H values Chrome sent from the recorded
@@ -223,6 +279,17 @@ func (h *Headless) Crawl(URL string) error {
 	return errors.Join(errs...)
 }
 
+// pageMaxTimeout is how long one page operation may take. -timeout is the
+// crawl's per-request timeout in the other engines; the headless engine passed a
+// fixed 30s and never read the option, so -timeout had no effect on a page load.
+// A value of zero or less leaves the engine's own default in place.
+func pageMaxTimeout(options *types.Options) time.Duration {
+	if options == nil || options.Timeout <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(options.Timeout) * time.Second
+}
+
 // crawlAs crawls URL as identity a, one of agents identities.
 func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http.Header, diagnosticsDir string) error {
 	dedupScope := a.dedupScope(agents)
@@ -236,6 +303,12 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	if err != nil {
 		return err
 	}
+
+	found := h.newCrawlFound(dedupScope)
+	// Flush after headlessCrawler.Close runs (LIFO), so responses reported
+	// while closing pages are handled first and Crawl delivers all rows before
+	// returning.
+	defer h.releaseCrawlFound(dedupScope, found)
 	crawlOpts := crawler.Options{
 		Context:                 h.options.Options.Context,
 		UseInstalledChrome:      h.options.Options.UseInstalledChrome,
@@ -252,7 +325,8 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 		UserDataDir:             h.options.Options.ChromeDataDir,
 		Proxy:                   h.options.Options.Proxy,
 		MaxBrowsers:             1,
-		PageMaxTimeout:          30 * time.Second,
+		PageMaxTimeout:          pageMaxTimeout(h.options.Options),
+		Retries:                 h.options.Options.Retries,
 		ScopeValidator:          scopeValidator,
 		AutomaticFormFill:       h.options.Options.AutomaticFormFill,
 		CustomHeaders:           customHeaders,
@@ -287,10 +361,9 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 			}
 
 			// Register the real (intercepted) request URL before parsing the
-			// response body for additional discoveries. This ensures that real
-			// results with full response data always take priority over
-			// synthetic Request-only entries produced by performAdditionalAnalysis.
-			isUnique := h.isUniqueURL(dedupScope, rr.Request.URL)
+			// response body, so that a page linking to itself is not also
+			// found as a Request-only entry by performAdditionalAnalysis.
+			isUnique := h.registerFetched(dedupScope, rr.Request.URL)
 
 			// Always run additional analysis regardless of uniqueness so we
 			// don't miss URL discoveries embedded in a response body that the
@@ -299,24 +372,15 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 			if rr.Response != nil && common.DetectBlock(rr.Response.Resp) != "" {
 				h.reportBlock(rr.Response.Resp, rr.Request.URL)
 			} else {
-				navigationRequests = h.performAdditionalAnalysis(rr, dedupScope)
+				navigationRequests = h.performAdditionalAnalysis(rr, dedupScope, scopeValidator)
 			}
 			for _, req := range navigationRequests {
 				if agents > 1 {
 					labelAgent(req, a.label)
 				}
-				if err := h.writeResult(req); err != nil {
-					h.logger.Debug("failed to write navigation result",
-						slog.String("url", func() string {
-							if req != nil && req.Request != nil {
-								return req.Request.URL
-							}
-							return ""
-						}()),
-						slog.String("error", err.Error()),
-					)
-				}
 			}
+
+			found.add(navigationRequests)
 
 			if !isUnique {
 				return
@@ -393,16 +457,20 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 	}
 	h.mu.Lock()
 	if h.activeCrawlers == nil {
-		h.activeCrawlers = make(map[*crawler.Crawler]struct{})
+		h.activeCrawlers = make(map[activeCrawler]struct{})
 	}
 	h.activeCrawlers[headlessCrawler] = struct{}{}
 	h.mu.Unlock()
 
+	// Close and wait for in-flight page event callbacks before releasing the
+	// crawl's held found rows (LIFO), so responses reported while closing pages
+	// are handled first and Crawl delivers all rows before returning.
 	defer func() {
+		headlessCrawler.Close()
+		headlessCrawler.WaitEvents()
 		h.mu.Lock()
 		delete(h.activeCrawlers, headlessCrawler)
 		h.mu.Unlock()
-		headlessCrawler.Close()
 	}()
 
 	if err = headlessCrawler.Crawl(URL); err != nil {
@@ -413,7 +481,7 @@ func (h *Headless) crawlAs(URL string, a agent, agents int, chromeWSHeaders http
 
 func (h *Headless) Close() error {
 	h.mu.Lock()
-	crawlers := make([]*crawler.Crawler, 0, len(h.activeCrawlers))
+	crawlers := make([]activeCrawler, 0, len(h.activeCrawlers))
 	for c := range h.activeCrawlers {
 		crawlers = append(crawlers, c)
 	}
@@ -426,7 +494,125 @@ func (h *Headless) Close() error {
 	if h.debugger != nil {
 		h.debugger.Close()
 	}
+
+	// When Close is called from OnResult or a browser event callback, skip
+	// waiting on callbacks and flushing held rows here: waiting would deadlock
+	// on the calling callback, and flushing would re-enter OnResult while the
+	// caller holds a lock or sync.Once. Crawl unwinds after Close and flushes
+	// held rows in releaseCrawlFound once the callback returns.
+	if browser.InCallback() || inResultCallback() {
+		return nil
+	}
+
+	for _, c := range crawlers {
+		c.WaitEvents()
+	}
+
+	h.flushFound()
 	return nil
+}
+
+// newCrawlFound registers a crawl's held found rows under dedupScope.
+func (h *Headless) newCrawlFound(dedupScope string) *foundRows {
+	found := newFoundRowsForKey(
+		func(rows []*output.Result) { h.writeUnfetched(dedupScope, rows) },
+		func(row *output.Result) string {
+			if row == nil || row.Request == nil {
+				return ""
+			}
+			return h.foundURLKey(dedupScope, row.Request.URL, row.Request.OutOfScope)
+		},
+	)
+
+	h.mu.Lock()
+	if h.foundByScope == nil {
+		h.foundByScope = make(map[string]map[*foundRows]struct{})
+	}
+	if h.foundByScope[dedupScope] == nil {
+		h.foundByScope[dedupScope] = make(map[*foundRows]struct{})
+	}
+	h.foundByScope[dedupScope][found] = struct{}{}
+	h.mu.Unlock()
+
+	return found
+}
+
+// releaseCrawlFound flushes a completed crawl's held found rows and removes it
+// from the active set so finished seeds do not retain rows in memory.
+func (h *Headless) releaseCrawlFound(dedupScope string, found *foundRows) {
+	found.flush()
+
+	h.mu.Lock()
+	if set := h.foundByScope[dedupScope]; set != nil {
+		delete(set, found)
+		if len(set) == 0 {
+			delete(h.foundByScope, dedupScope)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// removeFound drops key from every active crawl's held found rows in dedupScope.
+func (h *Headless) removeFound(dedupScope, key string) {
+	h.mu.Lock()
+	set := h.foundByScope[dedupScope]
+	held := make([]*foundRows, 0, len(set))
+	for rows := range set {
+		held = append(held, rows)
+	}
+	h.mu.Unlock()
+
+	for _, rows := range held {
+		rows.remove(key)
+	}
+}
+
+// flushFound writes the held found rows of every active crawl once all crawlers
+// have closed.
+func (h *Headless) flushFound() {
+	h.mu.Lock()
+	var found []*foundRows
+	for _, set := range h.foundByScope {
+		for rows := range set {
+			found = append(found, rows)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, rows := range found {
+		rows.flush()
+	}
+}
+
+// writeUnfetched writes the results in found whose URL the browser did not
+// fetch. A fetched URL already has a row that carries its response.
+func (h *Headless) writeUnfetched(dedupScope string, found []*output.Result) {
+	toWrite := make([]*output.Result, 0, len(found))
+
+	h.fetchMu.Lock()
+	for _, result := range found {
+		if result == nil || result.Request == nil {
+			continue
+		}
+		key := h.foundURLKey(dedupScope, result.Request.URL, result.Request.OutOfScope)
+		if h.options.UniqueFilter.HasURL(key) ||
+			h.options.UniqueFilter.HasURL(h.writtenFoundKey(key)) {
+			continue
+		}
+		h.options.UniqueFilter.UniqueURL(h.writtenFoundKey(key))
+		toWrite = append(toWrite, result)
+	}
+	h.fetchMu.Unlock()
+
+	for _, result := range toWrite {
+		err := h.writeResult(result)
+		if err != nil {
+			h.logger.Debug("failed to write navigation result",
+				slog.String("url", result.Request.URL),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
 }
 
 func (h *Headless) reportBlock(resp *http.Response, requested string) {
@@ -470,6 +656,61 @@ func agentDiagnosticsDir(baseDir string, index int, label string) string {
 // isUniqueURL reports whether rawURL is new within dedupScope, the prefix that
 // keeps the results of each crawl identity apart.
 func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
+	return h.options.UniqueFilter.UniqueURL(h.dedupKey(dedupScope, rawURL))
+}
+
+// registerFetched records that the browser fetched rawURL and reports whether
+// it gets a fetched row within dedupScope. The record is exact: a repeated
+// fetch of the same URL is not reported new when the similarity key changes as
+// the trie learns. A fetch deduplicated by the similarity key writes no row,
+// so it does not record the exact key and a held found row for it remains.
+func (h *Headless) registerFetched(dedupScope, rawURL string) bool {
+	h.fetchMu.Lock()
+	defer h.fetchMu.Unlock()
+
+	key := h.fetchedKey(dedupScope, rawURL)
+	if h.options.UniqueFilter.HasURL(key) ||
+		h.options.UniqueFilter.HasURL(h.writtenFoundKey(key)) {
+		return false
+	}
+	if !h.isUniqueURL(dedupScope, rawURL) {
+		return false
+	}
+	h.options.UniqueFilter.UniqueURL(key)
+	h.removeFound(dedupScope, key)
+
+	return true
+}
+
+// writtenFoundKey is the key under which a written found row is recorded so a
+// fetch arriving after the flush does not write a second row.
+func (h *Headless) writtenFoundKey(fetchedKey string) string {
+	return "written\x00" + fetchedKey
+}
+
+// fetchedKey is the key under which registerFetched records rawURL.
+func (h *Headless) fetchedKey(dedupScope, rawURL string) string {
+	if h.options.Options.IgnoreQueryParams {
+		rawURL = utils.ReplaceAllQueryParam(rawURL, "")
+	}
+
+	return "fetched\x00" + dedupScope + rawURL
+}
+
+// foundURLKey is the key a held found row is tracked and written under. An
+// out-of-scope row uses its own namespace so another seed's in-scope or fetched
+// row for the same URL is not suppressed.
+func (h *Headless) foundURLKey(dedupScope, rawURL string, outOfScope bool) string {
+	key := h.fetchedKey(dedupScope, rawURL)
+	if outOfScope {
+		return "oos\x00" + key
+	}
+
+	return key
+}
+
+// dedupKey is the key rawURL is deduplicated by within dedupScope.
+func (h *Headless) dedupKey(dedupScope, rawURL string) string {
 	dedupKey := rawURL
 	if h.options.Options.IgnoreQueryParams {
 		dedupKey = utils.ReplaceAllQueryParam(dedupKey, "")
@@ -477,7 +718,8 @@ func (h *Headless) isUniqueURL(dedupScope, rawURL string) bool {
 	if h.options.Options.FilterSimilar {
 		dedupKey = utils.FingerprintURL(dedupKey, h.trieFor(dedupScope))
 	}
-	return h.options.UniqueFilter.UniqueURL(dedupScope + dedupKey)
+
+	return dedupScope + dedupKey
 }
 
 // trieFor returns the similarity trie of dedupScope. The empty scope, a crawl
@@ -516,12 +758,45 @@ func labelAgent(rr *output.Result, label string) {
 	}
 }
 
-func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope string) []*output.Result {
+func (h *Headless) performAdditionalAnalysis(rr *output.Result, dedupScope string, scopeValidator ...browser.ScopeValidator) []*output.Result {
+	var inScope browser.ScopeValidator
+	if len(scopeValidator) > 0 {
+		inScope = scopeValidator[0]
+	}
+	displayOutScope := h.options != nil && h.options.Options != nil && h.options.Options.DisplayOutScope
 	newNavigations := h.options.Parser.ParseResponse(rr.Response)
 
 	navigationRequests := make([]*output.Result, 0)
 	for _, resp := range newNavigations {
-		if !h.isUniqueURL(dedupScope, resp.URL) {
+		if h.options != nil && !common.ValidateNetworkPolicy(h.options.NetworkPolicy, resp.URL) {
+			continue
+		}
+		if !displayOutScope && inScope != nil && !inScope(resp.URL) {
+			continue
+		}
+		// Skip a URL the browser fetched, or one similar to a fetched URL: the
+		// fetch has its own row. This only keeps fetched URLs out of the held
+		// rows; writeUnfetched checks again, as a URL can be fetched after it is
+		// found. Report each other found URL once, under a key kept apart from
+		// the fetched one so that finding a URL does not drop the row of its
+		// later fetch.
+		key := h.dedupKey(dedupScope, resp.URL)
+		if displayOutScope && inScope != nil && !inScope(resp.URL) {
+			// An out-of-scope URL kept under -display-out-scope may still be in
+			// scope for another seed, so it uses its own key and does not consume
+			// the found, fetched, or written keys of that URL.
+			if !h.options.UniqueFilter.UniqueURL("oos\x00" + key) {
+				continue
+			}
+			resp.OutOfScope = true
+			navigationRequests = append(navigationRequests, &output.Result{
+				Request: resp,
+			})
+			continue
+		}
+		if h.options.UniqueFilter.HasURL(h.fetchedKey(dedupScope, resp.URL)) ||
+			h.options.UniqueFilter.HasURL(key) ||
+			!h.options.UniqueFilter.UniqueURL("found\x00"+key) {
 			continue
 		}
 		navigationRequests = append(navigationRequests, &output.Result{

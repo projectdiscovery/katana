@@ -141,6 +141,35 @@ func TestCSSReferencesSurviveBrokenAndCommentedText(t *testing.T) {
 			want: []string{"/img.png"},
 		},
 		{
+			name: "CRLF, CR, and FF line continuations inside quoted urls join the two halves",
+			css:  ".a{background:url(\"/im\\\r\ng.png\")} .b{background:url(\"/cr\\\rg.png\")} .c{background:url(\"/ff\\\fg.png\")}",
+			want: []string{"/img.png", "/crg.png", "/ffg.png"},
+		},
+		{
+			name: "CRLF line continuation inside image-set string and @import",
+			css:  "@import \"/img.css\\\r\n\"; .a{background-image:image-set(\"/im\\\r\ng.png\" 1x)}",
+			want: []string{"/img.css", "/img.png"},
+		},
+		{
+			name: "CRLF line continuation inside unquoted url",
+			css:  ".a{background:url(/im\\\r\ng.png)}",
+			want: []string{"/img.png"},
+		},
+		{
+			name: "hex escape followed by CRLF consumes the entire CRLF terminator",
+			css:  ".a{background:url(\"/q/a\\2f\r\nb.png\")}",
+			want: []string{"/q/a/b.png"},
+		},
+		{
+			name: "hex escape followed by CR, LF, CRLF, or FF inside image-set preserves string and later URLs",
+			css: ".a{background-image:image-set(\"/q/a\\2f\rb.png\" 1x)}" +
+				" .b{background-image:image-set(\"/q/c\\2f\nd.png\" 1x)}" +
+				" .c{background-image:image-set(\"/q/e\\2f\r\nf.png\" 1x)}" +
+				" .d{background-image:image-set(\"/q/g\\2f\fh.png\" 1x)}" +
+				" .e{background:url(/after.png)}",
+			want: []string{"/q/a/b.png", "/q/c/d.png", "/q/e/f.png", "/q/g/h.png", "/after.png"},
+		},
+		{
 			name: "a /* inside an unquoted url is not a comment",
 			css:  `.x{background:url(/img/*logo.png)} .ok{background:image-set("/ok.png" 1x)}`,
 			want: []string{"/img/*logo.png", "/ok.png"},

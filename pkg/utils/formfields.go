@@ -54,6 +54,10 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 		if method == "" {
 			method = "GET"
 		}
+		// the method keyword matches without regard to case, as it does in
+		// the form parser, so it is normalized before the enctype default is
+		// decided and before it is reported
+		method = strings.ToUpper(method)
 
 		if enctype == "" && method != "GET" {
 			enctype = "application/x-www-form-urlencoded"
@@ -96,7 +100,7 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 			action = document.Url.String()
 		}
 
-		form.Method = strings.ToUpper(method)
+		form.Method = method
 		form.Action = action
 		form.Enctype = enctype
 

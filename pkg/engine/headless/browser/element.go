@@ -318,7 +318,72 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 		}
 	}
 
-	return navigations, nil
+	return b.dialogFirst(navigations), nil
+}
+
+// inDialogJS reports, for each XPath, whether its element is inside an open
+// dialog. aria-modal is not required: Angular Material sets it to false on its
+// modal dialogs and hides the page behind them another way. Only a dialog that
+// is rendered and visible counts: a closed drawer kept with visibility: hidden
+// or collapse still has layout boxes, but nothing in it can be clicked. The
+// control itself must be rendered and visible too, so a hidden panel inside an
+// open dialog does not move its controls to the front. A display:contents
+// control has no box of its own, so it counts as rendered when its content
+// does.
+const inDialogJS = `(xpaths) => {
+	const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden' && getComputedStyle(d).visibility !== 'collapse');
+	if (dialogs.length === 0) return [];
+	const rendered = (node) => {
+		if (node.getClientRects().length > 0) return true;
+		if (getComputedStyle(node).display !== 'contents') return false;
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		return range.getClientRects().length > 0;
+	};
+	return xpaths.map((xpath) => {
+		if (!xpath) return false;
+		const node = document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+		if (!node || !rendered(node)) return false;
+		const visibility = getComputedStyle(node).visibility;
+		return visibility !== 'hidden' && visibility !== 'collapse' && dialogs.some((d) => d.contains(node));
+	});
+}`
+
+// dialogFirst moves the actions inside an open dialog to the front. A welcome
+// or consent dialog covers the page behind it, so every click there fails
+// until the dialog is closed, and a dialog is usually last in the document: in
+// document order the crawl spends its consecutive failure budget before
+// reaching it.
+func (b *BrowserPage) dialogFirst(navigations []*types.Action) []*types.Action {
+	xpaths := make([]string, len(navigations))
+	for i, nav := range navigations {
+		switch {
+		case nav.Element != nil:
+			xpaths[i] = nav.Element.XPath
+		case nav.Form != nil:
+			xpaths[i] = nav.Form.XPath
+		}
+	}
+	result, err := b.Eval(inDialogJS, xpaths)
+	if err != nil {
+		return navigations
+	}
+	inDialog := result.Value.Arr()
+	if len(inDialog) != len(navigations) {
+		return navigations
+	}
+	ordered := make([]*types.Action, 0, len(navigations))
+	for i, nav := range navigations {
+		if inDialog[i].Bool() {
+			ordered = append(ordered, nav)
+		}
+	}
+	for i, nav := range navigations {
+		if !inDialog[i].Bool() {
+			ordered = append(ordered, nav)
+		}
+	}
+	return ordered
 }
 
 func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, error) {

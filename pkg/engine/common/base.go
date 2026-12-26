@@ -95,7 +95,7 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		hostBackoffs: backoffCache,
 	}
 	if options.Options.KnownFiles != "" {
-		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil)
+		httpclient, _, err := BuildHttpClient(options.Dialer, options.Options, nil, nil)
 		if err != nil {
 			return nil, errkit.Wrap(err, "could not create http client")
 		}
@@ -240,7 +240,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(nr.RequestKeyFor(reqUrl)) {
+		if !s.Options.UniqueFilter.UniqueURL(reqUrl) {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
@@ -266,17 +266,25 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 	}
 }
 
-// uniqueKey is the key a request is deduplicated by, after the query and
-// similarity options are applied.
+// uniqueKey is the key a request is deduplicated by, after the query,
+// similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
-	reqUrl := nr.RequestURL()
+	if nr.RequestURL() == "" {
+		return ""
+	}
+	// Normalize only the URL so query stripping and similarity fingerprinting
+	// never treat a non-GET request body as part of the URL.
+	reqUrl := nr.URL
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
 	if s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
 	}
-	return reqUrl
+	if nr.Method != http.MethodGet {
+		reqUrl += ":" + nr.Body
+	}
+	return nr.RequestKeyFor(reqUrl)
 }
 
 // enqueueParents queues the parent paths of nr when path climbing is on.
@@ -426,12 +434,34 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 		return
 	}
 	response := *result.Response
+	// A body in another charset is cut at the limit as it is, unless its own
+	// bytes are UTF-8 with a torn tail: its last byte is a whole character
+	// there, and backing off would drop it.
+	contentType := ""
+	if response.Resp != nil {
+		contentType = response.Resp.Header.Get("Content-Type")
+		// Hybrid keeps header names as the browser reports them, which is
+		// lower case over HTTP/2, so Get can miss a lower-case content-type.
+		if contentType == "" {
+			for name, values := range response.Resp.Header {
+				if strings.EqualFold(name, "Content-Type") && len(values) > 0 {
+					contentType = values[0]
+					break
+				}
+			}
+		}
+	}
 	changed := false
 	if len(response.Body) > maxBodySize {
-		response.Body = response.Body[:maxBodySize]
+		if response.BodyIsUTF8 {
+			// The serialized DOM is UTF-8 whatever the headers declare.
+			response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		} else {
+			response.Body = utils.TrimCappedBodyToLimit(response.Body, maxBodySize, contentType)
+		}
 		changed = true
 	}
-	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+	if raw, cut := capRawBody(response.Raw, maxBodySize, contentType); cut {
 		response.Raw = raw
 		changed = true
 	}
@@ -443,7 +473,7 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 
 // capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
 // leaving the status line and headers whole.
-func capRawBody(raw string, maxBodySize int) (string, bool) {
+func capRawBody(raw string, maxBodySize int, contentType string) (string, bool) {
 	if raw == "" {
 		return raw, false
 	}
@@ -456,7 +486,7 @@ func capRawBody(raw string, maxBodySize int) (string, bool) {
 	if len(raw)-bodyStart <= maxBodySize {
 		return raw, false
 	}
-	return raw[:bodyStart+maxBodySize], true
+	return raw[:bodyStart] + utils.TrimCappedBodyToLimit(raw[bodyStart:], maxBodySize, contentType), true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -585,6 +615,27 @@ func isLogoutURL(rawURL string) bool {
 func (s *Shared) DomainCounter(domain string) *atomic.Int64 {
 	val, _ := s.DomainPageCounter.LoadOrStore(domain, &atomic.Int64{})
 	return val.(*atomic.Int64)
+}
+
+// ReservePage takes one page from the domain's -mdp budget and reports whether
+// that page may be fetched. The check and the charge are one atomic step, so
+// two workers cannot both take the last page, and a page that is not fetched is
+// never charged.
+func (s *Shared) ReservePage(domain string) bool {
+	max := s.Options.Options.MaxDomainPages
+	if max <= 0 {
+		return true
+	}
+	counter := s.DomainCounter(domain)
+	for {
+		spent := counter.Load()
+		if spent >= int64(max) {
+			return false
+		}
+		if counter.CompareAndSwap(spent, spent+1) {
+			return true
+		}
+	}
 }
 
 // RequestHost returns the normalized lowercase hostname for rawURL, falling
@@ -826,10 +877,10 @@ func closeIdleConnections(client *retryablehttp.Client) {
 
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
-//  1. Creates a context with optional timeout based on CrawlDuration setting
-//  2. Parses the target URL and extracts the hostname
-//  3. Initializes the request queue with the configured strategy
-//  4. Enqueues the initial URL and any known files for the target
+//  1. Parses the target URL and extracts the hostname
+//  2. Initializes the request queue with the configured strategy
+//  3. Enqueues the initial URL and any known files for the target
+//  4. Creates a context with optional timeout based on CrawlDuration setting
 //  5. Sets up the HTTP client with response parsing callbacks
 //
 // Returns the initialized CrawlSession or an error if initialization fails.
@@ -842,22 +893,15 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		ctx    context.Context
 		cancel context.CancelFunc
 	)
-	if s.Options.Options.CrawlDuration.Seconds() > 0 {
-		ctx, cancel = context.WithTimeout(parentCtx, s.Options.Options.CrawlDuration)
-	} else {
-		ctx, cancel = context.WithCancel(parentCtx)
-	}
 
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
-		cancel()
 		return nil, errkit.Wrap(err, "could not parse root URL")
 	}
 	hostname := parsed.Hostname()
 
 	queue, err := queue.New(s.Options.Options.Strategy)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	s.trackSession(URL, queue)
@@ -874,7 +918,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	}
 
 	if s.KnownFiles != nil && resumeState == nil {
-		navigationRequests, err := s.KnownFiles.RequestWithContext(ctx, URL)
+		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
 		}
@@ -884,6 +928,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			nr.RootHostname = hostname
 		}
 		s.Enqueue(queue, navigationRequests...)
+	}
+	// The crawl duration starts after known files are read: a .DS_Store walk
+	// waits out the request limiter for every folder it discovers, and those
+	// waits must not spend the crawl's own time.
+	if s.Options.Options.CrawlDuration.Seconds() > 0 {
+		ctx, cancel = context.WithTimeout(parentCtx, s.Options.Options.CrawlDuration)
+	} else {
+		ctx, cancel = context.WithCancel(parentCtx)
 	}
 	s.sessionReady(queue)
 	var scopeValidator ScopeValidator
@@ -902,10 +954,19 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			return validated
 		}
 	}
+	var pageBudget PageBudget
+	if s.Options.Options.MaxDomainPages > 0 {
+		pageBudget = func() bool { return s.ReservePage(hostname) }
+	}
 	// the redirect callback below runs only once the session is returned
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		// only a body the limit cut can end inside a character, and a body in
+		// another charset is left alone: its last byte is a whole character there
+		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
+			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
+		}
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
@@ -936,7 +997,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the final response may not repeat
 		s.ObservePage(crawlSession, found)
 		s.Enqueue(queue, navigationRequests...)
-	}, scopeValidator)
+	}, pageBudget, scopeValidator)
 	if err != nil {
 		cancel()
 		return nil, errkit.Wrap(err, "could not create http client")
@@ -1124,7 +1185,10 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				return
 			case <-takeDone:
 			}
-			s.ApplyBackoff(reqHost)
+			if err := s.ApplyBackoffContext(crawlSession.Ctx, reqHost); err != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
+			}
 
 			if crawlSession.Ctx.Err() != nil {
 				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
@@ -1141,12 +1205,9 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				}
 			}
 
-			if s.Options.Options.MaxDomainPages > 0 {
-				counter := s.DomainCounter(crawlSession.Hostname)
-				if counter.Add(1) > int64(s.Options.Options.MaxDomainPages) {
-					s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
-					return
-				}
+			if !s.ReservePage(crawlSession.Hostname) {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
 			}
 
 			resp, err := doRequest(crawlSession, req)
@@ -1199,7 +1260,7 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and
-// delay) before a sitemap referenced by robots.txt or a sitemap index is fetched.
+// delay) before a referenced sitemap or a folder's .DS_Store is fetched.
 func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	host := RequestHost(u.String(), "")
 	takeDone := make(chan struct{})
@@ -1225,10 +1286,10 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 	return ctx.Err()
 }
 
-// depthIdentity keys the beyond-depth report dedupe. RequestURL is empty for
-// methods other than GET/POST, so PUT, PATCH and friends fall back to a
-// method-aware identity; otherwise every one of them would share one entry
-// and suppress each other.
+// depthIdentity keys the beyond-depth and out-of-scope report dedupe.
+// reqUrl already carries the HTTP method for PUT/PATCH/DELETE via uniqueKey,
+// and falls back to a method-aware identity when RequestURL is empty (for
+// example HEAD or OPTIONS).
 func depthIdentity(nr *navigation.Request, reqUrl string) string {
 	if reqUrl != "" {
 		return reqUrl

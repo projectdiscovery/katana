@@ -92,3 +92,31 @@ func TestDOMNormalizer_Apply(t *testing.T) {
 		})
 	}
 }
+
+func TestDOMNormalizer_RemovesAllCommentsAndDynamicAttributes(t *testing.T) {
+	normalizer := NewDOMNormalizer()
+
+	t.Run("multiple and leading comments", func(t *testing.T) {
+		input := `<!-- leading --><html><head><!-- h1 --><!-- h2 --></head><body><!-- c1 --><div><!-- c2 -->hello</div><!-- c3 --><p><!-- c4 -->world</p></body></html>`
+		got, err := normalizer.Apply(input)
+		if err != nil {
+			t.Fatalf("DOMNormalizer.Apply() unexpected error: %v", err)
+		}
+		want := `<html><head></head><body><div>hello</div><p>world</p></body></html>`
+		if got != want {
+			t.Errorf("DOMNormalizer.Apply() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("multiple dynamic attributes on same element", func(t *testing.T) {
+		input := `<html><head></head><body><div data-a="1" data-b="2" aria-label="lbl" aria-hidden="true" jsaction="click" jscontroller="ctrl" role="button">ok</div></body></html>`
+		got, err := normalizer.Apply(input)
+		if err != nil {
+			t.Fatalf("DOMNormalizer.Apply() unexpected error: %v", err)
+		}
+		want := `<html><head></head><body><div role="button">ok</div></body></html>`
+		if got != want {
+			t.Errorf("DOMNormalizer.Apply() = %q, want %q", got, want)
+		}
+	})
+}

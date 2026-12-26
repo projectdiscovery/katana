@@ -93,6 +93,11 @@ func (e *Validator) validatePath(item string, withDefaultFilter bool) bool {
 		name = item
 	}
 	extensions := candidateExtensions(name)
+	for _, extension := range extensions {
+		if _, ok := e.extensionsFilter[extension]; ok {
+			return false
+		}
+	}
 	if len(e.extensionsMatch) > 0 {
 		for _, extension := range extensions {
 			if _, ok := e.extensionsMatch[extension]; ok {
@@ -102,11 +107,8 @@ func (e *Validator) validatePath(item string, withDefaultFilter bool) bool {
 		return false
 	}
 
-	for _, extension := range extensions {
-		if _, ok := e.extensionsFilter[extension]; ok {
-			return false
-		}
-		if withDefaultFilter {
+	if withDefaultFilter {
+		for _, extension := range extensions {
 			if _, ok := e.defaultFilter[extension]; ok {
 				return false
 			}

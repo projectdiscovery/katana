@@ -183,9 +183,23 @@ var repairInvalidFieldsJS = fmt.Sprintf(`() => {
 		if (!el.willValidate || el.validity.valid) continue;
 		const v = el.validity;
 		if (v.tooShort) {
-			// a page can ask for any minlength; a value past the cap stays invalid
-			el.value = el.value.padEnd(Math.min(el.minLength, %d), el.value || "a");
+			// Only a value typed into the field is length checked, so this is a
+			// field the crawler filled. Any value set from script passes the
+			// length check, so the padding is for the server, up to a cap, as a
+			// page can ask for any minlength. A padded value that breaks the
+			// pattern is undone: the typed value, set again from script, passes.
+			const typed = el.value;
+			const target = Math.min(el.minLength, %d);
+			let padded = typed;
+			const fill = Array.from(typed || "a");
+			for (let i = 0; padded.length < target; i++) {
+				padded += fill[i %% fill.length];
+			}
+			el.value = padded;
+			if (el.validity.patternMismatch) el.value = typed;
 		} else if (v.tooLong) {
+			// Chrome stops typing at maxlength, so this is a page that lowered
+			// maxlength after the crawler typed into the field
 			let cut = el.value.slice(0, el.maxLength);
 			// do not keep half of a surrogate pair
 			if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
@@ -228,6 +242,16 @@ func (c *Crawler) repairInvalidFields(submitButton *rod.Element) {
 	if n := remaining.Value.Int(); n > 0 {
 		c.logger.Debug("Form still has invalid fields, the browser may not submit it", slog.Int("fields", n))
 	}
+}
+
+// replaceText types value in place of the text a field already holds. Typing
+// alone inserts at the caret, after a preset value, so "Paris" became
+// "ParisParis".
+func replaceText(element *rod.Element, value string) error {
+	if err := element.SelectAllText(); err != nil {
+		return err
+	}
+	return element.Input(value)
 }
 
 func (c *Crawler) getFieldName(field *types.HTMLElement) string {
@@ -326,7 +350,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 					)
 				}
 			default:
-				if err := element.Input(value); err != nil {
+				if err := replaceText(element, value); err != nil {
 					c.logger.Debug("Failed to fill input field",
 						slog.String("field", fieldName),
 						slog.String("value", value),
@@ -336,7 +360,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 			}
 
 		case "TEXTAREA":
-			if err := element.Input(value); err != nil {
+			if err := replaceText(element, value); err != nil {
 				c.logger.Debug("Failed to fill textarea",
 					slog.String("field", fieldName),
 					slog.String("value", value),

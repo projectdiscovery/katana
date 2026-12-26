@@ -54,17 +54,22 @@ type Crawler struct {
 	explosionRejected map[string]struct{}
 	diagnostics       diagnostics.Writer
 	loggedIn          bool
+	closeOnce         sync.Once
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
+	spaRoutes   spaRoutes
 }
 
 type Options struct {
-	Context             context.Context
-	UseInstalledChrome  bool
-	ChromiumPath        string
-	MaxBrowsers         int
-	MaxDepth            int
-	PageMaxTimeout      time.Duration
+	Context            context.Context
+	UseInstalledChrome bool
+	ChromiumPath       string
+	MaxBrowsers        int
+	MaxDepth           int
+	PageMaxTimeout     time.Duration
+	// Retries is how many times a page load that fails at the transport level is
+	// tried again, from -retry. Zero retries the load once, as before.
+	Retries             int
 	NoSandbox           bool
 	NoIncognito         bool
 	ShowBrowser         bool
@@ -177,13 +182,22 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger = slog.Default()
 	}
 
+	var crawler *Crawler
+	requestCallback := func(result *output.Result) {
+		if crawler != nil {
+			crawler.spaRoutes.collect(result, opts.ScopeValidator)
+		}
+		if opts.RequestCallback != nil {
+			opts.RequestCallback(result)
+		}
+	}
 	launcher, err := browser.NewLauncher(browser.LauncherOptions{
 		UseInstalledChrome:  opts.UseInstalledChrome,
 		ChromiumPath:        opts.ChromiumPath,
 		MaxBrowsers:         opts.MaxBrowsers,
 		PageMaxTimeout:      opts.PageMaxTimeout,
 		ShowBrowser:         opts.ShowBrowser,
-		RequestCallback:     opts.RequestCallback,
+		RequestCallback:     requestCallback,
 		Interactive:         opts.Interactive,
 		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
@@ -226,7 +240,7 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger.Info("Diagnostics enabled", slog.String("directory", directory))
 	}
 
-	crawler := &Crawler{
+	crawler = &Crawler{
 		launcher:      launcher,
 		options:       opts,
 		logger:        opts.Logger,
@@ -242,12 +256,21 @@ func New(opts Options) (*Crawler, error) {
 }
 
 func (c *Crawler) Close() {
-	c.launcher.Close()
-	if c.diagnostics != nil {
-		if err := c.diagnostics.Close(); err != nil {
-			c.logger.Warn("Failed to close diagnostics", slog.String("error", err.Error()))
+	c.closeOnce.Do(func() {
+		c.launcher.Close()
+		if c.diagnostics != nil {
+			if err := c.diagnostics.Close(); err != nil {
+				c.logger.Warn("Failed to close diagnostics", slog.String("error", err.Error()))
+			}
 		}
-	}
+	})
+}
+
+// WaitEvents waits for page event callbacks started by this crawler to finish.
+// Call it after Close from outside any callback so callbacks calling Close do
+// not deadlock waiting on themselves.
+func (c *Crawler) WaitEvents() {
+	c.launcher.WaitEvents()
 }
 
 func (c *Crawler) GetCrawlGraph() *graph.CrawlGraph {
@@ -510,7 +533,11 @@ func navigationKey(nav *types.Action) string {
 }
 
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
+	drainedRoutes := false
 	defer func() {
+		if !drainedRoutes {
+			c.spaRoutes.discard()
+		}
 		page.SetPage(originalPage)
 		c.launcher.PutBrowserToPool(page)
 	}()
@@ -601,12 +628,21 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 	pageState.OriginID = currentPageHash
+	// a URL loads from any page, so its state hangs off the blank one; chaining
+	// it to the page open before would make every replay to it load that page
+	// and all the URLs loaded before it first
+	if action.Type == types.ActionTypeLoadURL {
+		pageState.OriginID = emptyPageHash
+	}
 
 	if c.options.ScopeValidator != nil {
 		if !c.options.ScopeValidator(pageState.URL) {
 			c.logger.Debug("Skipping navigation collection - current page is out of scope",
 				slog.String("url", pageState.URL),
 			)
+			// routes from this page's scripts belong to an app the crawl does
+			// not explore; left pending, the next page would resolve them
+			c.spaRoutes.discard()
 			if c.crawlQueue.Size() == 0 {
 				return ErrNoCrawlingAction
 			}
@@ -620,6 +656,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		if err := c.crawlGraph.AddPageState(*pageState); err != nil {
 			return err
 		}
+		// dropped rather than resolved against a later page; a page like this
+		// one was crawled before and loaded the same scripts first
+		c.spaRoutes.discard()
 		c.logger.Debug("Skipping navigation collection - explosion budget exhausted",
 			slog.String("url", pageState.URL),
 			slog.Uint64("simhash", pageState.SimHash),
@@ -652,6 +691,10 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	}
 
 	linkBase := c.linkBase(page, pageState.URL)
+	// route loads go first: they need nothing on screen, while a dialog over the
+	// page can fail every click and stop the crawl before it reaches them
+	drainedRoutes = true
+	navigations = append(c.spaRouteActions(page, pageState.URL), navigations...)
 	for _, nav := range navigations {
 		key := navigationKey(nav)
 		if _, ok := c.uniqueActions[key]; ok {
@@ -679,6 +722,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			continue
 		}
 		nav.OriginID = pageState.UniqueID
+		// the depth of the page the link was found on, so -d stops the crawl
+		// following a link found on a page that is already at the limit
+		nav.Depth = pageState.Depth
 
 		c.logger.Debug("Got new navigation",
 			slog.Any("navigation", nav),
@@ -757,17 +803,20 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	var err error
 	switch action.Type {
 	case types.ActionTypeLoadURL:
-		// Apply a timeout to every critical Rod call.
-		pTimeout := page.Timeout(c.options.PageMaxTimeout)
-
-		if err := pTimeout.Navigate(action.Input); err != nil {
+		if err := c.navigateWithRetries(ctx, page, action.Input); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
 			return err
 		}
 	case types.ActionTypeFillForm:
-		if err := c.processForm(ctx, page, action.Form); err != nil {
+		form := action.Form
+		if c.options.AutomaticFormFill && page != nil {
+			if live, err := liveForm(page, form); err == nil && live != nil {
+				form = live
+			}
+		}
+		if err := c.processForm(ctx, page, form); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
@@ -829,6 +878,63 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	}
 
 	return nil
+}
+
+// navigateWithRetries retries queued page loads only for transport failures.
+// -retry must not repeat a slow page operation after its deadline or a caller
+// cancellation, and it must not retry application-level navigation failures.
+func (c *Crawler) navigateWithRetries(ctx context.Context, page *browser.BrowserPage, url string) error {
+	return c.navigateWithRetriesFunc(ctx, page.GetContext(), url, func() error {
+		return page.Timeout(c.options.PageMaxTimeout).Navigate(url)
+	})
+}
+
+func (c *Crawler) navigateWithRetriesFunc(ctx, pageCtx context.Context, url string, navigate func() error) error {
+	attempts := 1 + max(c.options.Retries, 0)
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err = navigate()
+		if err == nil || !isRetryableNavigationError(err) || attempt == attempts {
+			return err
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if pageCtx != nil && pageCtx.Err() != nil {
+			return pageCtx.Err()
+		}
+		if c.logger != nil {
+			c.logger.Debug("Retrying a failed page load",
+				slog.String("url", url),
+				slog.Int("attempt", attempt),
+				slog.Int("retries", c.options.Retries),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+	return err
+}
+
+// isRetryableNavigationError limits retries to Chrome's transport-level
+// navigation failures. Timeouts, cancellations, certificate failures and
+// malformed or unsupported URLs are deliberately not retried.
+func isRetryableNavigationError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var navigationErr *rod.NavigationError
+	if !errors.As(err, &navigationErr) {
+		return false
+	}
+	switch navigationErr.Reason {
+	case "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED",
+		"net::ERR_CONNECTION_REFUSED", "net::ERR_ADDRESS_UNREACHABLE",
+		"net::ERR_NETWORK_CHANGED", "net::ERR_INTERNET_DISCONNECTED",
+		"net::ERR_TUNNEL_CONNECTION_FAILED":
+		return true
+	default:
+		return false
+	}
 }
 
 // isUnclickable reports whether err means the element is on the page but a
@@ -1061,7 +1167,7 @@ func (c *Crawler) tryAutoLogin(page *browser.BrowserPage, html string) bool {
 				c.logger.Debug("Could not find login field", slog.String("field", fieldName))
 				continue
 			}
-			if err := el.Input(value); err != nil {
+			if err := replaceText(el, value); err != nil {
 				c.logger.Debug("Could not fill login field", slog.String("field", fieldName))
 				continue
 			}

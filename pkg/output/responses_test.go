@@ -55,3 +55,46 @@ func TestStoreResponsePerAgent(t *testing.T) {
 		require.True(t, strings.Contains(string(index), filepath.Base(path)), "the index must name %s", path)
 	}
 }
+
+func TestGetResponseHostRejectsTraversalAndUnsafeHosts(t *testing.T) {
+	parentDir := t.TempDir()
+	storeDir := filepath.Join(parentDir, "responses")
+	require.NoError(t, os.MkdirAll(storeDir, 0o755))
+
+	for _, rawURL := range []string{
+		"http://../escaped",
+		"http://./current",
+		"file:///etc/passwd",
+		"http://a%2F..%2F..%2Fescaped/path",
+		`http://a%5C..%5Cescaped/path`,
+	} {
+		_, err := getResponseHost(rawURL)
+		require.Error(t, err, "expected error for unsafe host URL %q", rawURL)
+
+		_, fw, err := getResponseFile(storeDir, rawURL, "")
+		require.Error(t, err, "getResponseFile must reject unsafe host URL %q", rawURL)
+		require.Nil(t, fw)
+	}
+
+	// Ensure nothing was created in parentDir outside storeDir.
+	entries, err := os.ReadDir(parentDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "responses", entries[0].Name())
+
+	host, err := getResponseHost("https://example.com:8443/path")
+	require.NoError(t, err)
+	require.Equal(t, "example.com_8443", host)
+
+	singleLabelHost, err := getResponseHost("http://intranet/page")
+	require.NoError(t, err)
+	require.Equal(t, "intranet", singleLabelHost)
+
+	dotPortHost, err := getResponseHost("http://.:80/x")
+	require.NoError(t, err)
+	require.Equal(t, "._80", dotPortHost)
+
+	ipv6Host, err := getResponseHost("http://[::1]:8080/path")
+	require.NoError(t, err)
+	require.Equal(t, "[__1]_8080", ipv6Host)
+}

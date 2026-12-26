@@ -202,3 +202,38 @@ func TestHasTerminalVisibleAssertion(t *testing.T) {
 	}))
 	require.False(t, HasTerminalVisibleAssertion(nil))
 }
+
+func TestStepsFromRecording_TextSelectorTargetsInnermostElement(t *testing.T) {
+	rec := `{"steps": [
+		{"type": "click", "selectors": [["text/Sign in"]]}
+	]}`
+	steps, err := StepsFromRecording([]byte(rec), "", "")
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	// A plain //*[contains(...)] also matches <html> and <body>, which come
+	// first in document order, so the click would target the document root.
+	// Returning all innermost matches (without (...)[1]) lets findVisible skip
+	// invisible matches such as <title> or display:none elements.
+	require.Equal(t,
+		`xpath=//*[contains(normalize-space(.), "Sign in") and not(.//*[contains(normalize-space(.), "Sign in")])]`,
+		steps[0].Selector)
+}
+
+func TestExpandCredentialsSinglePass(t *testing.T) {
+	require.Equal(t, "alice{{password}}", ExpandCredentials("{{username}}", "alice{{password}}", "s3cr3t"))
+	require.Equal(t, "s3cr3t{{username}}", ExpandCredentials("{{password}}", "alice", "s3cr3t{{username}}"))
+	require.Equal(t, "alice{{password}}:p{{username}}", ExpandCredentials("{{username}}:{{password}}", "alice{{password}}", "p{{username}}"))
+}
+
+func TestStepsAfterFirstNavigateURLTrimsActionAndRequiresHostname(t *testing.T) {
+	steps := []LoginStep{
+		{Action: "navigate", Value: "https://:8080/missing-host"},
+		{Action: " navigate ", Value: " https://example.com/login "},
+		{Action: "fill", Selector: "#user", Value: "{{username}}"},
+	}
+
+	require.Equal(t, "https://example.com/login", FirstNavigateURL(steps))
+	rest, navURL := StepsAfterFirstNavigateURL(steps)
+	require.Equal(t, "https://example.com/login", navURL)
+	require.Equal(t, steps[2:], rest)
+}

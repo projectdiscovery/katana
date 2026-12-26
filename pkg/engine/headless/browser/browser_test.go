@@ -1,11 +1,16 @@
 package browser
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/rod/lib/launcher/flags"
+	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -263,4 +268,164 @@ func TestUserDataDirCleanup(t *testing.T) {
 		require.NoDirExists(t, tempDir)
 		require.Empty(t, bp.userDataDir)
 	})
+}
+
+func TestBrowserPageWaitTimeout(t *testing.T) {
+	var nilPage *BrowserPage
+	require.Equal(t, 15*time.Second, nilPage.waitTimeout(15*time.Second))
+
+	noLauncher := &BrowserPage{}
+	require.Equal(t, 20*time.Second, noLauncher.waitTimeout(20*time.Second))
+
+	zeroTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: 0}}}
+	require.Equal(t, 15*time.Second, zeroTimeout.waitTimeout(15*time.Second))
+
+	negTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: -3 * time.Second}}}
+	require.Equal(t, 20*time.Second, negTimeout.waitTimeout(20*time.Second))
+
+	customTimeout := &BrowserPage{launcher: &Launcher{opts: LauncherOptions{PageMaxTimeout: 4 * time.Second}}}
+	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(15*time.Second))
+	require.Equal(t, 4*time.Second, customTimeout.waitTimeout(20*time.Second))
+}
+
+func TestCloseBrowserPageCancelsBeforeWaitingForEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	bp := &BrowserPage{cancel: cancel}
+
+	var finished atomic.Bool
+	bp.events.Add(1)
+	go func() {
+		defer bp.events.Done()
+		<-ctx.Done()
+		time.Sleep(10 * time.Millisecond)
+		finished.Store(true)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		bp.CloseBrowserPage()
+		bp.WaitEvents()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("CloseBrowserPage and WaitEvents deadlocked without cancelling page context")
+	}
+
+	require.True(t, finished.Load(), "WaitEvents returned before in-flight event handler finished")
+}
+
+func TestCloseFromCallbackDoesNotDeadlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var l *Launcher
+	var err error
+	l, err = NewLauncher(LauncherOptions{
+		MaxBrowsers: 1,
+		RequestCallback: func(_ *output.Result) {
+			l.Close()
+		},
+	})
+	require.NoError(t, err)
+
+	bp := &BrowserPage{launcher: l, cancel: cancel}
+	l.mu.Lock()
+	l.pages[bp] = struct{}{}
+	l.mu.Unlock()
+
+	done := make(chan struct{})
+	var insideCallback atomic.Bool
+	bp.events.Add(1)
+	l.events.Add(1)
+	go func() {
+		defer func() {
+			bp.events.Done()
+			l.events.Done()
+			close(done)
+		}()
+		runEventLoop(func() {
+			insideCallback.Store(InCallback())
+			l.opts.RequestCallback(&output.Result{})
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Launcher.Close deadlocked when called from RequestCallback")
+	}
+
+	require.True(t, insideCallback.Load(), "InCallback must be true inside runEventLoop")
+	require.False(t, InCallback(), "InCallback must be false outside runEventLoop")
+	require.Error(t, ctx.Err(), "Close should cancel the page context")
+	require.NotPanics(t, func() { l.Close() }, "a second Close must not panic")
+	require.NotPanics(t, func() { l.putPool(nil) }, "returning a slot after Close must not panic")
+	l.WaitEvents()
+}
+
+func TestLauncherCloseCancelsTrackedEventPages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	l, err := NewLauncher(LauncherOptions{MaxBrowsers: 1})
+	require.NoError(t, err)
+
+	// An event page (such as an adopted popup or a page mid-setup) is tracked
+	// in eventPages even when not in l.pages.
+	popup := &BrowserPage{launcher: l, cancel: cancel}
+	l.mu.Lock()
+	l.eventPages[popup] = struct{}{}
+	l.events.Add(1)
+	l.mu.Unlock()
+
+	go func() {
+		defer func() {
+			l.mu.Lock()
+			delete(l.eventPages, popup)
+			l.mu.Unlock()
+			l.events.Done()
+		}()
+		runEventLoop(func() { <-ctx.Done() })
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		l.Close()
+		l.WaitEvents()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("Launcher.Close and WaitEvents hung on tracked event page")
+	}
+
+	require.Error(t, ctx.Err(), "Close must cancel tracked event page context")
+}
+
+func TestNetHTTPResponseFromProtoPreservesMultiValueHeaders(t *testing.T) {
+	status := 200
+	resp := netHTTPResponseFromProto(&proto.FetchRequestPaused{
+		ResponseStatusCode: &status,
+		ResponseStatusText: "OK",
+		ResponseHeaders: []*proto.FetchHeaderEntry{
+			{Name: "Link", Value: "</a.js>; rel=preload"},
+			{Name: "link", Value: "</b.css>; rel=preload"},
+			{Name: "Set-Cookie", Value: "a=1; Path=/"},
+			{Name: "Set-Cookie", Value: "b=2; HttpOnly"},
+			nil,
+			{Name: "Content-Type", Value: "text/html"},
+		},
+	}, []byte("ok"))
+
+	require.Equal(t, 200, resp.StatusCode)
+	require.Equal(t, []string{"</a.js>; rel=preload", "</b.css>; rel=preload"}, resp.Header.Values("Link"))
+	require.Equal(t, []string{"a=1; Path=/", "b=2; HttpOnly"}, resp.Header.Values("Set-Cookie"))
+	require.Equal(t, "text/html", resp.Header.Get("Content-Type"))
 }

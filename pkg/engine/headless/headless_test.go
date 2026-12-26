@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/engine/parser"
@@ -14,6 +15,8 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
+	"github.com/projectdiscovery/katana/pkg/utils/scope"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,7 +127,7 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 		Response: makeResponse(t, pageURL, html),
 	}
 
-	// Register the real request URL first (matching the reordered callback flow).
+	// Register the real request URL first, as RequestCallback does.
 	h.isUniqueURL("", rr.Request.URL)
 
 	results := h.performAdditionalAnalysis(rr, "")
@@ -141,12 +144,119 @@ func TestPerformAdditionalAnalysisDedups(t *testing.T) {
 	require.Len(t, results, 2, "only the two unique non-page links should be returned")
 }
 
+func TestPerformAdditionalAnalysisRespectsScopeValidator(t *testing.T) {
+	html := `<html><body>
+		<a href="https://example.com/in-scope">In scope</a>
+		<a href="https://external.test/out-of-scope">Out of scope</a>
+		<a href="http://10.0.0.1/excluded">Excluded</a>
+	</body></html>`
+	pageURL := "https://example.com/page"
+
+	newScopedHeadless := func(t *testing.T, displayOutScope bool) (*Headless, func(string) bool) {
+		t.Helper()
+		h := newTestHeadless(t, false, false)
+		h.options.Options.DisplayOutScope = displayOutScope
+		sm, err := scope.NewManager(nil, nil, "rdn", false)
+		require.NoError(t, err)
+		np, err := networkpolicy.New(networkpolicy.Options{DenyList: []string{"10.0.0.1"}})
+		require.NoError(t, err)
+		h.options.ScopeManager = sm
+		h.options.NetworkPolicy = np
+		return h, validateScopeFunc(h, pageURL)
+	}
+
+	t.Run("drops_out_of_scope_and_excluded_when_display_out_scope_off", func(t *testing.T) {
+		h, inScope := newScopedHeadless(t, false)
+		rr := &output.Result{
+			Request:  &navigation.Request{URL: pageURL},
+			Response: makeResponse(t, pageURL, html),
+		}
+
+		results := h.performAdditionalAnalysis(rr, "", inScope)
+		require.Len(t, results, 1)
+		require.Equal(t, "https://example.com/in-scope", results[0].Request.URL)
+
+		// Dropped URLs should not touch UniqueFilter.
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "http://10.0.0.1/excluded")))
+	})
+
+	t.Run("keeps_out_of_scope_but_still_drops_excluded_when_display_out_scope_on", func(t *testing.T) {
+		h, inScope := newScopedHeadless(t, true)
+		rr := &output.Result{
+			Request:  &navigation.Request{URL: pageURL},
+			Response: makeResponse(t, pageURL, html),
+		}
+
+		// Browser navigation validator must remain strictly scoped even with -do.
+		require.False(t, inScope("https://external.test/out-of-scope"))
+		require.False(t, inScope("http://10.0.0.1/excluded"))
+
+		results := h.performAdditionalAnalysis(rr, "", inScope)
+		var got []string
+		for _, r := range results {
+			got = append(got, r.Request.URL)
+		}
+		require.ElementsMatch(t, []string{
+			"https://example.com/in-scope",
+			"https://external.test/out-of-scope",
+		}, got)
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "http://10.0.0.1/excluded")))
+		require.False(t, h.options.UniqueFilter.HasURL("found\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+		require.True(t, h.options.UniqueFilter.HasURL("oos\x00"+h.dedupKey("", "https://external.test/out-of-scope")))
+	})
+}
+
+func TestOutOfScopeDiscoveryDoesNotSuppressOtherSeed(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+	writer := new(recordingWriter)
+	h.options.OutputWriter = writer
+	h.options.Options.DisplayOutScope = true
+	sm, err := scope.NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+	np, err := networkpolicy.New(networkpolicy.Options{})
+	require.NoError(t, err)
+	h.options.ScopeManager = sm
+	h.options.NetworkPolicy = np
+
+	pageA := "https://a.test/"
+	rrA := &output.Result{
+		Request:  &navigation.Request{URL: pageA},
+		Response: makeResponse(t, pageA, `<a href="https://b.test/x">X</a><a href="https://b.test/fetched">F</a>`),
+	}
+	resultsA := h.performAdditionalAnalysis(rrA, "", validateScopeFunc(h, pageA))
+	require.Len(t, resultsA, 2)
+	require.True(t, resultsA[0].Request.OutOfScope)
+	h.writeUnfetched("", resultsA)
+	require.ElementsMatch(t, []string{"https://b.test/x", "https://b.test/fetched"}, writer.urls)
+
+	// A repeated out-of-scope discovery is still reported once.
+	require.Empty(t, h.performAdditionalAnalysis(rrA, "", validateScopeFunc(h, pageA)))
+
+	// The out-of-scope row must not consume the fetched keys of the URL.
+	require.True(t, h.registerFetched("", "https://b.test/fetched"))
+
+	// Another seed finding the URL in scope must still report it.
+	pageB := "https://b.test/"
+	rrB := &output.Result{
+		Request:  &navigation.Request{URL: pageB},
+		Response: makeResponse(t, pageB, `<a href="https://b.test/x">X</a>`),
+	}
+	inScopeB := validateScopeFunc(h, pageB)
+	require.True(t, inScopeB("https://b.test/x"))
+	resultsB := h.performAdditionalAnalysis(rrB, "", inScopeB)
+	require.Len(t, resultsB, 1)
+	require.False(t, resultsB[0].Request.OutOfScope)
+	h.writeUnfetched("", resultsB)
+	require.ElementsMatch(t, []string{"https://b.test/x", "https://b.test/fetched", "https://b.test/x"}, writer.urls)
+}
+
 func TestAdditionalAnalysisStillRunsForDuplicateRequests(t *testing.T) {
 	h := newTestHeadless(t, false, false)
 
-	// Simulate page A discovering URL B via additional analysis.
+	// Simulate the browser fetching pages A and B.
 	h.isUniqueURL("", "https://example.com/a")
-	h.isUniqueURL("", "https://example.com/b") // as if discovered from A's analysis
+	h.isUniqueURL("", "https://example.com/b")
 
 	// Now the browser visits B. B is a duplicate, but its response body
 	// contains a new URL C that we should still discover.
@@ -200,6 +310,29 @@ func TestPerformAdditionalAnalysisHonorsParserOptions(t *testing.T) {
 	}
 	require.True(t, found["https://example.com/api/inline_secret"], "-jc inline script endpoint not extracted, got %v", found)
 	require.True(t, found["https://example.com/redirected"], "Location header not extracted, got %v", found)
+}
+
+func TestPerformAdditionalAnalysisNextBuildManifest(t *testing.T) {
+	h := newTestHeadless(t, false, false)
+	p := parser.NewResponseParser()
+	p.InitWithOptions(&parser.Options{ScrapeJSResponses: true})
+	h.options.Parser = p
+
+	manifestURL := "https://cdn.example.net/_next/static/b1d/_buildManifest.js"
+	body := `self.__BUILD_MANIFEST={"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]};`
+	resp := makeResponse(t, manifestURL, body)
+	resp.RootHostname = "example.com"
+	results := h.performAdditionalAnalysis(&output.Result{
+		Request:  &navigation.Request{URL: manifestURL},
+		Response: resp,
+	}, "")
+
+	found := map[string]bool{}
+	for _, r := range results {
+		found[r.Request.URL] = true
+	}
+	require.True(t, found["https://cdn.example.net/_next/static/chunks/pages/admin-2.js"], "chunk should use the manifest host, got %v", found)
+	require.False(t, found["https://cdn.example.net/admin"], "CDN manifest should not queue its routes on the CDN, got %v", found)
 }
 
 func TestIsUniqueURLSimilarityPerAgent(t *testing.T) {
@@ -267,4 +400,12 @@ func TestDropCustomHeaders(t *testing.T) {
 	onlyCustom := map[string]string{"Cookie": "a=1; b=2"}
 	dropCustomHeaders(onlyCustom, map[string]string{"Cookie": "a=1;b=2"})
 	require.Empty(t, onlyCustom)
+}
+
+func TestPageMaxTimeout(t *testing.T) {
+	require.Equal(t, 30*time.Second, pageMaxTimeout(nil))
+	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: 0}))
+	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: -5}))
+	require.Equal(t, 1*time.Second, pageMaxTimeout(&types.Options{Timeout: 1}))
+	require.Equal(t, 10*time.Second, pageMaxTimeout(&types.Options{Timeout: 10}))
 }

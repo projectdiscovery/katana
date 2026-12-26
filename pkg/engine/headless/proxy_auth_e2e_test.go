@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
@@ -22,11 +23,13 @@ import (
 // through a proxy that requires Basic auth: the -proxy URL credentials must
 // answer the proxy's challenge or every navigation ends at its 407.
 func TestE2E_Crawl_AuthenticatesToUpstreamProxy(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
 	browserPath, found := launcher.LookPath()
 	if !found || browserPath == "" {
 		t.Skip("chrome/chromium not found, skipping proxy auth crawl e2e")
 	}
+	browserlimit.Acquire(t)
 
 	var targetSawHits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

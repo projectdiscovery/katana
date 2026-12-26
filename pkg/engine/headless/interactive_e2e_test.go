@@ -13,13 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/stretchr/testify/require"
 )
 
 func TestInteractiveCrawlFourLevelsWithScopedHeaders(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
 	var thirdPartyAuth atomic.Bool
 	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -74,9 +77,10 @@ func TestInteractiveCrawlFourLevelsWithScopedHeaders(t *testing.T) {
 	defer cancel()
 	c, err := crawler.New(crawler.Options{
 		Context: ctx, MaxBrowsers: 1, MaxDepth: 1, PageMaxTimeout: 15 * time.Second, NoSandbox: true,
-		RootURL:       lab.URL,
-		CustomHeaders: map[string]string{"Cookie": "session=ok", "Authorization": "Bearer secret"},
-		Interactive:   true, InteractionDepth: 4,
+		UseInstalledChrome: true,
+		RootURL:            lab.URL,
+		CustomHeaders:      map[string]string{"Cookie": "session=ok", "Authorization": "Bearer secret"},
+		Interactive:        true, InteractionDepth: 4,
 		InteractionSelector: "button", InteractionMaxStates: 20,
 		InteractionMaxActions: 20, InteractionSettle: time.Second,
 		ScopeValidator: func(u string) bool { return strings.HasPrefix(u, lab.URL) },
@@ -98,15 +102,21 @@ func TestInteractiveCrawlFourLevelsWithScopedHeaders(t *testing.T) {
 }
 
 func TestInteractiveDurationContinuesQueuedCrawl(t *testing.T) {
+	t.Parallel()
 	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
+	wsURL := sharedBrowserWSURL(t)
 	lab := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `<html><body>queued crawl</body></html>`)
 	}))
 	defer lab.Close()
 	var observed atomic.Bool
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 	c, err := crawler.New(crawler.Options{
-		Context: context.Background(), MaxBrowsers: 1, MaxDepth: 1, NoSandbox: true,
-		MaxCrawlDuration: 20 * time.Second, PageMaxTimeout: 5 * time.Second,
+		Context: ctx, MaxBrowsers: 1, MaxDepth: 1, NoSandbox: true,
+		ChromeWSUrl:      wsURL,
+		MaxCrawlDuration: 20 * time.Second, PageMaxTimeout: 10 * time.Second,
 		RootURL: lab.URL, Interactive: true, InteractionDepth: 4,
 		InteractionSelector: "button", InteractionDuration: time.Millisecond,
 		RequestCallback: func(result *output.Result) {

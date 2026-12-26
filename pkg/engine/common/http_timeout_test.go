@@ -30,7 +30,7 @@ func TestBuildHttpClient_HonorsTimeoutOption(t *testing.T) {
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
 
-	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 1}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 1}, nil, nil)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest("GET", ts.URL, nil)

@@ -1,6 +1,8 @@
 package common
 
 import (
+	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -47,8 +49,29 @@ func TestParseRetryAfter(t *testing.T) {
 	require.False(t, ok)
 	_, ok = parseRetryAfter("-1", now)
 	require.False(t, ok)
+	_, ok = parseRetryAfter("-99999999999999999999", now)
+	require.False(t, ok)
+	_, ok = parseRetryAfter("1oops", now)
+	require.False(t, ok)
+	_, ok = parseRetryAfter("99999999999999999999oops", now)
+	require.False(t, ok)
 	_, ok = parseRetryAfter("soon", now)
 	require.False(t, ok)
+
+	for _, huge := range []string{"10000000000", "18446744074", "1700000000000", "99999999999999999999"} {
+		delay, ok = parseRetryAfter(huge, now)
+		require.True(t, ok, "Retry-After %q must parse as saturated delay", huge)
+		require.Equal(t, time.Duration(math.MaxInt64), delay, "Retry-After %q must saturate instead of overflowing", huge)
+		require.Greater(t, delay, retryAfterCap)
+
+		resp := &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {huge}},
+		}
+		retry, err := transientRetryPolicy(false)(context.Background(), resp, nil)
+		require.NoError(t, err)
+		require.False(t, retry, "Retry-After %q past cap must stop retries", huge)
+	}
 }
 
 // transientServer answers with code once, then with a page, and counts the
@@ -75,7 +98,7 @@ func doRequest(t *testing.T, retries int, url string) (*http.Response, error) {
 	t.Helper()
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil, nil)
 	require.NoError(t, err)
 	req, err := retryablehttp.NewRequest(http.MethodGet, url, nil)
 	require.NoError(t, err)
@@ -192,4 +215,45 @@ func TestBuildHttpClient_WaitsTheRetryAfter(t *testing.T) {
 	gap := times[1].Sub(times[0])
 	require.GreaterOrEqual(t, gap, 1900*time.Millisecond, "the retry must wait the Retry-After the server sent, got %s", gap)
 	require.Less(t, gap, 5*time.Second, "the retry must not wait longer than the Retry-After, got %s", gap)
+}
+
+// When a page budget is active and a followed redirect lands on a 429, retrying
+// would replay the original URL into CheckRedirect after the budget is spent,
+// turning the 429 into a 302 via ErrUseLastResponse. Preserve the 429 instead.
+func TestBuildHttpClient_Preserves429AfterBudgetedRedirect(t *testing.T) {
+	var startHits, targetHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			startHits.Add(1)
+			http.Redirect(w, r, "/target", http.StatusFound)
+		case "/target":
+			targetHits.Add(1)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	// Budget of 2 total pages: 1 already spent on /start, 1 left for the redirect hop.
+	var remaining atomic.Int32
+	remaining.Store(1)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: 1, Timeout: 10}, nil, func() bool {
+		return remaining.Add(-1) >= 0
+	})
+	require.NoError(t, err)
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/start", nil)
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "must preserve 429 instead of returning 302 on retry")
+	require.EqualValues(t, 1, startHits.Load(), "must not replay /start after budget is exhausted")
+	require.EqualValues(t, 1, targetHits.Load())
 }

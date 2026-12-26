@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -51,6 +52,8 @@ func NewResponseParser() *Parser {
 		// Body based parsers
 		{bodyParser, bodyATagParser},
 		{bodyParser, bodyLinkHrefTagParser},
+		{bodyParser, bodyImportMapParser},
+		{bodyParser, bodySpeculationRulesParser},
 		{bodyParser, bodyBackgroundTagParser},
 		{bodyParser, bodyAudioTagParser},
 		{bodyParser, bodyAppletTagParser},
@@ -87,6 +90,9 @@ func NewResponseParser() *Parser {
 
 		// API description parsers
 		{contentParser, openAPISpecParser},
+		{contentParser, wsdlParser},
+		// reads only the URL, so it runs on a service that answers with no body
+		{headerParser, soapServiceParser},
 
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},
@@ -95,10 +101,18 @@ func NewResponseParser() *Parser {
 
 // parseResponse runs the response parsers on the navigation response
 func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	return p.parseResponse(resp, 0)
+}
+
+// parseResponse parses one document, and the inline documents its iframes carry
+// in srcdoc, which nest up to maxSrcDocNesting deep.
+func (p *Parser) parseResponse(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
 	resp = withDocumentBase(resp)
 	for _, parser := range *p {
 		switch {
-		case parser.parserType == headerParser && resp.Resp != nil:
+		// the header parsers describe the response itself, and an inline
+		// document has no response of its own: it is carried by the page's
+		case parser.parserType == headerParser && resp.Resp != nil && srcDocDepth == 0:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		case parser.parserType == bodyParser && resp.Reader != nil:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
@@ -106,6 +120,52 @@ func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		}
 	}
+	return append(navigationRequests, p.parseSrcDocFrames(resp, srcDocDepth)...)
+}
+
+// maxSrcDocNesting bounds how deep the inline documents of iframes are read.
+// An srcdoc attribute holds a whole HTML document, which can hold an iframe
+// with an srcdoc of its own; the limit stops a page that nests them.
+const maxSrcDocNesting = 5
+
+// parseSrcDocFrames reads the links of the inline documents that iframes carry
+// in their srcdoc attribute. The attribute is a document, not a reference: it
+// used to be handed to the endpoint expressions as if it were a script, so a
+// link such as <a href="/admin"> or an image at logo.png was missed, and a path
+// with a dot in its last segment came back cut at the dot.
+func (p *Parser) parseSrcDocFrames(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
+	if srcDocDepth >= maxSrcDocNesting || resp == nil || resp.Reader == nil || resp.Resp == nil || resp.Resp.Request == nil {
+		return nil
+	}
+	resp.Reader.Find("iframe[srcdoc]").Each(func(i int, item *goquery.Selection) {
+		srcDoc, ok := item.Attr("srcdoc")
+		if !ok || strings.TrimSpace(srcDoc) == "" {
+			return
+		}
+		reader, err := goquery.NewDocumentFromReader(strings.NewReader(srcDoc))
+		if err != nil {
+			return
+		}
+		// an inline document has no url of its own: its references resolve
+		// against the page that carries it, exactly as they do in a browser, and
+		// a <base> of its own resolves against that page's base
+		inline := *resp
+		inline.Reader = reader
+		inline.Body = srcDoc
+		if base := srcDocBase(resp, reader); base != nil {
+			ctx := context.WithValue(inline.Resp.Request.Context(), documentBaseKey{}, base)
+			httpResp := *inline.Resp
+			httpResp.Request = inline.Resp.Request.WithContext(ctx)
+			inline.Resp = &httpResp
+		}
+		// custom fields describe the page, whose body and headers the top-level
+		// parse already matched: a carrier from the inline copy repeats it
+		for _, request := range p.parseResponse(&inline, srcDocDepth+1) {
+			if len(request.CustomFields) == 0 {
+				navigationRequests = append(navigationRequests, request)
+			}
+		}
+	})
 	return
 }
 
@@ -142,6 +202,12 @@ type documentBaseKey struct{}
 // document base URL, so it is found once per parse rather than per reference.
 func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Reader == nil {
+		return resp
+	}
+	// a document read inside another one, such as the srcdoc of an iframe, has
+	// no base of its own: it resolves against the base of the page that carries
+	// it, which is already in the context
+	if _, ok := resp.Resp.Request.Context().Value(documentBaseKey{}).(*url.URL); ok {
 		return resp
 	}
 	ctx := context.WithValue(resp.Resp.Request.Context(), documentBaseKey{}, findDocumentBase(resp))
@@ -184,6 +250,32 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 	return requestURL
 }
 
+// srcDocBase returns the base the references of an inline document resolve
+// against: its own <base> resolved against the base of the page that carries it,
+// or that page's base when it has none.
+func srcDocBase(parent *navigation.Response, reader *goquery.Document) *url.URL {
+	inherited := documentBase(parent)
+	if reader == nil {
+		return inherited
+	}
+	for _, node := range reader.Nodes {
+		href, ok := firstBaseHref(node)
+		if !ok {
+			continue
+		}
+		reference, err := url.Parse(href)
+		if err != nil {
+			return inherited
+		}
+		base := inherited.ResolveReference(reference)
+		if base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
+			return inherited
+		}
+		return base
+	}
+	return inherited
+}
+
 // firstBaseHref returns the href of the first HTML <base> element with one,
 // in tree order, skipping template contents.
 func firstBaseHref(node *html.Node) (string, bool) {
@@ -211,7 +303,7 @@ func firstBaseHref(node *html.Node) (string, bool) {
 func isScriptOrStyleResponse(resp *navigation.Response) bool {
 	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
 	return stringsutil.HasSuffixAny(strings.ToLower(resp.Resp.Request.URL.Path), ".js", ".css") ||
-		strings.Contains(contentType, "/javascript") || strings.Contains(contentType, "text/css")
+		isJavaScriptContentType(contentType) || strings.Contains(contentType, "text/css")
 }
 
 // documentResponse returns resp with its request URL replaced by the document
@@ -353,6 +445,85 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 	return
 }
 
+// bodyImportMapParser reads the module URLs an import map names. A module
+// imported by a bare name, such as import "app", is only ever fetched through
+// the map, so no link or script src on the page points to it.
+func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
+			return
+		}
+		// read loosely: a browser skips an entry of the wrong type and keeps
+		// its siblings, so one bad entry must not hide the rest
+		var importMap struct {
+			Imports   map[string]any `json:"imports"`
+			Scopes    map[string]any `json:"scopes"`
+			Integrity map[string]any `json:"integrity"`
+		}
+		if decodeLoosely(item.Text(), &importMap) != nil {
+			return
+		}
+		specifiers := []any{importMap.Imports}
+		for _, scope := range importMap.Scopes {
+			specifiers = append(specifiers, scope)
+		}
+		for _, mapping := range specifiers {
+			mapping, _ := mapping.(map[string]any)
+			for _, target := range mapping {
+				if target, ok := target.(string); ok && target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+				}
+			}
+		}
+		for target, hash := range importMap.Integrity {
+			if _, ok := hash.(string); ok && target != "" {
+				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
+			}
+		}
+	})
+	return
+}
+
+// decodeLoosely decodes JSON into v, keeping numbers as text: a number no
+// float64 holds, such as 1e400, would otherwise fail the whole document over a
+// field that is never read.
+func decodeLoosely(text string, v any) error {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	return decoder.Decode(v)
+}
+
+// bodySpeculationRulesParser reads the URLs a page asks the browser to
+// prefetch or prerender. Only list rules name URLs; document rules hold
+// patterns over the links already on the page.
+func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	resp.Reader.Find("script[type]").Each(func(i int, item *goquery.Selection) {
+		scriptType, _ := item.Attr("type")
+		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
+			return
+		}
+		// read loosely, as a browser keeps the valid rules next to a bad one
+		var rules struct {
+			Prefetch  []any `json:"prefetch"`
+			Prerender []any `json:"prerender"`
+		}
+		if decodeLoosely(item.Text(), &rules) != nil {
+			return
+		}
+		for _, rule := range append(rules.Prefetch, rules.Prerender...) {
+			rule, _ := rule.(map[string]any)
+			urls, _ := rule["urls"].([]any)
+			for _, target := range urls {
+				if target, ok := target.(string); ok && target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
+				}
+			}
+		}
+	})
+	return
+}
+
 // bodyEmbedTagParser parses Embed tag from response
 func bodyEmbedTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("embed[src]").Each(func(i int, item *goquery.Selection) {
@@ -381,13 +552,6 @@ func bodyIframeTagParser(resp *navigation.Response) (navigationRequests []*navig
 		src, ok := item.Attr("src")
 		if ok && src != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(src, "iframe", "src", resp))
-		}
-		srcDoc, ok := item.Attr("srcdoc")
-		if ok && srcDoc != "" {
-			endpoints := utils.ExtractRelativeEndpoints(srcDoc)
-			for _, item := range endpoints {
-				navigationRequests = append(navigationRequests, newDocumentRequest(item, "iframe", "srcdoc", resp))
-			}
 		}
 	})
 	return
@@ -1244,13 +1408,19 @@ func bodyMetaContentTagParser(resp *navigation.Response) (navigationRequests []*
 		}
 		// browsers ignore report-uri in a meta policy, but the server-side
 		// endpoint it names is real
+		reported := map[string]bool{}
 		if strings.EqualFold(equiv, "content-security-policy") || strings.EqualFold(equiv, "content-security-policy-report-only") {
 			for _, target := range utils.ParseCSPReportURIs(header) {
+				reported[target] = true
 				navigationRequests = append(navigationRequests, newDocumentRequest(target, "meta", strings.ToLower(equiv), resp))
 			}
 		}
 		extracted := utils.ExtractRelativeEndpoints(header)
 		for _, item := range extracted {
+			// a report target is already queued above, with its own attribute
+			if reported[item] {
+				continue
+			}
 			navigationRequests = append(navigationRequests, newDocumentRequest(item, "meta", "refresh", resp))
 		}
 	})
@@ -1312,16 +1482,218 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// Only process javascript file based on path or content type
 	// CSS, JS are supported for relative endpoint extraction.
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	contentType := resp.Resp.Header.Get("Content-Type")
-	if !stringsutil.HasSuffixAny(resp.Resp.Request.URL.Path, ".js", ".css") && !strings.Contains(contentType, "/javascript") {
+	if !stringsutil.HasSuffixAny(path, ".js", ".css") && !isJavaScriptContentType(contentType) {
 		return
 	}
 
-	endpointsItems := utils.ExtractRelativeEndpoints(string(resp.Body))
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
+
+	endpointsItems := utils.ExtractRelativeEndpoints(withoutViteDeps(resp))
 	for _, item := range endpointsItems {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "js", "regex", resp))
 	}
 	return
+}
+
+// nextBuildManifestParser queues the page routes and chunk files a Next.js
+// _buildManifest.js lists. Chunks of pages no link points to are only named
+// here, and their paths resolve against /_next/, not the manifest URL.
+func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	manifestURL := resp.Resp.Request.URL
+	if !utils.IsNextBuildManifest(manifestURL.Path) {
+		return
+	}
+	// the manifest path includes the asset prefix; routes use the basePath,
+	// which differs from it for a relative assetPrefix
+	manifestPrefix := manifestURL.Path[:strings.Index(manifestURL.Path, "/_next/static/")]
+	root := manifestURL.Scheme + "://" + manifestURL.Host
+	assetRoot := root + manifestPrefix
+	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
+	source := manifestURL.String()
+	routes, rewrites, assets := utils.ParseNextBuildManifest(resp.Body)
+	// a manifest on another host, such as an assetPrefix CDN, does not tell
+	// which origin serves the pages, so only its chunks are queued; the www
+	// host a seed redirects to is the same app
+	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
+	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
+		queue := func(base string, paths []string) {
+			for _, path := range paths {
+				target := base + path
+				if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+					target = path
+				}
+				navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "next-build-manifest", resp))
+			}
+		}
+		queue(routeRoot, routes)
+		queue(root, rewrites)
+	}
+	for _, asset := range assets {
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
+	}
+	return
+}
+
+// webpackChunkParser queues the lazy chunks a webpack 5 runtime can load.
+// Their names are built at run time from id maps, so no string in the
+// bundle holds a whole chunk path.
+func webpackChunkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return
+	}
+	files, publicPath, literal := utils.WebpackChunks(resp.Body)
+	source := resp.Resp.Request.URL.String()
+	for _, file := range files {
+		if target := webpackChunkURL(resp.Resp.Request.URL, resp.RootHostname, file, publicPath, literal); target != "" {
+			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "webpack-chunk", resp))
+		}
+	}
+	return
+}
+
+// webpackChunkURL places a chunk file, trusting in order: an absolute
+// publicPath; a root-relative publicPath on the crawled host; the runtime
+// sitting in the chunk's own folder, as on an asset CDN, with a relative
+// literal publicPath applied under it. Anything else, such as a publicPath set
+// from a global at run time, cannot be placed.
+func webpackChunkURL(script *url.URL, rootHostname, file, publicPath string, literal bool) string {
+	origin := script.Scheme + "://" + script.Host
+	if literal && (strings.HasPrefix(publicPath, "https://") || strings.HasPrefix(publicPath, "http://")) {
+		return publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "//") {
+		return script.Scheme + ":" + publicPath + file
+	}
+	if literal && strings.HasPrefix(publicPath, "/") && (rootHostname == "" || strings.EqualFold(script.Hostname(), rootHostname)) {
+		return origin + publicPath + file
+	}
+	if i := strings.LastIndex(file, "/"); i >= 0 {
+		fileDir := file[:i+1]
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if strings.HasSuffix(scriptDir, "/"+fileDir) {
+			base := strings.TrimSuffix(scriptDir, fileDir)
+			if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+				base += publicPath
+			}
+			return origin + base + file
+		}
+	} else {
+		scriptDir := script.Path[:strings.LastIndex(script.Path, "/")+1]
+		if literal && publicPath != "" && !strings.HasPrefix(publicPath, "/") {
+			scriptDir += publicPath
+		}
+		return origin + scriptDir + file
+	}
+	return ""
+}
+
+// viteDeps reads the __vite__mapDeps lists of a JavaScript response and the
+// app base they resolve against. ok is false when the base cannot be told
+// from the bundle path; the lists are then left to the ordinary parsers.
+func viteDeps(resp *navigation.Response) (base string, deps []string, spans [][2]int, ok bool) {
+	if resp.Resp == nil || resp.Resp.Request == nil {
+		return "", nil, nil, false
+	}
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
+	if strings.HasSuffix(path, ".css") || (!strings.HasSuffix(path, ".js") && !isJavaScriptContentType(resp.Resp.Header.Get("Content-Type"))) {
+		return "", nil, nil, false
+	}
+	deps, spans = utils.ViteMapDeps(resp.Body)
+	// the escaped path, so a %23 in a folder name stays a path character
+	base, ok = viteBase(resp.Resp.Request.URL.EscapedPath(), deps)
+	return base, deps, spans, ok
+}
+
+// withoutViteDeps blanks the __vite__mapDeps lists viteMapDepsParser places,
+// as their base-relative entries read against the bundle's folder are wrong.
+// Equal strings elsewhere in the body are kept.
+func withoutViteDeps(resp *navigation.Response) string {
+	_, _, spans, ok := viteDeps(resp)
+	if !ok {
+		return resp.Body
+	}
+	body := []byte(resp.Body)
+	for _, span := range spans {
+		for i := span[0]; i < span[1]; i++ {
+			body[i] = ' '
+		}
+	}
+	return string(body)
+}
+
+// viteMapDepsParser queues the files a Vite bundle lists in __vite__mapDeps.
+func viteMapDepsParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	base, deps, _, ok := viteDeps(resp)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	seen := make(map[string]struct{}, len(deps))
+	for _, dep := range deps {
+		target := dep
+		if utils.IsBaseRelativeViteDep(dep) {
+			target = base + dep
+		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "vite-mapdeps", resp))
+	}
+	return
+}
+
+// viteBase finds the app base from the bundle's own path: a bundle in
+// /docs/assets/chunks/ listing assets/chunks/x.js means a base of /docs/.
+// Entries that point to different bases leave it unknown.
+func viteBase(scriptPath string, deps []string) (string, bool) {
+	scriptDir := scriptPath[:strings.LastIndex(scriptPath, "/")+1]
+	base := ""
+	for _, dep := range deps {
+		i := strings.LastIndex(dep, "/")
+		if i < 0 || !utils.IsBaseRelativeViteDep(dep) {
+			continue
+		}
+		depDir := dep[:i+1]
+		if !strings.HasSuffix(scriptDir, "/"+depDir) {
+			// A bundle can sit outside the chunk folder it lists, for example
+			// assets/index.js listing assets/chunks/a.js. Match the leading
+			// folder both paths share under the app base.
+			matched := ""
+			for end := 0; end < len(depDir); {
+				slash := strings.IndexByte(depDir[end:], '/')
+				if slash < 0 {
+					break
+				}
+				end += slash + 1
+				if strings.HasSuffix(scriptDir, "/"+depDir[:end]) {
+					matched = depDir[:end]
+				}
+			}
+			if matched == "" {
+				continue
+			}
+			depDir = matched
+		}
+		candidate := strings.TrimSuffix(scriptDir, depDir)
+		if base != "" && base != candidate {
+			return "", false
+		}
+		base = candidate
+	}
+	return base, base != ""
 }
 
 // scriptJSFileSourceMapParser queues the source map a script names in its
@@ -1408,6 +1780,43 @@ func openAPISpecParser(resp *navigation.Response) (navigationRequests []*navigat
 	return
 }
 
+// wsdlParser queues the service addresses, imported documents and HTTP binding
+// operations a WSDL document names.
+func wsdlParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || (!strings.Contains(resp.Body, "wsdl") && !strings.Contains(resp.Body, "XMLSchema")) {
+		return
+	}
+	locations, ok := utils.WSDLLocations(resp.Body)
+	if !ok {
+		return
+	}
+	source := resp.Resp.Request.URL.String()
+	for _, location := range locations {
+		navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(location, source, "wsdl", "location", resp))
+	}
+	return
+}
+
+// soapServiceParser asks an ASP.NET (.asmx) or WCF (.svc) service for its
+// WSDL. A service can turn off the help page that points to its WSDL and
+// still serve ?wsdl.
+func soapServiceParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	if resp.Resp == nil || resp.StatusCode == http.StatusNotFound || resp.IsRedirect() {
+		return
+	}
+	serviceURL := resp.Resp.Request.URL
+	if serviceURL.RawQuery != "" {
+		return
+	}
+	if !utils.IsSOAPServicePath(serviceURL.Path) {
+		return
+	}
+	wsdlURL := *serviceURL
+	wsdlURL.RawQuery = "wsdl"
+	wsdlURL.Fragment = ""
+	return []*navigation.Request{navigation.NewNavigationRequestURLFromResponse(wsdlURL.String(), serviceURL.String(), "wsdl", "service", resp)}
+}
+
 // A WebSocket URL is a URL a script builds, and the URL standard writes the
 // query of one as UTF-8 whatever charset the page that carried the script was
 // served in, so it takes the script path and not the document one.
@@ -1428,13 +1837,15 @@ func isJavaScriptContentType(contentType string) bool {
 	if err != nil {
 		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
 	}
-	switch strings.ToLower(mediaType) {
+	mediaType = strings.ToLower(mediaType)
+	switch mediaType {
 	case "application/javascript", "text/javascript",
 		"application/x-javascript", "text/x-javascript",
 		"application/ecmascript", "text/ecmascript":
 		return true
 	}
-	return false
+	// old types with a version, such as text/javascript1.5
+	return stringsutil.HasPrefixAny(mediaType, "text/javascript1", "application/javascript1")
 }
 
 // isTextualResponse reports whether resp's body should be regex-scraped for
@@ -1464,8 +1875,12 @@ func bodyScrapeEndpointsParser(resp *navigation.Response) (navigationRequests []
 	if !isTextualResponse(resp) {
 		return
 	}
+	// its paths are relative to /_next/, not to the manifest; see nextBuildManifestParser
+	if utils.IsNextBuildManifest(resp.Resp.Request.URL.Path) {
+		return
+	}
 
-	endpoints := utils.ExtractBodyEndpoints(string(resp.Body))
+	endpoints := utils.ExtractBodyEndpoints(withoutViteDeps(resp))
 	for _, item := range endpoints {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(item, resp.Resp.Request.URL.String(), "html", "regex", resp))
 	}

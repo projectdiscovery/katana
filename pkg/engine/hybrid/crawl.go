@@ -33,6 +33,15 @@ import (
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
+// earlyNavigationError marks an error that stopped a hybrid request before
+// browser navigation started, so visit keeps the request pending for resume.
+type earlyNavigationError struct {
+	err error
+}
+
+func (e *earlyNavigationError) Error() string { return e.err.Error() }
+func (e *earlyNavigationError) Unwrap() error { return e.err }
+
 func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Request) (*navigation.Response, error) {
 	depth := request.Depth + 1
 	response := &navigation.Response{
@@ -42,7 +51,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 	page, err := s.Browser.Context(s.Ctx).Page(proto.TargetCreateTarget{})
 	if err != nil {
-		return nil, errkit.Wrap(err, "hybrid: could not create target")
+		return nil, &earlyNavigationError{err: errkit.Wrap(err, "hybrid: could not create target")}
 	}
 	// Keep the original page reference for cleanup — page.Context() returns a clone,
 	// so closing only the clone after timeout would leak the original tab.
@@ -83,7 +92,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 
 	if err := runBeforeNavigate(timeoutCtx, c.hooks, sessionPage, request); err != nil {
-		return nil, err
+		return nil, &earlyNavigationError{err: err}
 	}
 	if share != nil {
 		defer func() {
@@ -460,6 +469,9 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		waitNavigation = waitAnyLifecycleEvent(page, proto.PageLifecycleEventNameFirstMeaningfulPaint, proto.PageLifecycleEventNameNetworkIdle)
 	}
 
+	if err := timeoutCtx.Err(); err != nil {
+		return nil, &earlyNavigationError{err: err}
+	}
 	err = page.Navigate(request.URL)
 	if err != nil {
 		if redirect := disabledRedirect.Load(); redirect != nil {
@@ -685,6 +697,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 
 	response.Body = body
+	response.BodyIsUTF8 = true
 	if response.Reader != nil {
 		response.Reader.Url, _ = url.Parse(request.URL)
 		if c.Options.Options.FormExtraction {
@@ -1293,6 +1306,8 @@ var subresourceParseHeaders = []string{"Content-Location", "Content-Type", "Link
 // and subresourceParseHeaders, so a shared script is not parsed on every
 // page. The same bytes at another URL, or with different headers, are parsed
 // again. An empty body is always parsed, so redirect headers still apply.
+// Unqueried .asmx and .svc responses skip content filtering, since their
+// ?wsdl probe reads only the URL.
 func (c *Crawler) shouldParse(isMainDoc bool, reqURL string, headers map[string][]string, body []byte) bool {
 	if !isMainDoc {
 		if c.Options.Options.DisableUniqueFilter || len(body) == 0 {
@@ -1300,7 +1315,10 @@ func (c *Crawler) shouldParse(isMainDoc bool, reqURL string, headers map[string]
 		}
 		return c.Options.UniqueFilter.UniqueContent(subresourceIdentity(reqURL, headers, body))
 	}
-	if !c.Options.Options.DisableUniqueFilter && !c.Options.UniqueFilter.UniqueContent(body) {
+	if parsed, err := url.Parse(reqURL); err == nil && parsed.RawQuery == "" && utils.IsSOAPServicePath(parsed.Path) {
+		return true
+	}
+	if !c.Options.Options.DisableUniqueFilter && len(body) > 0 && !c.Options.UniqueFilter.UniqueContent(body) {
 		return false
 	}
 	return c.Options.ContentSimilarity == nil || c.Options.ContentSimilarity.Accept(body)

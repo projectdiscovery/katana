@@ -32,6 +32,7 @@
  - **Standard** and **Headless** mode
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
+ - **WSDL** parsing (service addresses, imported documents and HTTP operations; `?wsdl` is requested for discovered `.asmx` and `.svc` services)
  - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 
@@ -43,7 +44,7 @@
 
 ## Installation
 
-katana requires Go 1.26.10+ to install successfully. If you encounter any installation issues, we recommend trying with the latest available version of Go, as the minimum required version may have changed. Run the command below or download a pre-compiled binary from the [release page](https://github.com/projectdiscovery/katana/releases).
+katana requires Go 1.27.5+ to install successfully. If you encounter any installation issues, we recommend trying with the latest available version of Go, as the minimum required version may have changed. Run the command below or download a pre-compiled binary from the [release page](https://github.com/projectdiscovery/katana/releases).
 
 ```console
 CGO_ENABLED=1 go install github.com/projectdiscovery/katana/cmd/katana@latest
@@ -134,9 +135,9 @@ CONFIGURATION:
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -jsl, -jsluice                enable jsluice parsing in javascript file (memory intensive)
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown,llmstxt), a minimum depth of 3 is required to ensure all known files are properly crawled.
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
-   -timeout int                  time to wait for request in seconds (default 10)
+   -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
    -ada, -allow-destructive-actions  let headless crawling click and submit delete, pay, send and log out controls (skipped by default, the target urls are always loaded)
    -fx, -form-extraction         extract form, input, textarea & select elements in jsonl output
@@ -164,7 +165,7 @@ CONFIGURATION:
    -kb-secrets                   enable secrets extractor in the knowledge base
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
 DEBUG:
@@ -395,6 +396,8 @@ Headless mode hooks internal headless calls to handle HTTP requests/responses di
 - Better coverage since the endpoints are discovered analyzing the standard raw response, as in the previous modality, and also the browser-rendered one with javascript enabled.
 
 Headless crawling is optional and can be enabled using `-headless` option.
+
+In headless mode, katana also visits the client-side routes that Angular, Vue Router and React Router apps declare in their scripts, so a page that no link on screen leads to is still crawled. Routes with parameters, such as `/user/:id`, are skipped. A child route declared in a lazily loaded chunk (Angular `loadChildren`) is resolved from the app root, as the chunk does not name its parent, so it can point at the wrong page.
 
 Here are other headless CLI options -
 
@@ -668,6 +671,12 @@ Option to enable JavaScript file parsing + crawling the endpoints discovered in 
 
 When a script names a source map (a `sourceMappingURL` comment or a `SourceMap` header), katana also fetches the map and parses endpoints from the original sources it embeds. The `.map` file is fetched even though `.map` is in the default extension filter, unless `-ef map` excludes it. In the standard engine, maps larger than `-max-response-size` are cut off and skipped.
 
+In a Vite bundle, the files listed in `__vite__mapDeps` resolve against the app base, not the bundle's folder.
+
+A Next.js `_buildManifest.js` is read for the page routes and chunk files it lists, which pages often load only on navigation. Its chunk paths resolve against `/_next/`. Dynamic routes such as `/post/[id]` are left out, and so are the routes of a manifest served from another host, such as an asset CDN.
+
+A webpack 5 runtime is read for the lazy chunks its chunk filename function can load, which no string in the bundle names in full. A chunk is queued only when its location is known: from a literal `publicPath`, or from the runtime script sitting in the chunk's own folder.
+
 ```
 katana -u https://tesla.com -jc
 ```
@@ -683,7 +692,7 @@ katana -u https://tesla.com -ct 2
 
 *`-known-files`*
 ----
-Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list.
+Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `dsstore` reads the macOS `.DS_Store` files the site exposes, starting at the root, and crawls every file and folder they name. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list. `llmstxt` reads the `/llms.txt` index a site publishes for language models and crawls the pages it links, often Markdown copies nothing else links to.
 
 ```
 katana -u https://tesla.com -kf robotstxt,sitemapxml
@@ -730,6 +739,8 @@ katana -u https://tesla.com -fsu -fst 5
 ----
 
 Option to limit the number of pages crawled per domain. Prevents any single domain from consuming the entire crawl budget, useful for large sites or crawler trap protection.
+
+Every page crawled counts, including each redirect followed during standard HTTP crawl requests (headless browser redirects and `-kf` known-file fetches are not counted as redirect hops). A site that redirects most of its links, for example from `/page` to `/page/`, spends a page on each of those hops, so the same `-mdp` value covers fewer distinct pages there.
 
 ```
 katana -u https://tesla.com -mdp 100
@@ -916,9 +927,9 @@ CONFIGURATION:
    -d, -depth int                maximum depth to crawl (default 3)
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -ct, -crawl-duration int      maximum duration to crawl the target for
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,wellknown)
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown,llmstxt)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)
-   -timeout int                  time to wait for request in seconds (default 10)
+   -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
    -fx, -form-extraction         enable extraction of form, input, textarea & select elements
    -retry int                    number of times to retry the request (default 1)
@@ -931,7 +942,7 @@ CONFIGURATION:
    -iqp, -ignore-query-params    Ignore crawling same path with different query-param values
    -fsu, -filter-similar         filter crawling of similar looking URLs (e.g., /users/123 and /users/456)
    -fst, -filter-similar-threshold int  number of distinct values before a path position is treated as parameter (default 10)
-   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain (default unlimited)
+   -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 ```
 

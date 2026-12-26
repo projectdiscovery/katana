@@ -254,6 +254,53 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 	return shortcutStateID, nil
 }
 
+func (c *Crawler) tryFormNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string, originPageState *types.PageState) (string, error) {
+	form, err := liveForm(page, action.Form)
+	if err != nil {
+		return "", err
+	}
+	if form == nil {
+		return "", nil
+	}
+	info, err := page.Info()
+	if err != nil {
+		return "", err
+	}
+	_, stateErr := c.crawlGraph.GetPageState(currentPageHash)
+	shortcutStateID := elementShortcutStateID(info.URL, currentPageHash, originPageState, stateErr == nil)
+	if shortcutStateID != "" {
+		c.logger.Debug("Found target form on current page, proceeding without navigation")
+	}
+	return shortcutStateID, nil
+}
+
+// liveForm returns the form on the current page matching target by identity,
+// with the XPaths of that page. The action keeps the form it was recorded with
+// so replayed paths stay compatible with the state they were saved under.
+func liveForm(page *browser.BrowserPage, target *types.HTMLForm) (*types.HTMLForm, error) {
+	if target == nil {
+		return nil, nil
+	}
+	forms, err := page.GetAllForms()
+	if err != nil {
+		return nil, err
+	}
+	return matchingForm(forms, target), nil
+}
+
+func matchingForm(forms []*types.HTMLForm, target *types.HTMLForm) *types.HTMLForm {
+	if target == nil {
+		return nil
+	}
+	hash := target.Hash()
+	for _, form := range forms {
+		if form != nil && form.Hash() == hash {
+			return form
+		}
+	}
+	return nil
+}
+
 func elementShortcutStateID(currentURL, currentPageHash string, originPageState *types.PageState, currentStateKnown bool) string {
 	if sameStateURL(currentURL, originPageState.URL) {
 		return originPageState.UniqueID
@@ -386,6 +433,24 @@ func (c *Crawler) tryShortestPathNavigation(ctx context.Context, action *types.A
 		}
 	}
 	newPageHash, pageState, err := c.isCorrectNavigation(page, action)
+	if err != nil && (action.Element != nil || action.Form != nil) && pageState != nil {
+		// the site can answer the same path with another state once a cookie
+		// is set, such as a welcome dialog that stays closed; the element or
+		// form, matched by identity, is what the action needs
+		if originPageState, stateErr := c.crawlGraph.GetPageState(action.OriginID); stateErr == nil {
+			var shortcut string
+			switch {
+			case action.Element != nil:
+				shortcut, _ = c.tryElementNavigation(page, action, pageState.UniqueID, originPageState)
+			case action.Form != nil:
+				shortcut, _ = c.tryFormNavigation(page, action, pageState.UniqueID, originPageState)
+			}
+			if shortcut != "" {
+				c.logger.Debug("Replayed path reached another state, acting on the matching target")
+				newPageHash, err = shortcut, nil
+			}
+		}
+	}
 	if c.diagnostics != nil && pageState != nil {
 		if err := c.diagnostics.LogPageState(pageState, diagnostics.PreActionPageState); err != nil {
 			return "", err

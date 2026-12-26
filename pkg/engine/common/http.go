@@ -55,8 +55,13 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 type ScopeValidator func(u *url.URL) bool
 
+// PageBudget is asked before the client follows a redirect. Returning false
+// stops the hop: the redirect response is handed back as it is, so its Location
+// is still discovered and goes through the scope check like any other link.
+type PageBudget func() bool
+
 // BuildHttpClient builds a http client based on a profile
-func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirectCallback RedirectCallback, scopeValidator ...ScopeValidator) (*retryablehttp.Client, *fastdialer.Dialer, error) {
+func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirectCallback RedirectCallback, pageBudget PageBudget, scopeValidator ...ScopeValidator) (*retryablehttp.Client, *fastdialer.Dialer, error) {
 	// Single Host
 	retryablehttpOptions := retryablehttp.DefaultOptionsSingle
 	retryablehttpOptions.RetryMax = options.Retries
@@ -112,6 +117,14 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(scopeValidator) > 0 && scopeValidator[0] != nil && !scopeValidator[0](req.URL) {
 				return http.ErrUseLastResponse
 			}
+			// The hop is fetched inside this visit, so it has to fit the page
+			// budget before the client asks for it. Spending the budget here,
+			// rather than on the response afterwards, stops the visit that
+			// redirects from fetching a page past -mdp, and keeps the charge
+			// when the content filters later drop the response.
+			if pageBudget != nil && !pageBudget() {
+				return http.ErrUseLastResponse
+			}
 			depth, ok := req.Context().Value(navigation.Depth{}).(int)
 			if !ok {
 				depth = 2
@@ -124,7 +137,7 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	}, retryablehttpOptions)
 	// a transient status is retried while -retry allows it, waiting what the
 	// server asked for in Retry-After
-	client.CheckRetry = transientRetryPolicy
+	client.CheckRetry = transientRetryPolicy(pageBudget != nil)
 	// the retries run out on a response the server did send: hand that last
 	// response back so the crawl reports the URL with its status, instead of an
 	// error that carries no status at all
