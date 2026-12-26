@@ -358,8 +358,11 @@ func headerContentLocationParser(resp *navigation.Response) (navigationRequests 
 func headerLinkParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// a response may carry several Link header fields, each with several links
 	for _, header := range resp.Resp.Header.Values("Link") {
-		for _, value := range utils.ParseLinkTag(header) {
-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(value, resp.Resp.Request.URL.String(), "header", "link", resp))
+		for _, link := range utils.ParseLinkTagValues(header) {
+			if connectionHint(link.Rel) {
+				continue
+			}
+			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(link.Target, resp.Resp.Request.URL.String(), "header", "link", resp))
 		}
 	}
 	return
@@ -432,6 +435,9 @@ func bodyATagParser(resp *navigation.Response) (navigationRequests []*navigation
 // bodyLinkHrefTagParser parses link tag from response
 func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("link[href], link[imagesrcset]").Each(func(i int, item *goquery.Selection) {
+		if rel, _ := item.Attr("rel"); connectionHint(rel) {
+			return
+		}
 		href, ok := item.Attr("href")
 		if ok && href != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(href, "link", "href", resp))
@@ -443,6 +449,27 @@ func bodyLinkHrefTagParser(resp *navigation.Response) (navigationRequests []*nav
 		}
 	})
 	return
+}
+
+// connectionHint reports whether a link element only asks the browser to open a
+// connection to the URL it names. "preconnect" and "dns-prefetch" resolve the
+// host, and no request is ever sent for the URL itself, so fetching one would
+// be traffic the page does not make: the URL is a hint, not a resource.
+//
+// The rel of a link is a set of space-separated tokens, and a value that also
+// names a resource, such as "preconnect stylesheet", still fetches the URL.
+func connectionHint(rel string) bool {
+	if strings.TrimSpace(rel) == "" {
+		return false
+	}
+	for _, token := range strings.Fields(rel) {
+		switch strings.ToLower(token) {
+		case "preconnect", "dns-prefetch":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // bodyImportMapParser reads the module URLs an import map names. A module

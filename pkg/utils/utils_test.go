@@ -6,6 +6,78 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The rel of a link-value says what the target is for, so it is read with the
+// target: a connection hint is not a resource the page fetches.
+func TestParseLinkTagValues(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  []LinkValue
+	}{
+		{
+			name:  "quoted rel",
+			value: `<https://cdn.example.com>; rel="preconnect"`,
+			want:  []LinkValue{{Target: "https://cdn.example.com", Rel: "preconnect"}},
+		},
+		{
+			name:  "unquoted rel",
+			value: `</style.css>; rel=preload; as=style`,
+			want:  []LinkValue{{Target: "/style.css", Rel: "preload"}},
+		},
+		{
+			name:  "no rel",
+			value: `</next>`,
+			want:  []LinkValue{{Target: "/next"}},
+		},
+		{
+			name:  "several link-values",
+			value: `</a>; rel="preconnect", </b>; rel=next, </c>`,
+			want: []LinkValue{
+				{Target: "/a", Rel: "preconnect"},
+				{Target: "/b", Rel: "next"},
+				{Target: "/c"},
+			},
+		},
+		{
+			name:  "comma inside a quoted parameter",
+			value: `</a>; title="one, two"; rel="preconnect"`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+		{
+			name:  "empty target",
+			value: `<>; rel="preconnect"`,
+			want:  []LinkValue{{Rel: "preconnect"}},
+		},
+		{
+			// the header does not define a second rel, so the first one stands
+			name:  "first rel wins",
+			value: `</a>; rel=preconnect; rel=preload`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+		{
+			name:  "first rel wins, quoted first",
+			value: `</a>; rel="preconnect"; rel="preload"`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+		{
+			// a quoted-pair keeps the byte the backslash escaped
+			name:  "quoted pair",
+			value: `</a>; rel="pre\connect"`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, ParseLinkTagValues(tc.value))
+			// the targets are the same ones the plain parser returns
+			targets := make([]string, 0, len(tc.want))
+			for _, link := range tc.want {
+				targets = append(targets, link.Target)
+			}
+			require.Equal(t, targets, ParseLinkTag(tc.value))
+		})
+	}
+}
+
 func TestParseLinkTag(t *testing.T) {
 	header := "<https://api.github.com/user/58276/repos?page=2>; rel=\"next\"," +
 		"<https://api.github.com/user/58276/repos?page=10>; rel=\"last\""

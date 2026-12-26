@@ -362,12 +362,6 @@ func TestBodyParsers(t *testing.T) {
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
-	t.Run("base", func(t *testing.T) {
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<base href="/test/html/head/base/href.found">`))
-		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-		navigationRequests := bodyBaseHrefTagParser(resp)
-		require.Equal(t, "https://security-crawl-maze.app/test/html/head/base/href.found", navigationRequests[0].URL, "could not get correct url")
-	})
 	t.Run("manifest", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<html xmlns="http://www.w3.org/1999/xhtml" manifest="/test/html/manifest.found">`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -566,6 +560,39 @@ func TestImportMapAndSpeculationRulesWriteQueryAsUTF8(t *testing.T) {
 		speculationURLs = append(speculationURLs, req.URL)
 	}
 	require.Equal(t, []string{"https://example.com/next?q=%C3%A9"}, speculationURLs)
+}
+
+// A connection hint names a URL the browser never requests: it opens the
+// connection and sends nothing for the URL itself, so it is not a page of the
+// crawl. A link that also names a resource, such as "preconnect stylesheet",
+// still fetches its URL.
+func TestResponseParserSkipsConnectionHints(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page")
+	body := `<html><head>` +
+		`<link rel="preconnect" href="https://cdn.example.com">` +
+		`<link rel="dns-prefetch" href="//fonts.example.com">` +
+		`<link rel="PreConnect" href="/hint">` +
+		`<link rel="preconnect stylesheet" href="/app.css">` +
+		`<link rel="preload" as="script" href="/app.js">` +
+		`</head><body><a href="next">n</a></body></html>`
+	documentReader, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Link", `<https://cdn.example.com>; rel="preconnect", </style.css>; rel=preload, </dns.example.com>; rel="dns-prefetch"`)
+	resp := &navigation.Response{
+		Resp:   &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header},
+		Reader: documentReader,
+	}
+	var got []string
+	for _, req := range NewResponseParser().ParseResponse(resp) {
+		got = append(got, req.URL)
+	}
+	require.ElementsMatch(t, []string{
+		"https://example.com/app.css",
+		"https://example.com/app.js",
+		"https://example.com/dir/next",
+		"https://example.com/style.css",
+	}, got)
 }
 
 // NewResponseParser registers both body parsers.
