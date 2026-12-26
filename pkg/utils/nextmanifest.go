@@ -36,9 +36,11 @@ func IsNextBuildManifest(path string) bool {
 // ParseNextBuildManifest returns the page routes and the chunk and CSS files
 // a Next.js _buildManifest.js names. Both the plain object form and the
 // minified function form keep these as string literals. Literal rewrite
-// source and destination paths count as routes too. Dynamic routes such
-// as /post/[id] are left out, as they need a value to be requested.
-func ParseNextBuildManifest(body string) (routes, assets []string) {
+// source and destination paths are returned apart from the pages: Next
+// writes them with the basePath already in, unless the rewrite opts out of
+// it, while page routes leave it out. Dynamic routes such as /post/[id] are
+// left out, as they need a value to be requested.
+func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 	// Next.js 15 serializes the manifest with devalue, which writes "/" as \u002F
 	body = unescapeURLChars(body)
 	seen := map[string]bool{}
@@ -75,6 +77,9 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 	var lastSourceParams map[string]bool
 	var hasParams map[string]bool
 	var rewriteEnd int
+	// page keys resolve under the basePath and rewrites from the origin, so the
+	// same path in both names two URLs
+	seenRewrite := map[string]bool{}
 	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1) {
 		if match[0] >= rewriteEnd {
 			rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, match[0])
@@ -99,8 +104,9 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
 			continue
 		}
-		if !strings.ContainsAny(path, ":(*") {
-			addRoute(value)
+		if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
+			seenRewrite[value] = true
+			rewrites = append(rewrites, value)
 		}
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
@@ -109,7 +115,7 @@ func ParseNextBuildManifest(body string) (routes, assets []string) {
 			assets = append(assets, asset)
 		}
 	}
-	return routes, assets
+	return routes, rewrites, assets
 }
 
 // nextManifestRewriteObject returns the end of the rewrite object containing

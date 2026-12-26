@@ -1439,19 +1439,23 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	assetRoot := root + manifestPrefix
 	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
 	source := manifestURL.String()
-	routes, assets := utils.ParseNextBuildManifest(resp.Body)
+	routes, rewrites, assets := utils.ParseNextBuildManifest(resp.Body)
 	// a manifest on another host, such as an assetPrefix CDN, does not tell
 	// which origin serves the pages, so only its chunks are queued; the www
 	// host a seed redirects to is the same app
 	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
 	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
-		for _, route := range routes {
-			routeURL := routeRoot + route
-			if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
-				routeURL = route
+		queue := func(base string, paths []string) {
+			for _, path := range paths {
+				target := base + path
+				if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+					target = path
+				}
+				navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "next-build-manifest", resp))
 			}
-			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(routeURL, source, "js", "next-build-manifest", resp))
 		}
+		queue(routeRoot, routes)
+		queue(root, rewrites)
 	}
 	for _, asset := range assets {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
