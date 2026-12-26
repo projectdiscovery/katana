@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -92,6 +93,13 @@ func main() {
 
 	if err := katanaRunner.ExecuteCrawling(); err != nil {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
+	}
+
+	// A signal can arrive just as the crawl finishes: wait for the save the
+	// handler started, so this path does not remove the checkpoint it wrote,
+	// and so its exit status is the one the save produced.
+	if interrupted.Load() {
+		<-saveDone
 	}
 
 	dedupeStoredFields()
@@ -374,24 +382,42 @@ func defaultResumeFilename() string {
 	return filepath.Join(configDir, fmt.Sprintf("resume-%s.cfg", xid.New().String()))
 }
 
+// interrupted reports that a signal asked the crawl to stop and save, and
+// saveDone is closed once that save has finished.
+var (
+	interrupted atomic.Bool
+	saveDone    = make(chan struct{})
+)
+
 func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		for range c {
+			// One save. The next Ctrl+C falls through to the default handler and
+			// ends the process at once, which is safe because the checkpoint is
+			// replaced atomically: it is either the previous one or the new one.
+			signal.Stop(c)
+			interrupted.Store(true)
+
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
 			// describe the crawl before closing the runner releases it
 			gologger.Info().Msgf("Creating resume file: %s\n", resumeFilename)
 			err := runner.SaveState(resumeFilename)
+			exitCode := 0
 			if err != nil {
+				// the crawl cannot be continued from this run, so the exit status
+				// says so rather than reporting a clean stop
 				gologger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				exitCode = 1
 			}
 
 			if err := runner.Close(); err != nil {
 				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
-			os.Exit(0)
+			close(saveDone)
+			os.Exit(exitCode)
 		}
 	}()
 }
