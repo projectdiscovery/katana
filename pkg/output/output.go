@@ -72,6 +72,9 @@ type StandardWriter struct {
 	outputFilterCondition string
 	excludeOutputFields   []string
 	filterPageType        []string
+	tagEndpoints          bool
+	matchTags             []string
+	filterTags            []string
 	// Result counting for completion stats
 	resultCount int64
 }
@@ -97,6 +100,9 @@ func New(options Options) (Writer, error) {
 		outputFilterCondition: options.OutputFilterCondition,
 		excludeOutputFields:   options.ExcludeOutputFields,
 		filterPageType:        options.FilterPageType,
+		tagEndpoints:          options.TagEndpoints || len(options.MatchTags) > 0 || len(options.FilterTags) > 0,
+		matchTags:             options.MatchTags,
+		filterTags:            options.FilterTags,
 	}
 
 	if writer.storeFieldDir == "" {
@@ -204,7 +210,26 @@ func New(options Options) (Writer, error) {
 			return nil, errkit.Wrap(err, "output: could not create output format template")
 		}
 	}
+	if !writer.tagEndpoints && requestsTagsOutput(options) {
+		gologger.Warning().Msgf("tags output requested without -tag-endpoints (-te); pass -te (or -mt/-ft) to populate endpoint tags")
+	}
 	return writer, nil
+}
+
+func requestsTagsOutput(options Options) bool {
+	if hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags") {
+		return true
+	}
+	return strings.Contains(options.OutputTemplate, "{{tags}}")
+}
+
+func hasCSVField(csv, target string) bool {
+	for _, part := range strings.Split(csv, ",") {
+		if strings.TrimSpace(part) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Write writes the result to file and/or screen.
@@ -222,11 +247,21 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("result does not match extension filter")
 	}
 
+	if w.tagEndpoints && len(result.Tags) == 0 {
+		result.Tags = ClassifyEndpointTags(result)
+	}
+
 	if !w.matchOutput(result) {
 		return errors.New("result does not match output")
 	}
 	if w.filterOutput(result) {
 		return errors.New("result is filtered out")
+	}
+	if len(w.matchTags) > 0 && !hasAnyTag(result.Tags, w.matchTags) {
+		return errors.New("result does not match endpoint tags")
+	}
+	if len(w.filterTags) > 0 && hasAnyTag(result.Tags, w.filterTags) {
+		return errors.New("result filtered by endpoint tags")
 	}
 	if len(w.filterPageType) > 0 && result.Response != nil && result.Response.KnowledgeBase != nil {
 		if pageType, ok := result.Response.KnowledgeBase["PageType"].(string); ok {

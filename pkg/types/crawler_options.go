@@ -165,6 +165,9 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		OutputFilterCondition: options.OutputFilterCondition,
 		ExcludeOutputFields:   options.ExcludeOutputFields,
 		FilterPageType:        options.FilterPageType,
+		TagEndpoints:          options.TagEndpoints || len(options.MatchTags) > 0 || len(options.FilterTags) > 0,
+		MatchTags:             options.MatchTags,
+		FilterTags:            options.FilterTags,
 	}
 
 	for _, mr := range options.OutputMatchRegex {
@@ -230,6 +233,9 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		crawlerOptions.Wappalyzer = wappalyze
 	}
 
+	if len(options.MatchTags) > 0 || len(options.FilterTags) > 0 {
+		options.TagEndpoints = true
+	}
 	if len(options.FilterPageType) > 0 || options.AuthCredentials != "" || hasCredentialedAgent(options.HeadlessAgents) {
 		options.KnowledgeBase = true
 	}

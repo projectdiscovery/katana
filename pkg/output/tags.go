@@ -1,0 +1,984 @@
+package output
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	"golang.org/x/net/html"
+)
+
+// Functional endpoint tags assigned to crawl results so downstream scanners
+// (such as nuclei) can route templates per endpoint capability.
+const (
+	TagAdmin             = "admin"
+	TagAPI               = "api"
+	TagDebug             = "debug"
+	TagDownload          = "download"
+	TagGraphQL           = "graphql"
+	TagIDORCandidate     = "idor-candidate"
+	TagLogin             = "login"
+	TagOAuth             = "oauth"
+	TagPasswordReset     = "password-reset"
+	TagPayment           = "payment"
+	TagRedirectCandidate = "redirect-candidate"
+	TagRegister          = "register"
+	TagSSRFCandidate     = "ssrf-candidate"
+	TagUpload            = "upload"
+	TagWebhook           = "webhook"
+)
+
+// maxHTMLTagScanBytes bounds fallback HTML tokenization when Response.Reader
+// is nil so multi-megabyte responses cannot stall output writing.
+const maxHTMLTagScanBytes = 256 * 1024
+
+// ClassifyEndpointTags inspects a crawl result's request and response (without
+// mutating either) and returns a sorted, deduplicated slice of functional tags.
+// Returns nil when no functional tags apply.
+func ClassifyEndpointTags(result *Result) []string {
+	if result == nil || result.Request == nil || result.Request.URL == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(result.Request.URL)
+	if err != nil {
+		return nil
+	}
+
+	tags := make(map[string]struct{})
+	add := func(tag string) {
+		tags[tag] = struct{}{}
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(result.Request.Method))
+	rawSegments := splitPathSegments(parsed.Path)
+	normSegments := normalizeSegments(rawSegments)
+	ext := strings.ToLower(path.Ext(parsed.Path))
+	query := parsed.Query()
+
+	reqCT := effectiveRequestHeaderValue(result, "Content-Type")
+	soapAction := effectiveRequestHeaderValue(result, "SOAPAction")
+	var respCT, contentDisp string
+	if result.Response != nil {
+		respCT = responseHeaderValue(result.Response, "Content-Type")
+		contentDisp = responseHeaderValue(result.Response, "Content-Disposition")
+	}
+
+	// Path-based functional classification (exact normalized segment matching
+	// avoids substring false positives such as "/blog/how-to-build-a-login").
+	classifyPathSegments(normSegments, add)
+
+	// Query-parameter-based functional and vulnerability-surface tags.
+	classifyQueryParams(normSegments, query, add)
+
+	// GraphQL detection across path, content-type, knowledgebase, and POST body.
+	if isGraphQLEndpoint(normSegments, method, reqCT, respCT, result.Request.Body, result.Response) {
+		add(TagGraphQL)
+	}
+
+	// API detection across path namespace, structured content-types, and SOAP.
+	if isAPIEndpoint(normSegments, ext, method, reqCT, respCT, soapAction, result.Response) {
+		add(TagAPI)
+	}
+
+	// Upload detection via multipart request or multipart forms / file inputs.
+	if containsLower(reqCT, "multipart/form-data") {
+		add(TagUpload)
+	}
+
+	// Download detection via Content-Disposition: attachment.
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentDisp)), "attachment") {
+		add(TagDownload)
+	}
+
+	// IDOR candidate detection via path object identifiers or ID query params.
+	if !isStaticAssetExt(ext) && (hasIDORPathSegment(rawSegments, normSegments) || hasIDORQueryParam(query)) {
+		add(TagIDORCandidate)
+	}
+
+	// Response form and HTML input signals (login, register, password-reset, upload).
+	// Snapshot page-level register/password-reset classification before scanning
+	// forms so form order or extracted Response.Forms cannot suppress a valid
+	// self-posting login form on another page.
+	if result.Response != nil {
+		_, pageIsRegister := tags[TagRegister]
+		_, pageIsReset := tags[TagPasswordReset]
+		pageSkipSelfPostLogin := pageIsRegister || pageIsReset
+		docURL := documentURLForResult(parsed, result.Response)
+		classifyResponseForms(result.Response, docURL, pageSkipSelfPostLogin, add)
+	}
+
+	if len(tags) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(tags))
+	for tag := range tags {
+		out = append(out, tag)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func splitPathSegments(rawPath string) []string {
+	parts := strings.Split(rawPath, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func normalizeSegments(raw []string) []string {
+	out := make([]string, len(raw))
+	for i, seg := range raw {
+		lower := strings.ToLower(seg)
+		out[i] = stripServerExt(lower)
+	}
+	return out
+}
+
+// stripServerExt strips common dynamic script/page extensions from a path
+// segment so "/login.php" or "/upload.aspx" normalizes to "login" / "upload".
+func stripServerExt(seg string) string {
+	for _, ext := range []string{".php", ".asp", ".aspx", ".jsp", ".jspx", ".html", ".htm", ".do", ".action", ".cgi", ".pl"} {
+		if strings.HasSuffix(seg, ext) && len(seg) > len(ext) {
+			return seg[:len(seg)-len(ext)]
+		}
+	}
+	return seg
+}
+
+var (
+	loginSegments = map[string]struct{}{
+		"login": {}, "signin": {}, "sign-in": {}, "sign_in": {},
+		"log-in": {}, "log_in": {}, "authenticate": {},
+	}
+	registerSegments = map[string]struct{}{
+		"register": {}, "signup": {}, "sign-up": {}, "sign_up": {},
+		"registration": {}, "create-account": {}, "create_account": {},
+		"new-account": {}, "new_account": {},
+	}
+	passwordResetSegments = map[string]struct{}{
+		"forgot-password": {}, "forgot_password": {}, "forgotpassword": {},
+		"reset-password": {}, "reset_password": {}, "resetpassword": {},
+		"password-reset": {}, "password_reset": {}, "passwordreset": {},
+		"password-recovery": {}, "password_recovery": {},
+		"recover-password": {}, "recover_password": {},
+		"lost-password": {}, "lost_password": {}, "lostpassword": {},
+		"change-password": {}, "change_password": {}, "changepassword": {},
+	}
+	oauthSegments = map[string]struct{}{
+		"oauth": {}, "oauth2": {}, "oidc": {}, "openid": {},
+		"sso": {}, "saml": {}, "saml2": {},
+		"openid-configuration": {}, "oauth-authorization-server": {},
+		"oauth-protected-resource": {},
+	}
+	uploadSegments = map[string]struct{}{
+		"upload": {}, "uploads": {}, "file-upload": {}, "file_upload": {},
+		"fileupload": {}, "upload-file": {}, "upload_file": {},
+		"import-file": {}, "import_file": {},
+	}
+	downloadSegments = map[string]struct{}{
+		"download": {}, "downloads": {}, "export": {}, "exports": {},
+		"attachment": {}, "attachments": {},
+	}
+	adminSegments = map[string]struct{}{
+		"admin": {}, "administrator": {}, "administration": {},
+		"wp-admin": {}, "admin-panel": {}, "admin_panel": {}, "adminpanel": {},
+		"backoffice": {}, "back-office": {}, "back_office": {},
+		"webadmin": {}, "sysadmin": {}, "cpanel": {}, "superuser": {},
+		"phpmyadmin": {}, "adminer": {}, "manager": {},
+	}
+	paymentSegments = map[string]struct{}{
+		"checkout": {}, "payment": {}, "payments": {}, "billing": {},
+		"pay": {}, "invoice": {}, "invoices": {}, "subscribe": {},
+		"subscription": {}, "subscriptions": {}, "charge": {}, "refund": {},
+	}
+	webhookSegments = map[string]struct{}{
+		"webhook": {}, "webhooks": {},
+	}
+	debugSegments = map[string]struct{}{
+		"debug": {}, "actuator": {}, "pprof": {}, "phpinfo": {},
+		"swagger": {}, "swagger-ui": {}, "api-docs": {}, "graphiql": {},
+		"heapdump": {}, "threaddump": {}, "_profiler": {}, "elmah": {},
+		"metrics": {}, "healthz": {}, "readyz": {},
+	}
+	graphqlSegments = map[string]struct{}{
+		"graphql": {}, "graphiql": {}, "gql": {},
+	}
+	apiNamespaceSegments = map[string]struct{}{
+		"api": {}, "rest": {}, "v1": {}, "v2": {}, "v3": {}, "v4": {},
+		"rpc": {}, "jsonrpc": {}, "openapi": {}, "swagger": {}, "api-docs": {},
+		"soap": {},
+	}
+)
+
+func classifyPathSegments(segments []string, add func(string)) {
+	for i, seg := range segments {
+		if _, ok := loginSegments[seg]; ok {
+			add(TagLogin)
+		}
+		if _, ok := registerSegments[seg]; ok {
+			add(TagRegister)
+		}
+		if _, ok := passwordResetSegments[seg]; ok {
+			add(TagPasswordReset)
+		}
+		if _, ok := oauthSegments[seg]; ok {
+			add(TagOAuth)
+		}
+		if _, ok := uploadSegments[seg]; ok {
+			add(TagUpload)
+		}
+		if _, ok := downloadSegments[seg]; ok {
+			add(TagDownload)
+		}
+		if _, ok := adminSegments[seg]; ok {
+			add(TagAdmin)
+		}
+		if _, ok := paymentSegments[seg]; ok {
+			add(TagPayment)
+		}
+		if _, ok := webhookSegments[seg]; ok {
+			add(TagWebhook)
+		}
+		if _, ok := debugSegments[seg]; ok {
+			add(TagDebug)
+		}
+
+		// Two-segment password-reset paths such as /password/reset or /forgot/password.
+		if i+1 < len(segments) {
+			next := segments[i+1]
+			if seg == "password" && (next == "reset" || next == "forgot" || next == "recover" || next == "change") {
+				add(TagPasswordReset)
+			}
+			if (seg == "forgot" || seg == "reset" || seg == "recover") && next == "password" {
+				add(TagPasswordReset)
+			}
+			if seg == "session" && next == "new" {
+				add(TagLogin)
+			}
+		}
+	}
+}
+
+var (
+	// Explicit redirect query parameters that almost always denote a redirect
+	// target regardless of whether the current sample value is a full URL.
+	strongRedirectParams = map[string]struct{}{
+		"redirect": {}, "redirect_uri": {}, "redirect_url": {}, "redirecturl": {},
+		"return_url": {}, "returnurl": {}, "return_to": {}, "returnto": {},
+		"next_url": {}, "nexturl": {}, "goto": {}, "redir": {},
+		"callback_url": {}, "success_url": {}, "cancel_url": {}, "continue_url": {},
+	}
+	// Ambiguous parameters (e.g. ?next=2 for pagination, ?target=blank) that
+	// count as redirect candidates only when the value looks like a URL or path.
+	weakRedirectParams = map[string]struct{}{
+		"next": {}, "return": {}, "continue": {}, "dest": {},
+		"destination": {}, "forward": {}, "target": {}, "out": {},
+	}
+	// Explicit server-side fetch / remote URL parameters.
+	strongSSRFParams = map[string]struct{}{
+		"webhook_url": {}, "proxy_url": {}, "fetch_url": {}, "import_url": {},
+		"preview_url": {}, "download_url": {}, "pdf_url": {}, "image_url": {},
+		"img_url": {}, "avatar_url": {}, "feed_url": {}, "source_url": {},
+		"endpoint_url": {}, "remote_url": {}, "file_url": {},
+	}
+	// Generic URL/host parameters that count as SSRF candidates only when
+	// paired with a URL-like value.
+	weakSSRFParams = map[string]struct{}{
+		"url": {}, "uri": {}, "webhook": {}, "callback": {}, "endpoint": {},
+		"proxy": {}, "fetch": {}, "feed": {}, "src": {}, "host": {},
+		"domain": {}, "site": {}, "link": {},
+	}
+)
+
+func classifyQueryParams(segments []string, query url.Values, add func(string)) {
+	if len(query) == 0 {
+		return
+	}
+
+	var hasClientID, hasOAuthFlowParam bool
+	for k, vals := range query {
+		kl := strings.ToLower(k)
+		if kl == "client_id" {
+			hasClientID = true
+		}
+		if kl == "redirect_uri" || kl == "response_type" || kl == "code_challenge" || kl == "grant_type" {
+			hasOAuthFlowParam = true
+		}
+		if kl == "samlrequest" || kl == "samlresponse" {
+			add(TagOAuth)
+		}
+
+		if _, ok := strongRedirectParams[kl]; ok {
+			add(TagRedirectCandidate)
+		} else if _, ok := weakRedirectParams[kl]; ok && anyValueLooksLikeRedirect(vals) {
+			add(TagRedirectCandidate)
+		}
+
+		if _, ok := strongSSRFParams[kl]; ok {
+			add(TagSSRFCandidate)
+		} else if _, ok := weakSSRFParams[kl]; ok && anyValueLooksLikeRemoteURL(vals) {
+			add(TagSSRFCandidate)
+		}
+	}
+
+	if hasClientID && hasOAuthFlowParam {
+		add(TagOAuth)
+	} else if slices.Contains(segments, "authorize") && hasClientID {
+		add(TagOAuth)
+	}
+}
+
+func anyValueLooksLikeRedirect(vals []string) bool {
+	for _, v := range vals {
+		t := strings.ToLower(strings.TrimSpace(v))
+		if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") {
+			return true
+		}
+	}
+	return false
+}
+
+func anyValueLooksLikeRemoteURL(vals []string) bool {
+	for _, v := range vals {
+		t := strings.ToLower(strings.TrimSpace(v))
+		if strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") ||
+			strings.HasPrefix(t, "ftp://") || strings.HasPrefix(t, "//") {
+			return true
+		}
+	}
+	return false
+}
+
+func isGraphQLEndpoint(segments []string, method, reqCT, respCT, reqBody string, resp *navigation.Response) bool {
+	for _, seg := range segments {
+		if _, ok := graphqlSegments[seg]; ok {
+			return true
+		}
+	}
+	if containsLower(reqCT, "application/graphql") || containsLower(respCT, "application/graphql") {
+		return true
+	}
+	if resp != nil && resp.KnowledgeBase != nil {
+		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
+			if class, ok := ep["class"].(string); ok && strings.EqualFold(class, "graphql") {
+				return true
+			}
+		}
+	}
+	if method == http.MethodPost && isGraphQLJSONBody(reqBody) {
+		return true
+	}
+	return false
+}
+
+func isGraphQLJSONBody(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if !strings.HasPrefix(trimmed, "{") || !strings.Contains(trimmed, `"query"`) {
+		return false
+	}
+	var payload struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return false
+	}
+	q := strings.TrimSpace(payload.Query)
+	if q == "" {
+		return false
+	}
+	ql := strings.ToLower(q)
+	return strings.HasPrefix(ql, "query") ||
+		strings.HasPrefix(ql, "mutation") ||
+		strings.HasPrefix(ql, "subscription") ||
+		strings.HasPrefix(ql, "fragment") ||
+		strings.HasPrefix(ql, "{") ||
+		strings.Contains(ql, "__schema") ||
+		strings.Contains(ql, "__type")
+}
+
+func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction string, resp *navigation.Response) bool {
+	if soapAction != "" || ext == ".asmx" || ext == ".svc" || ext == ".wsdl" {
+		return true
+	}
+	if containsLower(reqCT, "soap+xml") || containsLower(respCT, "soap+xml") {
+		return true
+	}
+	for _, seg := range segments {
+		if _, ok := apiNamespaceSegments[seg]; ok {
+			return true
+		}
+	}
+	if resp != nil && resp.KnowledgeBase != nil {
+		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
+			if class, ok := ep["class"].(string); ok && class != "" {
+				return true
+			}
+		}
+	}
+	// Ignore static GET .json assets (such as /manifest.json or /locales/en.json)
+	// when the path has no API namespace segment.
+	if method == http.MethodGet && ext == ".json" {
+		return false
+	}
+	isStructured := func(ct string) bool {
+		return containsLower(ct, "application/json") ||
+			containsLower(ct, "+json") ||
+			containsLower(ct, "application/xml")
+	}
+	return isStructured(reqCT) || isStructured(respCT)
+}
+
+var staticAssetExts = map[string]struct{}{
+	".js": {}, ".mjs": {}, ".cjs": {}, ".css": {}, ".map": {},
+	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".svg": {},
+	".ico": {}, ".webp": {}, ".avif": {}, ".bmp": {},
+	".woff": {}, ".woff2": {}, ".ttf": {}, ".eot": {}, ".otf": {},
+	".mp3": {}, ".mp4": {}, ".webm": {}, ".ogg": {}, ".wav": {},
+}
+
+func isStaticAssetExt(ext string) bool {
+	_, ok := staticAssetExts[ext]
+	return ok
+}
+
+// nonResourcePredecessors are path segments whose following numeric/UUID token
+// is usually a version, date, page number, or static bucket rather than an
+// object identifier vulnerable to IDOR.
+var nonResourcePredecessors = map[string]struct{}{
+	"v1": {}, "v2": {}, "v3": {}, "v4": {}, "api": {},
+	"page": {}, "pages": {}, "p": {},
+	"static": {}, "assets": {}, "dist": {}, "build": {}, "chunks": {},
+	"images": {}, "img": {}, "fonts": {}, "css": {}, "js": {}, "media": {},
+	"blog": {}, "news": {}, "archive": {}, "archives": {}, "date": {},
+	"calendar": {}, "year": {}, "month": {}, "day": {},
+}
+
+func hasIDORPathSegment(rawSegments, normSegments []string) bool {
+	if len(rawSegments) < 2 {
+		return false
+	}
+	for i := 1; i < len(rawSegments); i++ {
+		seg := rawSegments[i]
+		if !looksLikeObjectID(seg) {
+			continue
+		}
+		prev := normSegments[i-1]
+		if _, skip := nonResourcePredecessors[prev]; skip {
+			continue
+		}
+		// Skip date paths like /2026/12/25 or /posts/2026/12.
+		if isLikelyDateSegment(rawSegments, i) {
+			continue
+		}
+		// Predecessor must look like a resource name (letters, not another ID).
+		if !looksLikeResourceName(prev) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func looksLikeResourceName(seg string) bool {
+	if seg == "" || looksLikeObjectID(seg) {
+		return false
+	}
+	hasLetter := false
+	for _, r := range seg {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	return hasLetter
+}
+
+func isLikelyDateSegment(rawSegments []string, idx int) bool {
+	seg := rawSegments[idx]
+	if isYear(seg) {
+		if idx+1 < len(rawSegments) && isTwoDigitRange(rawSegments[idx+1], 1, 12) {
+			return true
+		}
+	}
+	if isTwoDigitRange(seg, 1, 12) && idx > 0 && isYear(rawSegments[idx-1]) {
+		return true
+	}
+	if isTwoDigitRange(seg, 1, 31) && idx >= 2 && isYear(rawSegments[idx-2]) && isTwoDigitRange(rawSegments[idx-1], 1, 12) {
+		return true
+	}
+	return false
+}
+
+func isYear(s string) bool {
+	if len(s) != 4 || !isAllDigits(s) {
+		return false
+	}
+	y, err := strconv.Atoi(s)
+	return err == nil && y >= 1900 && y <= 2100
+}
+
+func isTwoDigitRange(s string, minVal, maxVal int) bool {
+	if len(s) < 1 || len(s) > 2 || !isAllDigits(s) {
+		return false
+	}
+	v, err := strconv.Atoi(s)
+	return err == nil && v >= minVal && v <= maxVal
+}
+
+func looksLikeObjectID(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	// Pure numeric ID (1..18 digits).
+	if len(seg) <= 18 && isAllDigits(seg) {
+		return true
+	}
+	// UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+	if isUUID(seg) {
+		return true
+	}
+	// 24-hex MongoDB ObjectId.
+	if len(seg) == 24 && isAllHex(seg) {
+		return true
+	}
+	// Prefixed resource IDs like usr_12345, ord_abc123def, acct_9f8a7b6c.
+	if idx := strings.IndexByte(seg, '_'); idx >= 2 && idx <= 6 && len(seg)-idx-1 >= 4 {
+		prefix := strings.ToLower(seg[:idx])
+		suffix := seg[idx+1:]
+		if _, ok := idPrefixes[prefix]; ok && isAlphaNum(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+var idPrefixes = map[string]struct{}{
+	"usr": {}, "user": {}, "acct": {}, "acc": {}, "org": {}, "ord": {},
+	"inv": {}, "doc": {}, "file": {}, "proj": {}, "tkt": {}, "msg": {},
+	"cust": {}, "cus": {}, "sub": {}, "pay": {}, "ch": {}, "pi": {},
+	"item": {}, "rec": {}, "rep": {}, "mem": {},
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAlphaNum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	if s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return false
+	}
+	return isAllHex(s[0:8]) && isAllHex(s[9:13]) && isAllHex(s[14:18]) && isAllHex(s[19:23]) && isAllHex(s[24:36])
+}
+
+var (
+	idorQueryParams = map[string]struct{}{
+		"id": {}, "uid": {}, "uuid": {}, "guid": {},
+		"userid": {}, "accountid": {}, "profileid": {}, "orderid": {},
+		"invoiceid": {}, "docid": {}, "documentid": {}, "fileid": {},
+		"recordid": {}, "itemid": {}, "orgid": {}, "tenantid": {},
+		"memberid": {}, "customerid": {}, "projectid": {}, "ticketid": {},
+		"messageid": {}, "reportid": {}, "objectid": {},
+	}
+	// Non-IDOR *_id parameters (analytics, OAuth client, UI state, tracing).
+	nonIDORIDParams = map[string]struct{}{
+		"client_id": {}, "session_id": {}, "csrf_id": {}, "ga_id": {},
+		"utm_id": {}, "trace_id": {}, "request_id": {}, "correlation_id": {},
+		"page_id": {}, "tab_id": {}, "step_id": {}, "widget_id": {},
+		"theme_id": {}, "lang_id": {}, "locale_id": {}, "app_id": {},
+		"tracking_id": {}, "measurement_id": {},
+	}
+)
+
+func hasIDORQueryParam(query url.Values) bool {
+	for k, vals := range query {
+		if !hasNonEmptyValue(vals) {
+			continue
+		}
+		kl := strings.ToLower(k)
+		if _, skip := nonIDORIDParams[kl]; skip {
+			continue
+		}
+		if _, ok := idorQueryParams[kl]; ok {
+			return true
+		}
+		if strings.HasSuffix(kl, "_id") && len(kl) > 3 {
+			return true
+		}
+		// camelCase object ID parameters like userId, orderId, documentId.
+		if strings.HasSuffix(k, "Id") && len(k) > 2 {
+			snake := strings.ToLower(k[:len(k)-2]) + "_id"
+			if _, skip := nonIDORIDParams[snake]; !skip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasNonEmptyValue(vals []string) bool {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func documentURLForResult(reqURL *url.URL, resp *navigation.Response) *url.URL {
+	if resp != nil {
+		if resp.Reader != nil && resp.Reader.Url != nil {
+			return resp.Reader.Url
+		}
+		if resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil {
+			return resp.Resp.Request.URL
+		}
+	}
+	return reqURL
+}
+
+func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+	for _, form := range resp.Forms {
+		if containsLower(form.Enctype, "multipart/form-data") {
+			add(TagUpload)
+		}
+		classifyFormAction(form.Action, docURL, add)
+	}
+
+	if resp.Reader != nil {
+		classifyDocumentForms(resp.Reader, docURL, pageSkipSelfPostLogin, add)
+		return
+	}
+
+	// Fallback: tokenize HTML body when Reader is unavailable (e.g. headless/hybrid
+	// or synthetic responses) without mutating Response.
+	if resp.Body == "" {
+		return
+	}
+	ct := responseHeaderValue(resp, "Content-Type")
+	if ct != "" && !containsLower(ct, "html") && !containsLower(ct, "xhtml") {
+		return
+	}
+	body := resp.Body
+	if len(body) > maxHTMLTagScanBytes {
+		body = body[:maxHTMLTagScanBytes]
+	}
+	lower := strings.ToLower(body)
+	if !strings.Contains(lower, "<form") && !strings.Contains(lower, "<input") {
+		return
+	}
+	classifyHTMLTokens(body, docURL, pageSkipSelfPostLogin, add)
+}
+
+func isSelfPostingAction(action string, docURL *url.URL) bool {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	if docURL == nil {
+		return false
+	}
+	resolved, err := docURL.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(resolved.Scheme, docURL.Scheme) &&
+		strings.EqualFold(resolved.Host, docURL.Host) &&
+		resolved.Path == docURL.Path &&
+		resolved.RawQuery == docURL.RawQuery
+}
+
+func isLoginPasswordForm(pwCount int, action, actionKind string, docURL *url.URL, pageSkipSelfPostLogin bool) bool {
+	if pwCount != 1 {
+		return false
+	}
+	if actionKind == TagRegister || actionKind == TagPasswordReset {
+		return false
+	}
+	// A self-posting form on a register or password-reset page is not a login form.
+	if pageSkipSelfPostLogin && isSelfPostingAction(action, docURL) {
+		return false
+	}
+	return true
+}
+
+func classifyDocumentForms(doc *goquery.Document, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+	doc.Find("input").Each(func(_ int, sel *goquery.Selection) {
+		if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "file") {
+			add(TagUpload)
+		}
+	})
+	doc.Find("form").Each(func(_ int, form *goquery.Selection) {
+		if enctype, exists := form.Attr("enctype"); exists && containsLower(enctype, "multipart/form-data") {
+			add(TagUpload)
+		}
+		action, _ := form.Attr("action")
+		action = strings.TrimSpace(action)
+		actionKind := classifyFormAction(action, docURL, add)
+
+		pwCount := 0
+		form.Find("input").Each(func(_ int, sel *goquery.Selection) {
+			if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
+				pwCount++
+			}
+		})
+		if isLoginPasswordForm(pwCount, action, actionKind, docURL, pageSkipSelfPostLogin) {
+			add(TagLogin)
+		}
+	})
+}
+
+func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+	z := html.NewTokenizer(strings.NewReader(body))
+	inForm := false
+	formAction := ""
+	formActionKind := ""
+	formPwCount := 0
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+				add(TagLogin)
+			}
+			return
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tn, hasAttr := z.TagName()
+			tag := strings.ToLower(string(tn))
+			switch tag {
+			case "form":
+				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+					add(TagLogin)
+				}
+				inForm = true
+				formAction = ""
+				formActionKind = ""
+				formPwCount = 0
+				if hasAttr {
+					for {
+						k, v, more := z.TagAttr()
+						attr := strings.ToLower(string(k))
+						val := string(v)
+						if attr == "enctype" && containsLower(val, "multipart/form-data") {
+							add(TagUpload)
+						} else if attr == "action" {
+							formAction = strings.TrimSpace(val)
+							formActionKind = classifyFormAction(formAction, docURL, add)
+						}
+						if !more {
+							break
+						}
+					}
+				}
+			case "input":
+				if hasAttr {
+					for {
+						k, v, more := z.TagAttr()
+						if strings.EqualFold(string(k), "type") {
+							switch strings.ToLower(strings.TrimSpace(string(v))) {
+							case "file":
+								add(TagUpload)
+							case "password":
+								if inForm {
+									formPwCount++
+								}
+							}
+						}
+						if !more {
+							break
+						}
+					}
+				}
+			}
+		case html.EndTagToken:
+			tn, _ := z.TagName()
+			if strings.EqualFold(string(tn), "form") && inForm {
+				if isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+					add(TagLogin)
+				}
+				inForm = false
+				formAction = ""
+				formActionKind = ""
+				formPwCount = 0
+			}
+		}
+	}
+}
+
+func classifyFormAction(action string, docURL *url.URL, add func(string)) string {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return ""
+	}
+	var u *url.URL
+	var err error
+	if docURL != nil {
+		u, err = docURL.Parse(trimmed)
+	} else {
+		u, err = url.Parse(trimmed)
+	}
+	if err != nil {
+		return ""
+	}
+	segs := normalizeSegments(splitPathSegments(u.Path))
+	kind := ""
+	for i, seg := range segs {
+		if _, ok := uploadSegments[seg]; ok {
+			add(TagUpload)
+		}
+		if _, ok := registerSegments[seg]; ok {
+			add(TagRegister)
+			if kind == "" {
+				kind = TagRegister
+			}
+		}
+		if _, ok := passwordResetSegments[seg]; ok {
+			add(TagPasswordReset)
+			if kind == "" {
+				kind = TagPasswordReset
+			}
+		}
+		if _, ok := loginSegments[seg]; ok {
+			add(TagLogin)
+			if kind == "" {
+				kind = TagLogin
+			}
+		}
+		if i+1 < len(segs) {
+			next := segs[i+1]
+			if seg == "password" && (next == "reset" || next == "forgot" || next == "recover" || next == "change") {
+				add(TagPasswordReset)
+				if kind == "" {
+					kind = TagPasswordReset
+				}
+			}
+			if (seg == "forgot" || seg == "reset" || seg == "recover") && next == "password" {
+				add(TagPasswordReset)
+				if kind == "" {
+					kind = TagPasswordReset
+				}
+			}
+			if seg == "session" && next == "new" {
+				add(TagLogin)
+				if kind == "" {
+					kind = TagLogin
+				}
+			}
+		}
+	}
+	return kind
+}
+
+// effectiveRequestHeaderValue returns the header value sent on the wire when
+// available (preserving crawler -H overrides on resp.Request.Header), falling
+// back to result.Request.Headers when no HTTP response is attached.
+func effectiveRequestHeaderValue(result *Result, name string) string {
+	if result != nil && result.Response != nil && result.Response.Resp != nil &&
+		result.Response.Resp.Request != nil && result.Response.Resp.Request.Header != nil {
+		if v := result.Response.Resp.Request.Header.Get(name); v != "" {
+			return v
+		}
+	}
+	if result != nil && result.Request != nil {
+		return headerValue(result.Request.Headers, name)
+	}
+	return ""
+}
+
+func headerValue(headers map[string]string, name string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func responseHeaderValue(resp *navigation.Response, name string) string {
+	if resp == nil {
+		return ""
+	}
+	if resp.Resp != nil && resp.Resp.Header != nil {
+		if v := resp.Resp.Header.Get(name); v != "" {
+			return v
+		}
+	}
+	for k, v := range resp.Headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func containsLower(s, sub string) bool {
+	if s == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), sub)
+}
+
+func hasAnyTag(resultTags, targets []string) bool {
+	if len(resultTags) == 0 || len(targets) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		t := strings.TrimSpace(target)
+		if t == "" {
+			continue
+		}
+		for _, rt := range resultTags {
+			if strings.EqualFold(rt, t) {
+				return true
+			}
+		}
+	}
+	return false
+}

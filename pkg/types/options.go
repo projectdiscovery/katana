@@ -310,6 +310,12 @@ type Options struct {
 	Endpoints bool
 	// FilterPageType filters results by page type
 	FilterPageType goflags.StringSlice
+	// TagEndpoints tags endpoints by function in output (e.g. login, upload, graphql, idor-candidate)
+	TagEndpoints bool
+	// MatchTags matches results containing at least one of these endpoint function tags
+	MatchTags goflags.StringSlice
+	// FilterTags filters out results containing any of these endpoint function tags
+	FilterTags goflags.StringSlice
 	// AuthCredentials holds username:password for automatic login
 	AuthCredentials string
 	// RecordedFlow is the path to a Chrome DevTools Recorder JSON (or an explicit
