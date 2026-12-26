@@ -1,6 +1,8 @@
 package common
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -175,8 +177,10 @@ func TestRedirectDropsCredentialsWhenTheResolvedHostChanges(t *testing.T) {
 	}))
 	defer other.Close()
 	// the same listener under another name, so the resolved hop names another
-	// host: the hostname is what the credentials policy is decided on
-	otherHost := "localhost:" + strings.TrimPrefix(other.URL, "http://127.0.0.1:")
+	// host: the hostname is what the credentials policy is decided on. The name
+	// is dialled to the listener rather than resolved, so the test does not
+	// depend on the machine resolving it.
+	otherHost := "other.test:" + strings.TrimPrefix(other.URL, "http://127.0.0.1:")
 
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, `/\`+otherHost+"/x", http.StatusFound)
@@ -187,6 +191,7 @@ func TestRedirectDropsCredentialsWhenTheResolvedHostChanges(t *testing.T) {
 	require.NoError(t, err)
 	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
 	require.NoError(t, err)
+	client.HTTPClient.Transport = dialHostTo(other.Listener.Addr().String(), "other.test")
 	req, err := retryablehttp.NewRequest(http.MethodGet, origin.URL+"/start", nil)
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer secret")
@@ -229,4 +234,61 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	parsed, err := url.Parse(raw)
 	require.NoError(t, err)
 	return parsed
+}
+
+// dialHostTo sends the connections of the given hostnames to addr and leaves
+// every other connection to the resolver. A test that needs two hostnames on one
+// listener does not then depend on the machine resolving either name.
+func dialHostTo(addr string, hosts ...string) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(address)
+			if err == nil {
+				for _, want := range hosts {
+					if strings.EqualFold(host, want) {
+						return (&net.Dialer{}).DialContext(ctx, network, addr)
+					}
+				}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		},
+	}
+}
+
+// an ordinary apex-to-www redirect is not a host change this client made: net/http
+// forwards the credentials to a subdomain of the host that sent the page, and the
+// hop keeps them. Dropping them fetched the landing page logged out.
+func TestRedirectKeepsCredentialsOnAnApexToWwwRedirect(t *testing.T) {
+	var gotAuth, gotCookie, gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			w.Header().Set("Location", "http://www.example.test/landing")
+			w.WriteHeader(http.StatusMovedPermanently)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, func(*url.URL) bool { return true })
+	require.NoError(t, err)
+	client.HTTPClient.Transport = dialHostTo(server.Listener.Addr().String(), "example.test", "www.example.test")
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, "http://example.test/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer X")
+	req.Header.Set("Cookie", "session=abc")
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, "/landing", gotPath, "the redirect was not followed")
+	require.Equal(t, "Bearer X", gotAuth, "the apex-to-www hop lost its Authorization header")
+	require.Equal(t, "session=abc", gotCookie, "the apex-to-www hop lost its Cookie header")
 }
