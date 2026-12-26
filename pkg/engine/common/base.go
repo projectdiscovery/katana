@@ -1115,7 +1115,13 @@ func (s *Shared) AcceptRequest(crawlSession *CrawlSession, item interface{}) (re
 // The method returns when the queue is empty or the session context is cancelled
 // (due to timeout or manual cancellation). Returns an error if the context is cancelled.
 func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
-	wg := sizedwaitgroup.New(s.Options.Options.Concurrency)
+	// a zero limit blocks every worker forever, so a crawl built by a library
+	// user with Concurrency unset runs with the default instead of hanging
+	concurrency := s.Options.Options.Concurrency
+	if concurrency < 1 {
+		concurrency = types.DefaultOptions.Concurrency
+	}
+	wg := sizedwaitgroup.New(concurrency)
 	for item := range crawlSession.Queue.PopWithContext(crawlSession.Ctx) {
 		if crawlSession.Ctx.Err() != nil {
 			break

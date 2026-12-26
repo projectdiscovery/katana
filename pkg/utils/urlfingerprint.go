@@ -43,9 +43,28 @@ var segmentPatterns = []segmentPattern{
 	{regexp.MustCompile(`^\d+$`), "{num}", nil},
 }
 
+// isHexOrDash reports whether every byte of segment is a hex digit or a dash.
+func isHexOrDash(segment string) bool {
+	for i := 0; i < len(segment); i++ {
+		switch c := segment[i]; {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // normalizeSegment checks a single path segment against heuristic patterns.
 // Returns the placeholder if matched, or the original segment if no pattern matches.
 func normalizeSegment(segment string) (string, bool) {
+	// every pattern is made of hex digits and dashes, so a segment holding any
+	// other byte cannot match one. Most path segments are words, so this is the
+	// check that decides them, without running nine expressions over the
+	// segment.
+	if !isHexOrDash(segment) {
+		return segment, false
+	}
 	for _, p := range segmentPatterns {
 		if p.regex.MatchString(segment) {
 			if p.validate != nil && !p.validate(segment) {
@@ -113,7 +132,7 @@ func buildFingerprint(u *url.URL, path string) string {
 	b.WriteString(path)
 
 	if u.RawQuery != "" {
-		keys := sortedQueryKeys(u.Query())
+		keys := queryKeys(u.RawQuery)
 		if len(keys) > 0 {
 			b.WriteByte('?')
 			b.WriteString(strings.Join(keys, "&"))
@@ -123,12 +142,81 @@ func buildFingerprint(u *url.URL, path string) string {
 	return b.String()
 }
 
-// sortedQueryKeys extracts and sorts query parameter keys.
-func sortedQueryKeys(params url.Values) []string {
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
+// queryKeys returns the names of the parameters of a raw query, without
+// repeats and sorted. It reads the names off the raw query instead of going
+// through url.Values, which unescapes every value of every parameter to build
+// values the fingerprint never looks at.
+func queryKeys(rawQuery string) []string {
+	// the query parser refuses a query past its limit of pairs, and a
+	// fingerprint has to group a URL the way the crawl reads it: past that limit
+	// the names are the ones the parser reports, which is what u.Query() gave
+	// before this function read the query itself
+	if strings.Count(rawQuery, "&") >= queryPairLimit {
+		values, _ := url.ParseQuery(rawQuery)
+		return sortedKeys(values)
 	}
-	sort.Strings(keys)
+	keys := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	for rawQuery != "" {
+		var pair string
+		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if pair == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
+		// url.ParseQuery refuses a pair it cannot read, so a name it would have
+		// dropped has to be dropped here too: a semicolon is not a separator
+		// any more, and an escape that is not two hex digits is an error
+		if strings.ContainsRune(pair, ';') || !hasValidEscapes(name) || !hasValidEscapes(value) {
+			continue
+		}
+		if unescaped, err := url.QueryUnescape(name); err == nil {
+			name = unescaped
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		keys = append(keys, name)
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
 	return keys
+}
+
+// queryPairLimit is the number of pairs url.ParseQuery reads before it gives up
+// on a query, which net/url does not export.
+const queryPairLimit = 10000
+
+// sortedKeys returns the names of values in order.
+func sortedKeys(values url.Values) []string {
+	keys := make([]string, 0, len(values))
+	for name := range values {
+		keys = append(keys, name)
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
+	return keys
+}
+
+// hasValidEscapes reports whether every percent sign of s starts an escape of
+// two hex digits, which is what url.QueryUnescape accepts. The check reads the
+// string without decoding it, since the fingerprint never needs the value.
+func hasValidEscapes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+			return false
+		}
+		i += 2
+	}
+	return true
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }

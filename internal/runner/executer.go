@@ -8,6 +8,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -41,7 +42,13 @@ func (r *Runner) ExecuteCrawling() error {
 		defer r.startStats(startTime, &done, len(inputs))()
 	}
 
-	wg := sizedwaitgroup.New(r.options.Parallelism)
+	// a zero limit blocks the first input forever, so an unset Parallelism runs
+	// with the default instead of hanging with no output
+	parallelism := r.options.Parallelism
+	if parallelism < 1 {
+		parallelism = types.DefaultOptions.Parallelism
+	}
+	wg := sizedwaitgroup.New(parallelism)
 	for _, input := range inputs {
 		normalized := addSchemeIfNotExists(input)
 		// the policy is a host filter, and a target is denied if it matches as

@@ -37,6 +37,19 @@ func validateOptions(options *types.Options) error {
 	if len(options.URLs) == 0 && !fileutil.HasStdin() {
 		return errkit.New("no inputs specified for crawler")
 	}
+	// A sizedwaitgroup of size zero blocks forever on its first Add, so a crawl
+	// with -c 0 or -p 0 hung before it made a single request, with nothing on
+	// the screen to say why. Zero is also what an unset value looks like here,
+	// so it is read as the default rather than refused, and the value in use is
+	// named on the way.
+	if options.Concurrency < 1 {
+		gologger.Warning().Msgf("Concurrency %d is not a usable limit, using %d", options.Concurrency, types.DefaultOptions.Concurrency)
+		options.Concurrency = types.DefaultOptions.Concurrency
+	}
+	if options.Parallelism < 1 {
+		gologger.Warning().Msgf("Parallelism %d is not a usable limit, using %d", options.Parallelism, types.DefaultOptions.Parallelism)
+		options.Parallelism = types.DefaultOptions.Parallelism
+	}
 
 	// Disabling automatic form fill (-aff) for headless navigation due to incorrect implementation.
 	// Form filling should be handled via headless actions within the page context
