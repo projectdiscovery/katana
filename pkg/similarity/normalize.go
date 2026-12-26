@@ -11,6 +11,10 @@ import (
 const (
 	minTokensForSimilarity = 5
 	shingleSize            = 3
+	// minTokenRunes is the shortest token worth comparing: a single letter
+	// carries no meaning, and a single character of an unsegmented script is
+	// already covered by the pair it belongs to.
+	minTokenRunes = 2
 )
 
 // Document is normalized page content ready for similarity scoring.
@@ -73,19 +77,61 @@ func extractText(body []byte) string {
 	return root.Text()
 }
 
+// tokenize splits text into comparable tokens.
+//
+// Text is split where a character is neither a letter nor a number, and a token
+// shorter than minTokenRunes is dropped. A script that writes no spaces between
+// words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) has no boundary to split on, and a whole
+// sentence would be one token that the shingle stage never sees; a run of those
+// characters is cut into overlapping pairs instead.
 func tokenize(text string) []string {
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if len(f) < 2 {
+	out := make([]string, 0, len(text)/4)
+	var word []rune
+	var previous rune
+	flushWord := func() {
+		if len(word) >= minTokenRunes {
+			out = append(out, strings.ToLower(string(word)))
+		}
+		word = word[:0]
+	}
+	for _, r := range text {
+		if isUnsegmented(r) {
+			flushWord()
+			if previous != 0 {
+				out = append(out, string([]rune{previous, r}))
+			}
+			previous = r
 			continue
 		}
-		// Lowercase and clone so corpus retention does not pin the full page buffer.
-		out = append(out, strings.Clone(strings.ToLower(f)))
+		previous = 0
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			word = append(word, r)
+			continue
+		}
+		// A vowel sign or virama is a mark, not a letter, but it is part of
+		// the word it follows: हिन्दी is one word, not four short pieces.
+		if len(word) > 0 && unicode.In(r, unicode.Mn, unicode.Mc) {
+			word = append(word, r)
+			continue
+		}
+		flushWord()
 	}
+	flushWord()
 	return out
+}
+
+// isUnsegmented reports whether a rune belongs to a script that does not
+// separate words with spaces. The prolonged sound mark belongs to no script of
+// its own but is part of the run it follows, so コーヒー stays one run instead of
+// being cut into single characters around the mark; so are the voiced sound
+// marks, combining or half-width.
+func isUnsegmented(r rune) bool {
+	switch r {
+	case 'ー', 'ｰ', '\u3099', '\u309A', 'ﾞ', 'ﾟ':
+		return true
+	}
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana,
+		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
 }
 
 func shingles(tokens []string, n int) []string {
