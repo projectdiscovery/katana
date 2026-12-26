@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
@@ -108,12 +109,22 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// a different, wrong URL. resp.Body keeps the bytes the server sent, so the
 	// raw dump and the stored response stay byte-exact.
 	rawBody := string(data)
-	textBody := utils.DecodeTextBody(rawBody, resp.Header.Get("Content-Type"))
+	// The text of the page is read from the bytes the server sent, unless the
+	// crawl asked for a compression the client therefore left alone: a page
+	// read as gzip bytes parses into no links at all. The raw dump and the
+	// stored response keep the wire bytes either way.
+	textBytes := data
+	if decoded, ok, err := common.DecodeContentEncoding(data, resp.Header.Get("Content-Encoding"), c.Options.Options.BodyReadSize); ok {
+		textBytes = decoded
+	} else if err != nil {
+		gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), request.URL, err)
+	}
+	textBody := utils.DecodeTextBody(string(textBytes), resp.Header.Get("Content-Type"))
 	// body is the decoded bytes for the steps that read the page as text, and
-	// data itself when there was nothing to decode, so the common case copies
-	// nothing.
-	body := data
-	if textBody != rawBody {
+	// the body itself when there was nothing to decode, so the common case
+	// copies nothing.
+	body := textBytes
+	if textBody != string(textBytes) {
 		body = []byte(textBody)
 	}
 
@@ -146,12 +157,14 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// probe reads only the URL, so a body another page already served still
 	// matters.
 	isSOAPService := resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.RawQuery == "" && utils.IsSOAPServicePath(resp.Request.URL.Path)
-	if !c.Options.Options.DisableUniqueFilter && len(data) > 0 && !isSOAPService {
-		content := data
+	// the page is what is deduplicated: two copies of the same page compressed
+	// differently are the same page, and a compressed body is not a page
+	if !c.Options.Options.DisableUniqueFilter && len(textBytes) > 0 && !isSOAPService {
+		content := textBytes
 		if isRedirect {
 			const locationPrefix = "\nLocation: "
-			content = make([]byte, 0, len(data)+len(locationPrefix)+len(location))
-			content = append(content, data...)
+			content = make([]byte, 0, len(textBytes)+len(locationPrefix)+len(location))
+			content = append(content, textBytes...)
 			content = append(content, locationPrefix...)
 			content = append(content, location...)
 		}
@@ -175,7 +188,7 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	resp.Body = io.NopCloser(strings.NewReader(rawBody))
 
 	response.Body = textBody
-	response.Charset = utils.TextBodyCharset(rawBody, resp.Header.Get("Content-Type"))
+	response.Charset = utils.TextBodyCharset(string(textBytes), resp.Header.Get("Content-Type"))
 	response.Resp = resp
 
 	// First, attempt to parse using goquery. If the parsing fails, simply return safely (to avoid accessing response.Reader before checking err).

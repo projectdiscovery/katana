@@ -1,0 +1,168 @@
+package common
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"strings"
+	"testing"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/require"
+)
+
+func gzipped(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	_, err := writer.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func zlibbed(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := zlib.NewWriter(&buf)
+	_, err := writer.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func deflated(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer, err := flate.NewWriter(&buf, flate.DefaultCompression)
+	require.NoError(t, err)
+	_, err = writer.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func brotlied(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := brotli.NewWriter(&buf)
+	_, err := writer.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func zstded(t *testing.T, data string, options ...zstd.EOption) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer, err := zstd.NewWriter(&buf, options...)
+	require.NoError(t, err)
+	_, err = writer.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func TestDecodeContentEncoding(t *testing.T) {
+	const page = `<html><body><a href="/next">next</a></body></html>`
+
+	t.Run("gzip", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(gzipped(t, page), "gzip", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("x-gzip and a padded, upper case header", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(gzipped(t, page), " X-GZIP ", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("brotli", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(brotlied(t, page), "br", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("zstd", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(zstded(t, page), "zstd", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("deflate with a zlib wrapper", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(zlibbed(t, page), "deflate", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("deflate without a wrapper", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(deflated(t, page), "deflate", 0)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("nothing to decode", func(t *testing.T) {
+		for _, encoding := range []string{"", "identity", "compress", "gzip, br"} {
+			decoded, ok, err := DecodeContentEncoding([]byte(page), encoding, 0)
+			require.NoError(t, err, "encoding %q", encoding)
+			require.False(t, ok, "encoding %q", encoding)
+			require.Equal(t, page, string(decoded), "encoding %q", encoding)
+		}
+	})
+
+	t.Run("empty body", func(t *testing.T) {
+		_, ok, err := DecodeContentEncoding(nil, "gzip", 0)
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
+
+	t.Run("a body that is not gzip", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding([]byte(page), "gzip", 0)
+		require.Error(t, err, "the caller has to be able to say why the page is empty")
+		require.False(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	t.Run("a stream cut short", func(t *testing.T) {
+		cut := gzipped(t, strings.Repeat(page, 50))
+		decoded, ok, err := DecodeContentEncoding(cut[:len(cut)/2], "gzip", 0)
+		require.Error(t, err, "half a stream is not the page")
+		require.False(t, ok)
+		require.Equal(t, cut[:len(cut)/2], decoded)
+	})
+
+	t.Run("bounded by the read limit", func(t *testing.T) {
+		long := strings.Repeat("a", 4096)
+		decoded, ok, err := DecodeContentEncoding(gzipped(t, long), "gzip", 128)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Len(t, decoded, 128, "the decoded body is cut at the limit the crawl reads with")
+	})
+
+	t.Run("a whole body inside the limit is not cut", func(t *testing.T) {
+		decoded, ok, err := DecodeContentEncoding(gzipped(t, page), "gzip", 4096)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, page, string(decoded))
+	})
+
+	// the zstd decoder allocates the window the frame declares before it reads
+	// any output, so the crawl's read limit is the most a frame may ask for
+	t.Run("a zstd window past the read limit", func(t *testing.T) {
+		// a payload as large as the window, so the frame really declares it
+		wide := zstded(t, strings.Repeat("a", 8<<20), zstd.WithWindowSize(8<<20))
+		decoded, ok, err := DecodeContentEncoding(wide, "zstd", 1024)
+		require.Error(t, err)
+		require.False(t, ok)
+		require.Equal(t, wide, decoded)
+	})
+}

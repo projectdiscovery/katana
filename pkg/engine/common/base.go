@@ -915,6 +915,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		// the hop is parsed like any page, so a compression the crawl asked for
+		// and the client therefore left alone is undone here too
+		if decoded, ok, err := DecodeContentEncoding(body, resp.Header.Get("Content-Encoding"), s.Options.Options.BodyReadSize); ok {
+			body = decoded
+		} else if err != nil {
+			gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), resp.Request.URL, err)
+		}
 		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
