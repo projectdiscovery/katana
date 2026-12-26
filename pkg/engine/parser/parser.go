@@ -158,7 +158,13 @@ func (p *Parser) parseSrcDocFrames(resp *navigation.Response, srcDocDepth int) (
 			httpResp.Request = inline.Resp.Request.WithContext(ctx)
 			inline.Resp = &httpResp
 		}
-		navigationRequests = append(navigationRequests, p.parseResponse(&inline, srcDocDepth+1)...)
+		// custom fields describe the page, whose body and headers the top-level
+		// parse already matched: a carrier from the inline copy repeats it
+		for _, request := range p.parseResponse(&inline, srcDocDepth+1) {
+			if len(request.CustomFields) == 0 {
+				navigationRequests = append(navigationRequests, request)
+			}
+		}
 	})
 	return
 }

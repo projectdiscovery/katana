@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/output"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
 )
@@ -89,6 +91,12 @@ func TestParseSrcDocNestingLimit(t *testing.T) {
 	// past it the parser stops rather than following the nesting down
 	require.NotContains(t, parsePageURLs(t, nest(`<a href="/outer">x</a>`, maxSrcDocNesting+5)),
 		"https://security-crawl-maze.app/outer")
+
+	// the bound is exact: the document at the limit is read, the next is not
+	require.Contains(t, parsePageURLs(t, nest(`<a href="/edge">x</a>`, maxSrcDocNesting)),
+		"https://security-crawl-maze.app/edge")
+	require.NotContains(t, parsePageURLs(t, nest(`<a href="/edge">x</a>`, maxSrcDocNesting+1)),
+		"https://security-crawl-maze.app/edge")
 }
 
 // An inline document's own <base> resolves against the base of the page that
@@ -96,6 +104,10 @@ func TestParseSrcDocNestingLimit(t *testing.T) {
 func TestParseSrcDocOwnBase(t *testing.T) {
 	urls := parsePageURLs(t, `<base href="/docs/"><iframe srcdoc="<base href='../v2/'><a href='guide'>x</a>"></iframe>`)
 	require.Contains(t, urls, "https://security-crawl-maze.app/v2/guide")
+
+	// a base that is not an http(s) url leaves the page's base in place
+	urls = parsePageURLs(t, `<base href="/docs/"><iframe srcdoc="<base href='javascript:void(0)'><a href='guide'>x</a>"></iframe>`)
+	require.Contains(t, urls, "https://security-crawl-maze.app/docs/guide")
 }
 
 // The headers belong to the response, not to the documents an iframe carries,
@@ -124,4 +136,41 @@ func TestParseSrcDocDoesNotRepeatHeaders(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, refreshes, "the Refresh header is read once, not once per srcdoc")
+}
+
+// Custom fields describe the page, so a page carrying srcdoc iframes returns
+// one carrier for them, not one more per inline document.
+func TestParseSrcDocDoesNotRepeatCustomFields(t *testing.T) {
+	parsed, err := urlutil.Parse("https://security-crawl-maze.app/")
+	require.NoError(t, err)
+
+	for _, part := range []string{"header", "body", "response"} {
+		t.Run(part, func(t *testing.T) {
+			output.CustomFieldsMap = map[string]output.CustomFieldConfig{
+				"field": {Name: "field", Type: "regex", Part: part, CompileRegex: []*regexp.Regexp{regexp.MustCompile(`Server: ECS|token-[0-9]+`)}},
+			}
+			t.Cleanup(func() { output.CustomFieldsMap = make(map[string]output.CustomFieldConfig) })
+
+			header := http.Header{"Server": []string{"ECS (x)"}}
+			page := `<iframe srcdoc="<a href=/a>token-1</a>"></iframe><iframe srcdoc="<a href=/b>token-1</a>"></iframe>`
+			reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+			require.NoError(t, err)
+			resp := &navigation.Response{
+				Resp:   &http.Response{Request: &http.Request{URL: parsed.URL, Header: header}, Header: header},
+				Reader: reader,
+				Body:   page,
+			}
+
+			var carriers int
+			var urls []string
+			for _, request := range NewResponseParser().ParseResponse(resp) {
+				if len(request.CustomFields) > 0 {
+					carriers++
+				}
+				urls = append(urls, request.URL)
+			}
+			require.Equal(t, 1, carriers, "the page's custom fields are matched once, not once per srcdoc")
+			require.Contains(t, urls, "https://security-crawl-maze.app/b")
+		})
+	}
 }
