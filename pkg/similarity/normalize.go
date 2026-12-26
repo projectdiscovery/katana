@@ -11,6 +11,10 @@ import (
 const (
 	minTokensForSimilarity = 5
 	shingleSize            = 3
+	// minTokenRunes is the shortest token worth comparing: a single letter
+	// carries no meaning, and a single character of an unsegmented script is
+	// already covered by the pair it belongs to.
+	minTokenRunes = 2
 )
 
 // Document is normalized page content ready for similarity scoring.
@@ -73,19 +77,47 @@ func extractText(body []byte) string {
 	return root.Text()
 }
 
+// tokenize splits text into comparable tokens.
+//
+// Text is split where a character is neither a letter nor a number, and a token
+// shorter than minTokenRunes is dropped. A script that writes no spaces between
+// words (Han, Hiragana, Katakana) has no boundary to split on, and a whole
+// sentence would be one token that the shingle stage never sees; a run of those
+// characters is cut into overlapping pairs instead.
 func tokenize(text string) []string {
-	fields := strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if len(f) < 2 {
+	out := make([]string, 0, len(text)/4)
+	var word []rune
+	var previous rune
+	flushWord := func() {
+		if len(word) >= minTokenRunes {
+			out = append(out, strings.ToLower(string(word)))
+		}
+		word = word[:0]
+	}
+	for _, r := range text {
+		if isUnsegmented(r) {
+			flushWord()
+			if previous != 0 {
+				out = append(out, string([]rune{previous, r}))
+			}
+			previous = r
 			continue
 		}
-		// Lowercase and clone so corpus retention does not pin the full page buffer.
-		out = append(out, strings.Clone(strings.ToLower(f)))
+		previous = 0
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			word = append(word, r)
+			continue
+		}
+		flushWord()
 	}
+	flushWord()
 	return out
+}
+
+// isUnsegmented reports whether a rune belongs to a script that does not
+// separate words with spaces.
+func isUnsegmented(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)
 }
 
 func shingles(tokens []string, n int) []string {
