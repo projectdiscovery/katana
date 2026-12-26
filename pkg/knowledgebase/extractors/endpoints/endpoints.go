@@ -211,13 +211,7 @@ func primaryContentType(respCT, reqCT string) string {
 	if pick == "" {
 		pick = reqCT
 	}
-	if pick == "" {
-		return ""
-	}
-	if i := strings.Index(pick, ";"); i >= 0 {
-		pick = pick[:i]
-	}
-	return strings.TrimSpace(strings.ToLower(pick))
+	return mediaTypeOf(pick)
 }
 
 // authScheme returns the lowercased scheme of an Authorization header (the
