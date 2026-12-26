@@ -41,7 +41,13 @@ func (r *Runner) ExecuteCrawling() error {
 		defer r.startStats(startTime, &done, len(inputs))()
 	}
 
-	wg := sizedwaitgroup.New(r.options.Parallelism)
+	// a zero limit blocks the first input forever, so an unset Parallelism runs
+	// the inputs one at a time instead of hanging with no output
+	parallelism := r.options.Parallelism
+	if parallelism < 1 {
+		parallelism = 1
+	}
+	wg := sizedwaitgroup.New(parallelism)
 	for _, input := range inputs {
 		normalized := addSchemeIfNotExists(input)
 		// the policy is a host filter, and a target is denied if it matches as

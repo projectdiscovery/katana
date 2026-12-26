@@ -392,3 +392,22 @@ func TestValidateBlockResources(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
 	})
 }
+
+// A sizedwaitgroup of size zero blocks forever on its first Add, so a crawl
+// with -c 0 or -p 0 hung before it made a request. Both are read as the default
+// instead.
+func TestValidateFillsZeroConcurrency(t *testing.T) {
+	options := newTestOptions()
+	options.Concurrency = 0
+	options.Parallelism = 0
+	require.NoError(t, validateOptions(options))
+	require.Equal(t, types.DefaultOptions.Concurrency, options.Concurrency)
+	require.Equal(t, types.DefaultOptions.Parallelism, options.Parallelism)
+
+	options = newTestOptions()
+	options.Concurrency = 3
+	options.Parallelism = 2
+	require.NoError(t, validateOptions(options))
+	require.Equal(t, 3, options.Concurrency)
+	require.Equal(t, 2, options.Parallelism)
+}
