@@ -354,11 +354,11 @@ func TestBodyParsers(t *testing.T) {
 			}
 			return got
 		}
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"}},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","":""}}</script><script type="importmap">not json</script>`))
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","bad":42,"huge":1e400,"lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"},"/bad/":7},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","/assets/bad.js":5,"":""}}</script><script type="importmap">not json</script>`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js", "https://security-crawl-maze.app/assets/chunk-a1b2.js"}, urls(bodyImportMapParser(resp)))
 
-		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing",""]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"urls":42},3,{"source":"list","urls":["/next",3,"pricing",""],"extra":1e400}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
@@ -418,15 +418,8 @@ func TestBodyParsers(t *testing.T) {
 			navigationRequests := bodyIframeTagParser(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/src.found", navigationRequests[0].URL, "could not get correct url")
 		})
-		t.Run("srcdoc", func(t *testing.T) {
-			//var gotURL string
-			//documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<iframe srcdoc=\"<img src=/test/html/body/iframe/srcdoc.found>\"></iframe>"))
-			//resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			//bodyIframeTagParser(resp, func(resp navigation.Request) {
-			//	gotURL = resp.URL
-			//})
-			//require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/srcdoc.found", gotURL, "could not get correct url")
-		})
+		// the srcdoc attribute holds a document of its own, which ParseResponse
+		// reads; TestParseSrcDocDocument covers it
 	})
 	t.Run("input", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input type=\"image\" src=\"/test/html/body/input/src.found\" name=\"test\" value=\"test\">"))
@@ -652,6 +645,44 @@ func TestScriptParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/script/body-content-type.do", navigationRequests[0].URL, "could not get correct url")
 
 	})
+
+	t.Run("case and ecmascript types", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			rawURL      string
+			contentType string
+			wantFound   bool
+		}{
+			{"uppercase js extension", "https://example.com/APP.JS", "application/octet-stream", true},
+			{"uppercase css extension", "https://example.com/STYLE.CSS", "application/octet-stream", true},
+			{"mixed case javascript content-type", "https://example.com/script", "Application/JavaScript; charset=utf-8", true},
+			{"text ecmascript content-type", "https://example.com/script", "text/ecmascript", true},
+			{"application ecmascript content-type", "https://example.com/script", "application/ecmascript", true},
+			{"javascript content-type with version", "https://example.com/script", "text/javascript1.5", true},
+			{"application javascript content-type with version", "https://example.com/script", "application/javascript1.5", true},
+			{"non-js media type with javascript parameter", "https://example.com/plain", `text/plain; note="foo/javascript"`, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u, err := urlutil.Parse(tc.rawURL)
+				require.NoError(t, err)
+				resp := &navigation.Response{
+					Resp: &http.Response{
+						Request: &http.Request{URL: u.URL},
+						Header:  http.Header{"Content-Type": []string{tc.contentType}},
+					},
+					Body: "var endpoint='/api/found.do';",
+				}
+				got := scriptJSFileRegexParser(resp)
+				if tc.wantFound {
+					require.NotEmpty(t, got)
+					require.Equal(t, "https://example.com/api/found.do", got[0].URL)
+				} else {
+					require.Empty(t, got)
+				}
+			})
+		}
+	})
 }
 
 func TestWebpackChunkParser(t *testing.T) {
@@ -743,6 +774,21 @@ func TestNextBuildManifestParser(t *testing.T) {
 		got := urls(nextBuildManifestParser(manifest("https://example.com/docs/_next/static/b1d/_buildManifest.js")))
 		require.Contains(t, got, "https://example.com/docs/admin")
 		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
+	})
+
+	t.Run("basePath rewrites already carry it", func(t *testing.T) {
+		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],"/plain":["static/chunks/pages/plain-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
+		parsed, _ := urlutil.Parse("https://example.com/docs/_next/static/b1d/_buildManifest.js")
+		got := urls(nextBuildManifestParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: rewriteBody}))
+		require.Subset(t, got, []string{
+			"https://example.com/docs/about",
+			"https://example.com/docs/plain",
+			"https://example.com/docs/alias",
+			"https://example.com/docs/target",
+			"https://example.com/outside",
+			"https://example.com/plain",
+		}, "a basePath: false rewrite is outside the basePath")
+		require.NotContains(t, got, "https://example.com/docs/docs/alias")
 	})
 
 	t.Run("relative assetPrefix keeps routes at the root", func(t *testing.T) {
@@ -1846,10 +1892,14 @@ func TestScriptAndStyleResponsesIgnoreBaseHref(t *testing.T) {
 		url         string
 		contentType string
 	}{
-		"js path":                 {"https://example.com/dir/app.js", ""},
-		"css path":                {"https://example.com/dir/app.css", ""},
-		"javascript content type": {"https://example.com/dir/bundle", "application/javascript"},
-		"css content type":        {"https://example.com/dir/style", "text/css"},
+		"js path":                             {"https://example.com/dir/app.js", ""},
+		"css path":                            {"https://example.com/dir/app.css", ""},
+		"javascript content type":             {"https://example.com/dir/bundle", "application/javascript"},
+		"text ecmascript content type":        {"https://example.com/dir/bundle", "text/ecmascript"},
+		"application ecmascript content type": {"https://example.com/dir/bundle", "application/ecmascript"},
+		"x-javascript content type":           {"https://example.com/dir/bundle", "application/x-javascript"},
+		"versioned javascript content type":   {"https://example.com/dir/bundle", "text/javascript1.5"},
+		"css content type":                    {"https://example.com/dir/style", "text/css"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parsed, _ := urlutil.Parse(tc.url)

@@ -100,6 +100,21 @@ func TestParseHeadlessOptionalArguments(t *testing.T) {
 			input: "--a=a/b,c/d--z--n--m/a,--h,--c=k",
 			want:  map[string]string{"--a": "a/b,c/d--z--n--m/a", "--h": "", "--c": "k"},
 		},
+		{
+			name:  "orphan value without preceding key",
+			input: "foo,--a=b",
+			want:  map[string]string{"--a": "b"},
+		},
+		{
+			name:  "orphan value after boolean flag",
+			input: "--a=1,--h,orphan",
+			want:  map[string]string{"--a": "1", "--h": ""},
+		},
+		{
+			name:  "orphan value after empty value assignment",
+			input: "--a=1,--b=,orphan",
+			want:  map[string]string{"--a": "1"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

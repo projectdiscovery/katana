@@ -63,6 +63,7 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 	var httpAddresses []httpAddress
 	httpOperations := map[string][]string{}
 	var binding, portBinding string
+	wsdl20 := false
 
 	// The engine decodes textual responses to UTF-8 before parsing them, so
 	// a declaration that still names its original charset must not decode
@@ -103,6 +104,7 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			root = false
 			isWSDL11 := name.Local == "definitions" && name.Space == wsdl11Namespace
 			isWSDL20 := name.Local == "description" && name.Space == wsdl20Namespace
+			wsdl20 = isWSDL20
 			isXSD := name.Local == "schema" && name.Space == xsdNamespace
 			if !isWSDL11 && !isWSDL20 && !isXSD {
 				return nil, false
@@ -129,6 +131,8 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			httpOperations[binding] = append(httpOperations[binding], xmlAttr(element, "location"))
 		case name.Local == "import" && name.Space == wsdl11Namespace:
 			add(xmlAttr(element, "location"))
+		case name.Local == "redefine" && name.Space == xsdNamespace:
+			add(xmlAttr(element, "schemaLocation"))
 		case (name.Local == "import" || name.Local == "include") && (name.Space == xsdNamespace || name.Space == wsdl20Namespace):
 			add(xmlAttr(element, "schemaLocation"))
 			add(xmlAttr(element, "location"))
@@ -154,7 +158,11 @@ func WSDLLocations(body string) (locations []string, ok bool) {
 			if operation == "" {
 				continue
 			}
-			joined := joinWSDLHTTPLocation(address.location, operation)
+			join := joinWSDLHTTPLocation
+			if wsdl20 {
+				join = resolveWSDLHTTPLocation
+			}
+			joined := join(address.location, operation)
 			if operationBytes+len(joined) > maxWSDLHTTPOperationBytes {
 				return locations, ok
 			}
@@ -184,8 +192,11 @@ func joinWSDLHTTPLocation(address, operation string) string {
 		return base.String()
 	}
 	if rel.Path != "" {
-		base.Path = strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(rel.Path, "/")
-		base.RawPath = ""
+		// joined escaped, so an encoded slash such as %2F stays in its segment
+		escaped := strings.TrimSuffix(base.EscapedPath(), "/") + "/" + strings.TrimPrefix(rel.EscapedPath(), "/")
+		if unescaped, err := url.PathUnescape(escaped); err == nil {
+			base.Path, base.RawPath = unescaped, escaped
+		}
 	}
 	if rel.RawQuery != "" {
 		if base.RawQuery != "" {
@@ -198,6 +209,26 @@ func joinWSDLHTTPLocation(address, operation string) string {
 		base.Fragment = rel.Fragment
 	}
 	return base.String()
+}
+
+// resolveWSDLHTTPLocation resolves a WSDL 2.0 whttp:location against the
+// endpoint address as a URI reference, as WSDL 2.0 Adjuncts section 6.4.6
+// defines it, so "/Get" replaces the address path instead of extending it.
+func resolveWSDLHTTPLocation(address, operation string) string {
+	address = strings.TrimSpace(address)
+	operation = strings.TrimSpace(operation)
+	if address == "" || operation == "" {
+		return ""
+	}
+	base, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	rel, err := url.Parse(operation)
+	if err != nil {
+		return ""
+	}
+	return base.ResolveReference(rel).String()
 }
 
 // localName drops the namespace prefix of a QName such as tns:OrdersSoap.

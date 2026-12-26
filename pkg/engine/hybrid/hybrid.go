@@ -2,6 +2,7 @@ package hybrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -101,7 +102,7 @@ func New(options *types.CrawlerOptions) (*Crawler, error) {
 		agents = append(agents, agent)
 	}
 
-	shared, err := common.NewShared(options)
+	shared, err := newShared(options)
 	if err != nil {
 		cleanup()
 		return nil, errkit.Wrap(err, "hybrid")
@@ -126,6 +127,15 @@ func New(options *types.CrawlerOptions) (*Crawler, error) {
 		crawler.cookies = newCookieStore()
 	}
 	return crawler, nil
+}
+
+func newShared(options *types.CrawlerOptions) (*common.Shared, error) {
+	shared, err := common.NewShared(options)
+	if err != nil {
+		return nil, err
+	}
+	shared.EnableCheckpoint()
+	return shared, nil
 }
 
 func launchBrowserAgent(options *types.CrawlerOptions, index int) (*browserAgent, error) {
@@ -310,6 +320,7 @@ func (c *Crawler) Crawl(rootURL string) error {
 	crawlSession.Browser = c.browser
 
 	defer crawlSession.Close()
+	defer c.ReleaseCheckpoint(rootURL)
 
 	gologger.Info().Msgf("Started headless crawling for => %v", rootURL)
 	if err := c.Do(crawlSession, c.navigateRequest); err != nil {
@@ -495,6 +506,10 @@ func (c *Crawler) visit(crawlSession *common.CrawlSession, req *navigation.Reque
 			Error:     err.Error(),
 		}
 		_ = c.Options.OutputWriter.WriteErr(outputError)
+		var earlyErr *earlyNavigationError
+		if errors.As(err, &earlyErr) || (resp == nil && (errors.Is(err, context.Canceled) || crawlSession.Ctx.Err() != nil)) {
+			return false
+		}
 		return true
 	}
 	if resp == nil || resp.Resp == nil || resp.Reader == nil {

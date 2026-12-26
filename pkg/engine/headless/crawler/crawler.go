@@ -57,6 +57,7 @@ type Crawler struct {
 	closeOnce         sync.Once
 	// domainPages counts the pages each host has spent from the -mdp budget.
 	domainPages sync.Map
+	spaRoutes   spaRoutes
 }
 
 type Options struct {
@@ -181,13 +182,22 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger = slog.Default()
 	}
 
+	var crawler *Crawler
+	requestCallback := func(result *output.Result) {
+		if crawler != nil {
+			crawler.spaRoutes.collect(result, opts.ScopeValidator)
+		}
+		if opts.RequestCallback != nil {
+			opts.RequestCallback(result)
+		}
+	}
 	launcher, err := browser.NewLauncher(browser.LauncherOptions{
 		UseInstalledChrome:  opts.UseInstalledChrome,
 		ChromiumPath:        opts.ChromiumPath,
 		MaxBrowsers:         opts.MaxBrowsers,
 		PageMaxTimeout:      opts.PageMaxTimeout,
 		ShowBrowser:         opts.ShowBrowser,
-		RequestCallback:     opts.RequestCallback,
+		RequestCallback:     requestCallback,
 		Interactive:         opts.Interactive,
 		TrafficCallback:     opts.TrafficCallback,
 		SlowMotion:          opts.SlowMotion,
@@ -230,7 +240,7 @@ func New(opts Options) (*Crawler, error) {
 		opts.Logger.Info("Diagnostics enabled", slog.String("directory", directory))
 	}
 
-	crawler := &Crawler{
+	crawler = &Crawler{
 		launcher:      launcher,
 		options:       opts,
 		logger:        opts.Logger,
@@ -523,7 +533,11 @@ func navigationKey(nav *types.Action) string {
 }
 
 func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *browser.BrowserPage, originalPage *rod.Page) error {
+	drainedRoutes := false
 	defer func() {
+		if !drainedRoutes {
+			c.spaRoutes.discard()
+		}
 		page.SetPage(originalPage)
 		c.launcher.PutBrowserToPool(page)
 	}()
@@ -614,12 +628,21 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		}
 	}
 	pageState.OriginID = currentPageHash
+	// a URL loads from any page, so its state hangs off the blank one; chaining
+	// it to the page open before would make every replay to it load that page
+	// and all the URLs loaded before it first
+	if action.Type == types.ActionTypeLoadURL {
+		pageState.OriginID = emptyPageHash
+	}
 
 	if c.options.ScopeValidator != nil {
 		if !c.options.ScopeValidator(pageState.URL) {
 			c.logger.Debug("Skipping navigation collection - current page is out of scope",
 				slog.String("url", pageState.URL),
 			)
+			// routes from this page's scripts belong to an app the crawl does
+			// not explore; left pending, the next page would resolve them
+			c.spaRoutes.discard()
 			if c.crawlQueue.Size() == 0 {
 				return ErrNoCrawlingAction
 			}
@@ -633,6 +656,9 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 		if err := c.crawlGraph.AddPageState(*pageState); err != nil {
 			return err
 		}
+		// dropped rather than resolved against a later page; a page like this
+		// one was crawled before and loaded the same scripts first
+		c.spaRoutes.discard()
 		c.logger.Debug("Skipping navigation collection - explosion budget exhausted",
 			slog.String("url", pageState.URL),
 			slog.Uint64("simhash", pageState.SimHash),
@@ -665,6 +691,10 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	}
 
 	linkBase := c.linkBase(page, pageState.URL)
+	// route loads go first: they need nothing on screen, while a dialog over the
+	// page can fail every click and stop the crawl before it reaches them
+	drainedRoutes = true
+	navigations = append(c.spaRouteActions(page, pageState.URL), navigations...)
 	for _, nav := range navigations {
 		key := navigationKey(nav)
 		if _, ok := c.uniqueActions[key]; ok {
