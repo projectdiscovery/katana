@@ -96,6 +96,14 @@ func (n Response) absoluteURL(path string, script bool) string {
 	if strings.HasPrefix(path, "#") {
 		return ""
 	}
+	// a reference is read the way a browser reads it before it is resolved: a
+	// backslash separates path segments like a slash. Resolving first would
+	// keep it, since the resolver escapes it as %5C instead of reading it.
+	if n.Resp != nil && n.Resp.Request != nil && n.Resp.Request.URL != nil {
+		if _, special := specialSchemes[strings.ToLower(n.Resp.Request.URL.Scheme)]; special {
+			path = slashBackslashes(path)
+		}
+	}
 
 	absURL, err := n.Resp.Request.URL.Parse(path)
 	if err != nil {
@@ -106,9 +114,9 @@ func (n Response) absoluteURL(path string, script bool) string {
 		absURL.Scheme = n.Resp.Request.URL.Scheme
 	}
 	if script {
-		return EncodeQueryAsUTF8(absURL.String())
+		return CanonicalURL(EncodeQueryAsUTF8(absURL.String()))
 	}
-	return EncodeQueryInCharset(absURL.String(), n.Charset)
+	return CanonicalURL(EncodeQueryInCharset(absURL.String(), n.Charset))
 }
 
 func (n Response) IsRedirect() bool {
