@@ -27,9 +27,22 @@ func TestKnownFilesRespectTheExcludePolicy(t *testing.T) {
 	defer other.Close()
 	otherHost := strings.TrimPrefix(other.URL, "http://")
 
+	// a sitemap of an allowed host named by the same index: its entry is
+	// followed, so a validator that rejected every nested sitemap fails here
+	var allowedHits atomic.Int32
+	allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowedHits.Add(1)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><urlset><url><loc>/page</loc></url></urlset>`))
+	}))
+	defer allowed.Close()
+
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
-		_, _ = w.Write([]byte(`<?xml version="1.0"?><sitemapindex><sitemap><loc>` + other.URL + `/sitemap.xml</loc></sitemap></sitemapindex>`))
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><sitemapindex>` +
+			`<sitemap><loc>` + allowed.URL + `/sitemap.xml</loc></sitemap>` +
+			`<sitemap><loc>` + other.URL + `/sitemap.xml</loc></sitemap>` +
+			`</sitemapindex>`))
 	}))
 	defer origin.Close()
 
@@ -52,7 +65,9 @@ func TestKnownFilesRespectTheExcludePolicy(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, _ = shared.KnownFiles.RequestWithContext(context.Background(), origin.URL+"/")
+	_, err = shared.KnownFiles.RequestWithContext(context.Background(), origin.URL+"/")
+	require.NoError(t, err)
 
+	require.EqualValues(t, 1, allowedHits.Load(), "the sitemap of an allowed host was not read")
 	require.Zero(t, otherHits.Load(), "the excluded host was asked for its sitemap")
 }
