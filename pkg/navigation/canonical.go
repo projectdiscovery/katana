@@ -127,9 +127,10 @@ func slashBackslashes(raw string) string {
 }
 
 // canonicalHost returns hostport in the form a browser requests it: the host
-// lower case without a trailing dot, and the port only when the scheme does not
-// already imply it. An address keeps its brackets and skips the trailing dot
-// rule: there is no name to compare, only the address.
+// lower case, a trailing dot kept as written, and the port only when the scheme
+// does not already imply it. The dot stays because example.com. is a different
+// authority from example.com, and the crawl keys the two apart. An address
+// keeps its brackets.
 func canonicalHost(hostport, scheme string) string {
 	host, port := hostport, ""
 	if strings.HasPrefix(hostport, "[") {
