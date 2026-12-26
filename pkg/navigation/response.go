@@ -2,6 +2,7 @@ package navigation
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -92,23 +93,61 @@ func (n Response) ScriptURL(path string) string {
 // absoluteURL is the single place a reference becomes a request URL; the two
 // resolvers above differ only in the charset the query is written in.
 func (n Response) absoluteURL(path string, script bool) string {
-	path = cleanURLReference(path)
-	if strings.HasPrefix(path, "#") {
+	if n.Resp == nil || n.Resp.Request == nil || n.Resp.Request.URL == nil {
 		return ""
 	}
+	resolved := ResolveReference(n.Resp.Request.URL, path)
+	if resolved == "" {
+		return ""
+	}
+	// the query encoding serializes the URL when it changes the query, and a
+	// serialization writes the host its own way, so the canonical form is taken
+	// again: a reference with a query that needed encoding and one with the same
+	// query already encoded are one URL
+	if script {
+		return CanonicalURL(EncodeQueryAsUTF8(resolved))
+	}
+	return CanonicalURL(EncodeQueryInCharset(resolved, n.Charset))
+}
 
-	absURL, err := n.Resp.Request.URL.Parse(path)
+// ResolveReference returns reference resolved against base in the form a
+// browser requests it, or an empty string when the reference names nothing to
+// request. It is the one place a reference becomes a URL, so a page's own
+// references, the Location of a redirect and the target the client follows are
+// all read the same way.
+func ResolveReference(base *url.URL, reference string) string {
+	if base == nil {
+		return ""
+	}
+	reference = cleanURLReference(reference)
+	if reference == "" || strings.HasPrefix(reference, "#") {
+		return ""
+	}
+	// a reference is read the way a browser reads it before it is resolved: a
+	// backslash separates path segments like a slash, and a dot segment written
+	// as %2e is a dot segment. Both have to be read before the resolver runs:
+	// it escapes a backslash instead of reading it, and it drops a literal ".."
+	// with the segment before it, so "%2e%2e/../x" would lose the encoded
+	// segment instead of resolving it in order.
+	scheme := explicitScheme(reference)
+	if scheme == "" {
+		scheme = strings.ToLower(base.Scheme)
+	}
+	// an absolute reference is read with its own scheme: a backslash or a dot
+	// segment in an ssh: or mailto: reference is that scheme's business
+	if _, special := specialSchemes[scheme]; special {
+		reference = literalDotSegments(slashBackslashes(reference))
+	}
+
+	resolved, err := base.Parse(reference)
 	if err != nil {
 		return ""
 	}
-	absURL.Fragment = ""
-	if absURL.Scheme == "//" {
-		absURL.Scheme = n.Resp.Request.URL.Scheme
+	resolved.Fragment = ""
+	if resolved.Scheme == "//" {
+		resolved.Scheme = base.Scheme
 	}
-	if script {
-		return EncodeQueryAsUTF8(absURL.String())
-	}
-	return EncodeQueryInCharset(absURL.String(), n.Charset)
+	return CanonicalURL(resolved.String())
 }
 
 func (n Response) IsRedirect() bool {

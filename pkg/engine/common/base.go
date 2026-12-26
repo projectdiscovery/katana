@@ -1012,17 +1012,23 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	if location == "" || resp.Request == nil {
 		return found, nil, ""
 	}
-	next, err := resp.Request.URL.Parse(location)
+	resolved := navigation.ResolveReference(resp.Request.URL, location)
+	if resolved == "" {
+		return found, nil, ""
+	}
+	next, err := url.Parse(resolved)
 	if err != nil || (inScope != nil && !inScope(next)) {
 		return found, nil, ""
 	}
-	next.Fragment = ""
+	// the key is the URL the client asks for as it serializes it, which is what
+	// reportFollowedRedirects looks up: a host that is not ASCII is written
+	// escaped there, while the resolved form keeps the name as it was read
 	key = next.String()
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
