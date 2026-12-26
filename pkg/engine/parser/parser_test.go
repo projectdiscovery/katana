@@ -418,15 +418,8 @@ func TestBodyParsers(t *testing.T) {
 			navigationRequests := bodyIframeTagParser(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/src.found", navigationRequests[0].URL, "could not get correct url")
 		})
-		t.Run("srcdoc", func(t *testing.T) {
-			//var gotURL string
-			//documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<iframe srcdoc=\"<img src=/test/html/body/iframe/srcdoc.found>\"></iframe>"))
-			//resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			//bodyIframeTagParser(resp, func(resp navigation.Request) {
-			//	gotURL = resp.URL
-			//})
-			//require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/srcdoc.found", gotURL, "could not get correct url")
-		})
+		// the srcdoc attribute holds a document of its own, which ParseResponse
+		// reads; TestParseSrcDocDocument covers it
 	})
 	t.Run("input", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input type=\"image\" src=\"/test/html/body/input/src.found\" name=\"test\" value=\"test\">"))
