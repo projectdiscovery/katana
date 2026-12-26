@@ -2,12 +2,14 @@ package runner
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -76,7 +78,42 @@ func (r *Runner) ExecuteCrawling() error {
 
 // scheme less urls are skipped and are required for headless mode and other purposes
 // this method adds scheme if given input does not have any
+// addSchemeIfNotExists returns the target with a scheme, and with an
+// internationalized host in the ASCII form the crawl can request.
 func addSchemeIfNotExists(inputURL string) string {
+	return asciiHostURL(withScheme(inputURL))
+}
+
+// asciiHostURL returns rawURL with an internationalized host written in its
+// ASCII form. A URL that is already ASCII, or one that does not parse, comes
+// back unchanged.
+func asciiHostURL(rawURL string) string {
+	if isASCIIString(rawURL) {
+		return rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return rawURL
+	}
+	ascii := navigation.AsciiHostPort(parsed.Host)
+	if ascii == parsed.Host {
+		return rawURL
+	}
+	parsed.Host = ascii
+	return parsed.String()
+}
+
+// isASCIIString reports whether every byte of s is ASCII.
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func withScheme(inputURL string) string {
 	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}

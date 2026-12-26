@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -143,6 +144,11 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		}
 		return m.fieldScopePattern.MatchString(target), nil
 	}
+	// an internationalized name and its ASCII form are one host: a seed and a
+	// link to it can be written either way, and only the ASCII form is looked
+	// up, so the two spellings have to be in scope for each other
+	hostname = asciiHostname(hostname)
+	rootHostname = asciiHostname(rootHostname)
 	rootAddr, rootIsIP := parseIPAddr(rootHostname)
 	if hostIsIP || rootIsIP {
 		if !hostIsIP || !rootIsIP {
@@ -177,6 +183,20 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		return matchesDomainOrSubdomain(hostname, rdn), nil
 	}
 	return false, nil
+}
+
+// asciiHostname returns host in its ASCII form when it is an internationalized
+// name, and unchanged when it is already ASCII or cannot be converted.
+func asciiHostname(host string) string {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+				return ascii
+			}
+			return host
+		}
+	}
+	return host
 }
 
 func parseIPAddr(host string) (netip.Addr, bool) {

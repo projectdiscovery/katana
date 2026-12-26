@@ -27,3 +27,12 @@ func TestAddSchemeIfNotExists(t *testing.T) {
 		})
 	}
 }
+
+// a target whose host is written in its own script is requested in the ASCII
+// form a resolver knows
+func TestAddSchemeIfNotExistsWritesAnInternationalizedHostInASCII(t *testing.T) {
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/path", addSchemeIfNotExists("例子.中国/path"))
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s", addSchemeIfNotExists("例子.中国"))
+	require.Equal(t, "https://example.com/path", addSchemeIfNotExists("example.com/path"))
+	require.Equal(t, "http://example.com:80/path", addSchemeIfNotExists("example.com:80/path"))
+}

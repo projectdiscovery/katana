@@ -39,3 +39,17 @@ func TestDocumentURLResolvesAgainstRequestURL(t *testing.T) {
 	resp := Response{Resp: &http.Response{Request: &http.Request{URL: parsed}}, Reader: doc}
 	require.Equal(t, "https://example.com/dir/app.js", resp.DocumentURL("app.js"))
 }
+
+// an internationalized host names a page a resolver is only asked for in its
+// ASCII form, so a reference to one is resolved to that form
+func TestDocumentURLWritesAnInternationalizedHostInASCII(t *testing.T) {
+	base, err := url.Parse("https://example.com/a/b/page.html")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", resp.DocumentURL("https://例子.中国/x"))
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", resp.DocumentURL("//例子.中国/x"))
+	require.Equal(t, "https://xn--i-9bb.example/x", resp.DocumentURL("https://İ.example/x"))
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s:8443/x", resp.DocumentURL("https://例子.中国:8443/x"))
+	require.Equal(t, "https://example.com/x", resp.DocumentURL("https://example.com/x"))
+}

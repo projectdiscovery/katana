@@ -333,3 +333,32 @@ func TestValidateScopedIPv6AndCanonicalIPv6(t *testing.T) {
 		})
 	}
 }
+
+// an internationalized name and its ASCII form are one host, so a seed and a
+// link written in either form are in scope for each other
+func TestManagerValidateInternationalizedHost(t *testing.T) {
+	for _, fieldScope := range []string{"rdn", "fqdn"} {
+		t.Run(fieldScope, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, fieldScope, false)
+			require.NoError(t, err, "could not create scope manager")
+
+			// seed written in its own script, link written in ASCII
+			parsed, _ := urlutil.Parse("https://xn--fsqu00a.xn--fiqs8s/x")
+			validated, err := manager.Validate(parsed.URL, "例子.中国")
+			require.NoError(t, err, "could not validate url")
+			require.True(t, validated, "ascii form of the seed host should be in scope")
+
+			// seed written in ASCII, link written in its own script
+			parsed, _ = urlutil.Parse("https://例子.中国/x")
+			validated, err = manager.Validate(parsed.URL, "xn--fsqu00a.xn--fiqs8s")
+			require.NoError(t, err, "could not validate url")
+			require.True(t, validated, "internationalized form of the seed host should be in scope")
+
+			// another host stays out of scope
+			parsed, _ = urlutil.Parse("https://xn--80ak6aa92e.com/x")
+			validated, err = manager.Validate(parsed.URL, "例子.中国")
+			require.NoError(t, err, "could not validate url")
+			require.False(t, validated, "another host should stay out of scope")
+		})
+	}
+}
