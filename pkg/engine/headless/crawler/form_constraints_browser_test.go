@@ -93,10 +93,22 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 		}, 30*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
 	}
 
-	// a late second submit of any form must fail the test too
+	// a late second submit of the last form must fail the test too
 	time.Sleep(time.Second)
-	// copied under the lock, so a failed assertion cannot leave it held and
-	// block a late handler, which srv.Close would then wait on
+
+	// Out-of-range date inputs must not be cleared by numeric range repair.
+	loading := page.Timeout(20 * time.Second)
+	require.NoError(t, loading.Navigate(srv.URL+"/"))
+	require.NoError(t, loading.WaitLoad())
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "dateoor")))
+	dateVal, err := page.Eval(`() => document.querySelector('#dateoor input[name="d"]').value`)
+	require.NoError(t, err)
+	require.Equal(t, "2020-01-01", dateVal.Value.String(), "out-of-range date input must not be cleared")
+
+	// leaving the page stops further submits, and Close waits for the posts
+	// already sent, so none lands after the counts are read
+	require.NoError(t, page.Timeout(20*time.Second).Navigate("about:blank"))
+	srv.Close()
 	mu.Lock()
 	gotPosts := maps.Clone(posts)
 	gotValues := maps.Clone(postedValues)
@@ -111,13 +123,4 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 	require.LessOrEqual(t, len(gotValues["/lowered"].Get("lo")), 2, "a value past a maxlength the page lowered is cut")
 	require.Equal(t, "0", gotValues["/step"].Get("n"))
 	require.Equal(t, "0", gotValues["/maxstep"].Get("m"))
-
-	// Out-of-range date inputs must not be cleared by numeric range repair.
-	loading := page.Timeout(20 * time.Second)
-	require.NoError(t, loading.Navigate(srv.URL+"/"))
-	require.NoError(t, loading.WaitLoad())
-	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "dateoor")))
-	dateVal, err := page.Eval(`() => document.querySelector('#dateoor input[name="d"]').value`)
-	require.NoError(t, err)
-	require.Equal(t, "2020-01-01", dateVal.Value.String(), "out-of-range date input must not be cleared")
 }
