@@ -44,6 +44,15 @@ func TestLabel(t *testing.T) {
 		// a script written without spaces carries the verb inside the text
 		{"删除账户", true},
 		{"アカウント削除", true},
+		// a diacritic that carries the meaning, and a letter written with a
+		// combining mark instead of a precomposed one
+		{"Öde", true},
+		{"Ödeme", true},
+		{"lo\u0308schen", true},
+		{"O\u0308de", true},
+		// the English word the Turkish one folds onto is not an action
+		{"Ode to Joy", false},
+		{"Ode", false},
 		// ordinary words of those languages are not actions
 		{"Speichern", false},
 		{"Enregistrer", false},
@@ -114,6 +123,19 @@ func TestURL(t *testing.T) {
 		{"/app#/account/delete", true},
 		{"/app#action=delete", true},
 		{"/app#/settings/profile", false},
+		// a route carries its own query, which is read apart from the route
+		{"/app#/users?action=delete", true},
+		{"/app#/account/delete?id=0", true},
+		{"/app#/settings?tab=profile", false},
+		// a payment or removal name is also a listing field
+		{"/plans?pay=monthly", false},
+		{"/transactions?transfer=bank", false},
+		{"/cart?remove=true", true},
+		{"/cart?remove=1", true},
+		{"/cart?remove=5", false},
+		// a payment word in a path is prose; only an action word is read there
+		{"/guide/购买", false},
+		{"/guide/删除", true},
 	}
 	for _, test := range tests {
 		if got := URL(test.url); got != test.want {
@@ -175,5 +197,15 @@ func TestNormalize(t *testing.T) {
 		if got := normalize(test.in, test.camel); got != test.want {
 			t.Errorf("normalize(%q, %v) = %q, want %q", test.in, test.camel, got, test.want)
 		}
+	}
+}
+
+// The unfolded form keeps the diacritic that the folded one drops.
+func TestNormalizeUnfolded(t *testing.T) {
+	if got := normalizeUnfolded("O\u0308de", false); got != "öde" {
+		t.Errorf("normalizeUnfolded(NFD Öde) = %q, want %q", got, "öde")
+	}
+	if got := normalizeUnfolded("Löschen", false); got != "löschen" {
+		t.Errorf("normalizeUnfolded(Löschen) = %q, want %q", got, "löschen")
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // actionWords are the words of actions that change state irreversibly or leave
@@ -69,15 +71,29 @@ var translatedLabelWords = []string{
 	`acquistare`, `pagare`,
 	`kopen`, `betalen`,
 	`kupic`, `zaplacic`,
-	`satin al`, `ode`,
+	`satin al`,
 	`купить`, `оплатить`,
 }
 
-// joinedWords are the words of a script written without spaces between them,
-// where a boundary rule has nothing to match: 删除账户 is "delete account" with
-// no separator before or after the verb. They are matched as substrings.
-var joinedWords = []string{
-	`删除`, `刪除`, `注销`, `註銷`, `退会`, `削除`, `取消`, `购买`, `購買`, `支払`,
+// diacriticWords are the words whose diacritic carries their meaning, so they
+// are matched before the folding: Turkish "öde" (pay) is not the English word
+// "ode", and folding one onto the other would skip every "Ode to Joy" control.
+var diacriticWords = []string{
+	`öde`, `ödeme`,
+}
+
+// joinedActionWords are the words of an irreversible action in a script
+// written without spaces between them, where a boundary rule has nothing to
+// match: 删除账户 is "delete account" with no separator before or after the verb.
+// They are matched as substrings.
+var joinedActionWords = []string{
+	`删除`, `刪除`, `注销`, `註銷`, `退会`, `削除`,
+}
+
+// joinedLabelWords are the same for the payment and removal words, which a url
+// path may carry as prose, so they judge a label and not the path of a link.
+var joinedLabelWords = []string{
+	`取消`, `购买`, `購買`, `支払`,
 }
 
 // actionParams are the parameter names that select which action a request
@@ -99,6 +115,14 @@ var falseValues = map[string]struct{}{
 	"0": {}, "false": {}, "no": {}, "off": {}, "none": {}, "null": {},
 }
 
+// trueValues are the parameter values that switch a label-only action on. A
+// payment or removal name is also a field of an ordinary listing, so
+// "?pay=monthly" and "?transfer=bank" filter the listing and only "?pay=1"
+// asks for the payment.
+var trueValues = map[string]struct{}{
+	"": {}, "1": {}, "true": {}, "yes": {}, "on": {}, "y": {}, "t": {},
+}
+
 func wordsPattern(groups ...[]string) *regexp.Regexp {
 	var words []string
 	for _, group := range groups {
@@ -108,10 +132,17 @@ func wordsPattern(groups ...[]string) *regexp.Regexp {
 }
 
 var (
+	// actionPattern matches the words of an irreversible action wherever they
+	// appear, in a label, an identifier or the path of a url.
+	actionPattern = wordsPattern(actionWords, translatedActionWords)
+	// labelPattern matches the words that also name an ordinary path or filter.
+	labelPattern = wordsPattern(labelWords, translatedLabelWords)
 	// words matches labels, ids and names.
 	words = wordsPattern(actionWords, translatedActionWords, labelWords, translatedLabelWords)
 	// pathWords matches the path of a url.
-	pathWords = wordsPattern(actionWords, translatedActionWords)
+	pathWords = actionPattern
+	// diacriticPattern matches the words whose diacritic carries the meaning.
+	diacriticPattern = wordsPattern(diacriticWords)
 )
 
 // targetSegments are path segments that, as a whole, name a payment or purchase
@@ -156,8 +187,10 @@ func Label(s string) bool {
 	if s == "" {
 		return false
 	}
-	normalized := normalize(s, false)
-	return words.MatchString(normalized) || hasJoinedWord(normalized)
+	if diacriticPattern.MatchString(normalizeUnfolded(s, false)) {
+		return true
+	}
+	return words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
 }
 
 // Identifier reports whether an identifier, such as an id, a name or a url
@@ -166,8 +199,10 @@ func Identifier(s string) bool {
 	if s == "" {
 		return false
 	}
-	normalized := normalize(s, true)
-	return words.MatchString(normalized) || hasJoinedWord(normalized)
+	if diacriticPattern.MatchString(normalizeUnfolded(s, true)) {
+		return true
+	}
+	return words.MatchString(normalize(s, true)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
 }
 
 // URL reports whether a link or form target names a destructive action, such
@@ -184,7 +219,7 @@ func URL(raw string) bool {
 		query = u.RawQuery
 		fragment = u.Fragment
 	}
-	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path) {
+	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) {
 		return true
 	}
 	return queryNamesAction(query) || fragmentNamesAction(fragment)
@@ -237,47 +272,80 @@ func queryNamesAction(query string) bool {
 		if err != nil {
 			value = strings.ReplaceAll(value, "+", " ")
 		}
-		name = normalize(name, true)
-		// a parameter named after the action runs it, unless its value says
-		// the action is off
-		if words.MatchString(name) || hasJoinedWord(name) {
+		foldedName := normalize(name, true)
+		// a parameter named after an irreversible action runs it, unless its
+		// value says the action is off
+		if actionPattern.MatchString(foldedName) || diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
+			continue
 		}
-		if _, isAction := actionParams[strings.ReplaceAll(name, " ", "")]; !isAction {
+		// a parameter named after a payment or a removal is a field of an
+		// ordinary listing until its value says the action is on
+		if labelPattern.MatchString(foldedName) {
+			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
+				return true
+			}
+			continue
+		}
+		if _, isAction := actionParams[strings.ReplaceAll(foldedName, " ", "")]; !isAction {
 			continue
 		}
 		// the value names the action: read it as a label, so that
 		// "cancel-subscription" and "deleteAccount" are both read whole
-		normalizedValue := normalize(value, true)
-		if words.MatchString(normalizedValue) || hasJoinedWord(normalizedValue) {
+		if valueNamesAction(value) {
 			return true
 		}
 	}
 	return false
 }
 
+// valueNamesAction reports whether the value of an action-selecting parameter
+// names a destructive action, such as "delete" in ?action=delete.
+func valueNamesAction(value string) bool {
+	if value == "" {
+		return false
+	}
+	if diacriticPattern.MatchString(normalizeUnfolded(value, true)) {
+		return true
+	}
+	if hasJoinedWord(value, joinedActionWords, joinedLabelWords) {
+		return true
+	}
+	return words.MatchString(normalize(value, true))
+}
+
 // fragmentNamesAction reports whether a fragment names a destructive action,
 // either as a route the page resolves client side (#/account/delete) or as the
-// parameters of one (#action=delete).
+// parameters of one (#action=delete). A route carries its own query
+// (#/users?action=delete), which is read apart from the route: the whole
+// fragment is not a query, and a parameter of the route says nothing about the
+// route itself.
 func fragmentNamesAction(fragment string) bool {
 	if fragment == "" {
 		return false
 	}
-	if strings.Contains(fragment, "=") {
+	route, query, routed := strings.Cut(fragment, "?")
+	if routed {
+		if queryNamesAction(query) {
+			return true
+		}
+	} else if strings.Contains(fragment, "=") {
 		return queryNamesAction(fragment)
 	}
-	return pathWords.MatchString(normalize(fragment, true)) || hasJoinedWord(fragment)
+	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
 }
 
 // hasJoinedWord reports whether s carries one of the words of a script that is
 // written without spaces between them. A boundary rule cannot find them, so
 // they are matched as substrings.
-func hasJoinedWord(s string) bool {
-	for _, word := range joinedWords {
-		if strings.Contains(s, word) {
-			return true
+func hasJoinedWord(s string, groups ...[]string) bool {
+	for _, group := range groups {
+		for _, word := range group {
+			if strings.Contains(s, word) {
+				return true
+			}
 		}
 	}
 	return false
@@ -324,6 +392,21 @@ func lower(r rune) rune {
 // user"; a display label such as "PayPal" must not be split, or it reads as
 // "pay pal".
 func normalize(s string, camel bool) string {
+	return normalizeRunes(s, camel, true)
+}
+
+// normalizeUnfolded is normalize without the folding, for the words whose
+// diacritic carries their meaning. Both forms are composed first, so a label
+// written with a combining mark matches the same word written with a
+// precomposed letter.
+func normalizeUnfolded(s string, camel bool) string {
+	return normalizeRunes(s, camel, false)
+}
+
+func normalizeRunes(s string, camel, fold bool) string {
+	// a page may carry a letter and its diacritic as two runes; the tables are
+	// written with the composed letter
+	s = norm.NFC.String(s)
 	var b strings.Builder
 	var prev rune
 	for _, r := range s {
@@ -332,11 +415,18 @@ func normalize(s string, camel bool) string {
 			b.WriteRune(' ')
 		case camel && unicode.IsUpper(r) && unicode.IsLower(prev):
 			b.WriteRune(' ')
-			b.WriteRune(lower(r))
+			b.WriteRune(foldRune(r, fold))
 		default:
-			b.WriteRune(lower(r))
+			b.WriteRune(foldRune(r, fold))
 		}
 		prev = r
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func foldRune(r rune, fold bool) rune {
+	if fold {
+		return lower(r)
+	}
+	return unicode.ToLower(r)
 }
