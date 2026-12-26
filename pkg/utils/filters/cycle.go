@@ -17,8 +17,16 @@ const cycleGramBase uint64 = 1099511628211
 // again, and the table stays a few megabytes.
 const maxCycleWindows = 1 << 16
 
+// gramCount is how often a window occurs without overlap, and where the last
+// counted occurrence ends.
+type gramCount struct {
+	count int
+	end   int
+}
+
 // hasRepeatedGram reports whether s holds some window of cycleGramLength bytes
-// at least MaxSequenceCount times.
+// at least MaxSequenceCount times, counting only occurrences that do not
+// overlap.
 //
 // This is the cycle test. A url that keeps finding new pages builds a path or a
 // query by repeating a piece: the same directory over and over, or the same
@@ -51,19 +59,25 @@ func hasRepeatedGram(s string) bool {
 	if windowCount > maxCycleWindows {
 		windowCount = maxCycleWindows
 	}
-	counts := make(map[uint64]int, windowCount)
-	counts[hash] = 1
+	// a window is counted only when it does not overlap the last counted
+	// occurrence of the same window, so a run of one byte is not ten copies
+	counts := make(map[uint64]gramCount, windowCount)
+	counts[hash] = gramCount{count: 1, end: cycleGramLength - 1}
 	for i := cycleGramLength; i < len(s); i++ {
 		hash = (hash-uint64(s[i-cycleGramLength])*highPower)*cycleGramBase + uint64(s[i])
-		count, counted := counts[hash]
+		seen, counted := counts[hash]
 		if !counted && len(counts) >= maxCycleWindows {
 			continue
 		}
-		count++
-		if count >= MaxSequenceCount {
+		if counted && i-seen.end < cycleGramLength {
+			continue
+		}
+		seen.count++
+		if seen.count >= MaxSequenceCount {
 			return true
 		}
-		counts[hash] = count
+		seen.end = i
+		counts[hash] = seen
 	}
 	return false
 }

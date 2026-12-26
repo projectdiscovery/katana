@@ -121,8 +121,13 @@ func windowCountReference(url string) bool {
 		return true
 	}
 	counts := make(map[string]int)
+	ends := make(map[string]int)
 	for i := 0; i+cycleGramLength <= len(url); i++ {
 		window := url[i : i+cycleGramLength]
+		if end, ok := ends[window]; ok && i < end {
+			continue
+		}
+		ends[window] = i + cycleGramLength
 		counts[window]++
 		if counts[window] >= MaxSequenceCount {
 			return true
@@ -142,6 +147,28 @@ func TestHasRepeatedGram(t *testing.T) {
 	require.False(t, hasRepeatedGram(strings.Repeat("abcdefghij", MaxSequenceCount)))
 	// a url of distinct windows
 	require.False(t, hasRepeatedGram(uniqueURL(4000)))
+	// a run of one byte holds overlapping windows, not ten copies of one
+	require.False(t, hasRepeatedGram(strings.Repeat("0", 40)))
+	require.False(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength-1)))
+	require.True(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength)))
+	// a block shorter than a window still repeats it without overlap
+	require.True(t, hasRepeatedGram(strings.Repeat("abc/", 40)))
+}
+
+// A run of one byte is not a loop: an all-zero address or a padded id repeats
+// an eleven byte window only by overlapping it.
+func TestIsCycleKeepsRunsOfOneByte(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	for _, url := range []string{
+		"https://etherscan.io/address/0x0000000000000000000000000000000000000000",
+		"https://example.com/search?q=" + strings.Repeat("A", 24) + "x",
+		"https://example.com/tx/0x" + strings.Repeat("0", 64),
+	} {
+		require.False(t, filter.IsCycle(url), "url %q", url)
+	}
 }
 
 // The urls the crawl meets are mostly not cycles, and the check runs on every
