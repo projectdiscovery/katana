@@ -95,9 +95,14 @@ func crawlFingerprint(options *types.Options) map[string]string {
 		"-exclude": join(options.Exclude),
 		"-iqp":     strconv.FormatBool(options.IgnoreQueryParams),
 		"-fsu":     strconv.FormatBool(options.FilterSimilar),
-		"-pc":      strconv.FormatBool(options.PathClimb),
-		"-mdp":     strconv.Itoa(options.MaxDomainPages),
-		"-drs":     strconv.FormatBool(options.DisableRedirects),
+		// the threshold decides which path positions collapse into one, and the
+		// content filter decides whether a repeated body is crawled at all, so
+		// both change which URLs the crawl accepts
+		"-fst": strconv.Itoa(options.FilterSimilarThreshold),
+		"-duf": strconv.FormatBool(options.DisableUniqueFilter),
+		"-pc":  strconv.FormatBool(options.PathClimb),
+		"-mdp": strconv.Itoa(options.MaxDomainPages),
+		"-drs": strconv.FormatBool(options.DisableRedirects),
 	}
 }
 
@@ -231,6 +236,12 @@ func writeStateFileAtomic(path string, data []byte) error {
 			hadPrevious = true
 		} else if copyErr := copyFile(path, backupPath); copyErr == nil {
 			hadPrevious = true
+		} else {
+			// the checkpoint is there and neither way of keeping a copy of it
+			// worked, so a save that fails after the rename could not put it
+			// back: leave the checkpoint as it is and report the failure
+			_ = os.Remove(tmpPath)
+			return errkit.Wrap(copyErr, "could not keep a copy of the previous resume file")
 		}
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -246,6 +257,10 @@ func writeStateFileAtomic(path string, data []byte) error {
 		if hadPrevious {
 			if restoreErr := os.Rename(backupPath, path); restoreErr == nil {
 				_ = syncDir(dir)
+			} else {
+				// the previous checkpoint could not be put back: name where it
+				// is, so it can be recovered by hand
+				return errkit.New(fmt.Sprintf("could not flush the directory of the resume file, and the previous one is at %s: %v", backupPath, restoreErr))
 			}
 		}
 		return errkit.Wrap(err, "could not flush the directory of the resume file")

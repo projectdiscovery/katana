@@ -1,0 +1,81 @@
+package runner
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// A resume continues the saved crawl under the rules it was saved with. The
+// threshold that decides which path positions collapse into one, and the switch
+// that turns the content filter off, are two of those rules: a checkpoint taken
+// with one value must not be continued with the other.
+func TestResumeRefusesAChangedDeduplicationSetting(t *testing.T) {
+	saved := crawlFingerprint(&types.Options{FilterSimilar: true, FilterSimilarThreshold: 10})
+	current := crawlFingerprint(&types.Options{FilterSimilar: true, FilterSimilarThreshold: 50})
+	require.Equal(t, []string{"-fst: 10 -> 50"}, fingerprintDiff(saved, current))
+
+	saved = crawlFingerprint(&types.Options{DisableUniqueFilter: false})
+	current = crawlFingerprint(&types.Options{DisableUniqueFilter: true})
+	require.Equal(t, []string{"-duf: false -> true"}, fingerprintDiff(saved, current))
+
+	// the same rules written twice are the same rules
+	saved = crawlFingerprint(&types.Options{FilterSimilarThreshold: 10, DisableUniqueFilter: true})
+	current = crawlFingerprint(&types.Options{FilterSimilarThreshold: 10, DisableUniqueFilter: true})
+	require.Empty(t, fingerprintDiff(saved, current))
+}
+
+// A save keeps the checkpoint it replaces under a backup name until the
+// replacement is durable. When neither a hard link nor a copy can keep it, the
+// save has to stop: replacing the checkpoint would leave nothing to put back
+// if the rename then failed.
+func TestSaveStateKeepsTheCheckpointWhenTheBackupCannotBeKept(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "resume.cfg")
+	previous := []byte(`{"InFlightUrls":{"Map":{"https://a.example":{}}}}`)
+	require.NoError(t, os.WriteFile(path, previous, 0o600))
+
+	// a directory that is not empty sits where the backup goes: it cannot be
+	// removed, and neither a link nor a copy can be written over it
+	backup := path + previousGenerationSuffix
+	require.NoError(t, os.Mkdir(backup, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(backup, "keep"), []byte("x"), 0o600))
+
+	r := newTestRunner(t, &plainCrawler{}, nil, "https://a.example")
+	err := r.SaveState(path)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "previous resume file")
+
+	after, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	require.Equal(t, previous, after, "a save that could not keep a backup replaced the checkpoint")
+	require.Empty(t, tempFilesIn(t, dir), "a failed save left its temporary file behind")
+}
+
+// When the replacement cannot be made durable and the previous checkpoint
+// cannot be put back either, the error has to name the file it is in: that copy
+// is the only one left.
+func TestSaveStateNamesTheBackupWhenTheRollbackFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.WriteFile(path, []byte("previous"), 0o600))
+
+	r := newTestRunner(t, &plainCrawler{}, nil, "https://a.example")
+
+	restore := syncDir
+	syncDir = func(dir string) error {
+		// the backup is gone by the time the rollback runs, so the rename that
+		// would put it back cannot succeed
+		_ = os.Remove(path + previousGenerationSuffix)
+		return errors.New("input/output error")
+	}
+	t.Cleanup(func() { syncDir = restore })
+
+	err := r.SaveState(path)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), previousGenerationSuffix)
+}
