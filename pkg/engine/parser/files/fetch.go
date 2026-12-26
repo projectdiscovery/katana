@@ -56,7 +56,11 @@ func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope Scop
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)))
 	if err != nil {
-		return nil, errkit.Wrap(err, "could not read response")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		gologger.Debug().Msgf("could not read %s: %v", URL+path, err)
+		return nil, nil
 	}
 	return &rootFile{resp: resp, body: body}, nil
 }
