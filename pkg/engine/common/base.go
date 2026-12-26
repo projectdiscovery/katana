@@ -132,10 +132,17 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		// otherwise the crawl fetches the rest of the known files from a host
 		// that just asked it to wait
 		shared.KnownFiles.SetResponseObserver(func(resp *http.Response) {
-			if resp == nil || !IsThrottled(resp.StatusCode) {
+			if resp == nil {
 				return
 			}
-			shared.RecordThrottle(strings.ToLower(RespondingHost(resp, "")), resp.StatusCode, RetryAfterWait(resp.Header))
+			host := strings.ToLower(RespondingHost(resp, ""))
+			if IsThrottled(resp.StatusCode) {
+				shared.RecordThrottle(host, resp.StatusCode, RetryAfterWait(resp.Header))
+				return
+			}
+			// the host answered this one: the wait it asked for is over, and a
+			// throttle left standing would keep pacing a host that has recovered
+			shared.RecordSuccess(host)
 		})
 	}
 
@@ -750,11 +757,24 @@ func (s *Shared) ApplyBackoffContext(ctx context.Context, host string) error {
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		// a second throttle may have pushed the host's deadline out while this
+		// one was waiting, so the deadline is read again rather than trusted as
+		// it was before the wait
+		until := b.notBefore.Load()
+		if until == 0 {
+			return nil
+		}
+		remaining := time.Until(time.Unix(0, until))
+		if remaining <= 0 {
+			return nil
+		}
+		timer.Reset(remaining)
 	}
 }
 

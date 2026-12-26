@@ -14,12 +14,16 @@ import (
 // backoff is a guess, and the server's answer is not.
 func TestThrottleWaitsTheRetryAfterTheHostAskedFor(t *testing.T) {
 	shared := &Shared{hostBackoffs: newTestBackoffCache()}
-	shared.RecordThrottle("example.com", http.StatusTooManyRequests, 250*time.Millisecond)
+	// longer than the crawl's own first backoff, so the wait can only be the
+	// one the host asked for
+	asked := 3 * time.Second
+	shared.RecordThrottle("example.com", http.StatusTooManyRequests, asked)
 
 	start := time.Now()
 	require.NoError(t, shared.ApplyBackoffContext(context.Background(), "example.com"))
-	require.GreaterOrEqual(t, time.Since(start), 250*time.Millisecond,
-		"the crawl waited less than the host asked for")
+	waited := time.Since(start)
+	require.GreaterOrEqual(t, waited, asked, "the crawl waited less than the host asked for")
+	require.Less(t, waited, asked+time.Second, "the crawl waited longer than the host asked for")
 }
 
 // A host that answered has stopped asking the crawl to wait.
@@ -43,7 +47,7 @@ func TestAWaitPastTheCapIsCapped(t *testing.T) {
 	require.NotZero(t, until)
 	wait := time.Until(time.Unix(0, until))
 	require.LessOrEqual(t, wait, retryAfterCap)
-	require.Greater(t, wait, retryAfterCap-time.Minute)
+	require.Greater(t, wait, retryAfterCap-time.Second)
 }
 
 // The wait is read from the response the host sent, and a wait past the cap is
@@ -57,4 +61,35 @@ func TestResponseRetryAfter(t *testing.T) {
 
 	require.Zero(t, ResponseRetryAfter(nil))
 	require.Zero(t, ResponseRetryAfter(&navigation.Response{}))
+}
+
+// The header a host sends may arrive with any case in its name, and a response
+// read through the browser carries lower-case names throughout.
+func TestRetryAfterIsReadWhateverTheHeaderCase(t *testing.T) {
+	require.Equal(t, 2*time.Second, RetryAfterWait(http.Header{"retry-after": {"2"}}))
+	require.Equal(t, 2*time.Second, RetryAfterWait(http.Header{"RETRY-AFTER": {"2"}}))
+	require.Equal(t, 2*time.Second, RetryAfterWait(http.Header{"Retry-After": {"2"}}))
+	require.Zero(t, RetryAfterWait(http.Header{"Retry-After-After": {"2"}}), "a different header is not a Retry-After")
+}
+
+// A host that throttles again while the crawl is already waiting has pushed the
+// deadline out: the wait ends at the later deadline, not the one it started with.
+func TestAWaitRechecksTheDeadlineBeforeItEnds(t *testing.T) {
+	shared := &Shared{hostBackoffs: newTestBackoffCache()}
+	shared.RecordThrottle("example.com", http.StatusTooManyRequests, 300*time.Millisecond)
+	backoff := shared.backoffFor("example.com")
+
+	done := make(chan time.Time, 1)
+	go func() {
+		_ = shared.ApplyBackoffContext(context.Background(), "example.com")
+		done <- time.Now()
+	}()
+	time.Sleep(100 * time.Millisecond)
+	extended := time.Now()
+	// the host throttles again, so its deadline moves to three seconds out
+	backoff.notBefore.Store(time.Now().Add(3 * time.Second).UnixNano())
+
+	returned := <-done
+	require.GreaterOrEqual(t, returned.Sub(extended), 2500*time.Millisecond,
+		"the wait ended at the deadline it started with, before the one the host set after it")
 }

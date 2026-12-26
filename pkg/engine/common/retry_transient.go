@@ -239,9 +239,25 @@ func RetryAfterWait(header http.Header) time.Duration {
 	if header == nil {
 		return 0
 	}
-	delay, ok := parseRetryAfter(header.Get("Retry-After"), time.Now())
+	delay, ok := parseRetryAfter(retryAfterHeader(header), time.Now())
 	if !ok || delay > retryAfterCap {
 		return 0
 	}
 	return delay
+}
+
+// retryAfterHeader returns the Retry-After value whatever case the header map
+// holds it in. A response read through the browser carries lower-case header
+// names, and Header.Get canonicalizes the key it looks for, so it finds none of
+// them.
+func retryAfterHeader(header http.Header) string {
+	if value := header.Get("Retry-After"); value != "" {
+		return value
+	}
+	for name, values := range header {
+		if strings.EqualFold(name, "Retry-After") && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
 }
