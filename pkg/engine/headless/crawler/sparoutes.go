@@ -181,6 +181,11 @@ func routerBase(baseElement, pageURL string, scripts, routes []string) string {
 		for n < len(pageDirs) && n < len(scriptDirs) && pageDirs[n] != "" && pageDirs[n] == scriptDirs[n] {
 			n++
 		}
+		// a page inside the bundle's assets folder (/app/assets/ with
+		// /app/assets/index.js) names the asset folder, not the app base
+		if n > 1 && n == len(scriptDirs) && pageDirs[n-1] == "assets" {
+			n--
+		}
 		shared = max(shared, n)
 	}
 	origin := page.Scheme + "://" + page.Host + "/"
