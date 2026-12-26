@@ -1089,6 +1089,90 @@ func TestOpenAPISpecParser(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationParser(t *testing.T) {
+	jsResp := func(rawURL, contentType, body string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{contentType}}}, Body: body}
+	}
+	const bundle = `a.uri="/api/graphql";q("query viewer($id: ID!) { node(id: $id) { id } }");m("mutation drop { drop }")`
+
+	t.Run("a query is posted to the endpoint the script names", func(t *testing.T) {
+		requests := graphQLOperationParser(jsResp("https://app.example/assets/main.js", "", bundle))
+		require.Len(t, requests, 1)
+		require.Equal(t, http.MethodPost, requests[0].Method)
+		require.Equal(t, "https://app.example/api/graphql", requests[0].URL)
+		require.Equal(t, `{"query":"query viewer($id: ID!) { node(id: $id) { id } }","operationName":"viewer","variables":{"id":"1"}}`, requests[0].Body)
+		require.Equal(t, map[string]string{"Content-Type": "application/json"}, requests[0].Headers)
+		require.Equal(t, "graphql", requests[0].Tag)
+		require.Equal(t, "query", requests[0].Attribute)
+		require.Equal(t, "https://app.example/assets/main.js", requests[0].Source)
+	})
+
+	t.Run("no endpoint in the script, or not a script, queues nothing", func(t *testing.T) {
+		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/assets/chunk.js", "", `q("query viewer { me { id } }")`)))
+		require.Empty(t, graphQLOperationParser(jsResp("https://app.example/page", "text/html", bundle)))
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "text/javascript", bundle)), 1)
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/static/MAIN.JS", "", bundle)), 1)
+		require.Len(t, graphQLOperationParser(jsResp("https://app.example/bundle", "application/ecmascript", bundle)), 1)
+	})
+
+	t.Run("inline scripts and protocol-relative endpoints are scanned", func(t *testing.T) {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body><script>const e="//api.example.com/graphql?client=web";const q="query viewer { viewer { id } }";</script></body></html>`))
+		require.NoError(t, err)
+		resp := jsResp("https://app.example/page", "text/html", "")
+		resp.Reader = doc
+		requests := graphQLOperationParser(resp)
+		require.Len(t, requests, 1)
+		require.Equal(t, http.MethodPost, requests[0].Method)
+		require.Equal(t, "https://api.example.com/graphql?client=web", requests[0].URL)
+	})
+
+	t.Run("inline scripts share one response-wide byte budget", func(t *testing.T) {
+		frag := strings.Repeat("a ", 4<<10)
+		var script strings.Builder
+		script.WriteString(`const e="/api/graphql";var f="fragment F on Query { ` + frag + `}";`)
+		for i := range 200 {
+			fmt.Fprintf(&script, `q("query Q%d { x { ...F } }");`, i)
+		}
+		var html strings.Builder
+		html.WriteString("<html><body>")
+		for range 6 {
+			html.WriteString("<script>")
+			html.WriteString(script.String())
+			html.WriteString("</script>")
+		}
+		html.WriteString(`<script>const e="/api/graphql";const q="query AfterCap { id }";</script>`)
+		html.WriteString("</body></html>")
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html.String()))
+		require.NoError(t, err)
+		resp := jsResp("https://app.example/page", "text/html", "")
+		resp.Reader = doc
+		requests := graphQLOperationParser(resp)
+		require.NotEmpty(t, requests)
+		total := 0
+		for _, req := range requests {
+			total += len(req.Body)
+			require.NotContains(t, req.Body, "AfterCap", "inline script scanning stops once the budget is hit")
+		}
+		require.LessOrEqual(t, total, maxGraphQLResponseBytes)
+	})
+
+	t.Run("ScrapeJSResponses registers the GraphQL parser", func(t *testing.T) {
+		p := NewResponseParser()
+		p.InitWithOptions(&Options{ScrapeJSResponses: true})
+		requests := p.ParseResponse(jsResp("https://app.example/assets/main.js", "application/javascript", bundle))
+		var graphQL []*navigation.Request
+		for _, req := range requests {
+			if req.Tag == "graphql" {
+				graphQL = append(graphQL, req)
+			}
+		}
+		require.Len(t, graphQL, 1)
+		require.Equal(t, http.MethodPost, graphQL[0].Method)
+		require.Equal(t, "https://app.example/api/graphql", graphQL[0].URL)
+	})
+}
+
 func TestWSDLParsers(t *testing.T) {
 	newResp := func(rawURL string, status int, body string) *navigation.Response {
 		parsed, _ := urlutil.Parse(rawURL)

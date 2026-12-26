@@ -33,6 +33,7 @@
  - **JavaScript** parsing / crawling
  - **OpenAPI / Swagger** spec parsing (GET endpoints of discovered specs)
  - **WSDL** parsing (service addresses, imported documents and HTTP operations; `?wsdl` is requested for discovered `.asmx` and `.svc` services)
+ - **GraphQL** queries found in JavaScript are posted to the endpoint the script names (`-jc`, standard mode; mutations and subscriptions are skipped)
  - **WebSocket** endpoint discovery (`ws://` and `wss://` URLs, reported without being fetched)
  - Customizable **automatic form filling**
  - **Scope control** - Preconfigured field / Regex 

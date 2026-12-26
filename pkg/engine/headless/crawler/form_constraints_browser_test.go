@@ -16,6 +16,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// waitFormNavigationSettled waits until the navigation a form submit started
+// has loaded its response page. The server sees the POST before the browser
+// finishes that navigation, and a Navigate issued while it is still pending
+// can stall until its deadline on a slow runner.
+func waitFormNavigationSettled(t *testing.T, page *browser.BrowserPage, id string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		res, err := page.Timeout(5 * time.Second).Eval(`() => document.readyState === 'complete' ? location.pathname : ''`)
+		return err == nil && res.Value.String() == "/"+id
+	}, 30*time.Second, 100*time.Millisecond, "form %q navigation did not settle", id)
+}
+
 // Chrome does not submit a form with an invalid field, so a filled value
 // outside the field's constraints loses the request the form would send.
 func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
@@ -91,6 +103,7 @@ func TestFormFillSatisfiesFieldConstraints(t *testing.T) {
 			defer mu.Unlock()
 			return posts["/"+id] == 1
 		}, 30*time.Second, 100*time.Millisecond, "form %q was not submitted", id)
+		waitFormNavigationSettled(t, page, id)
 	}
 
 	// a late second submit of any form must fail the test too
