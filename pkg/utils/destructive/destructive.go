@@ -187,6 +187,11 @@ func Label(s string) bool {
 	if s == "" {
 		return false
 	}
+	if isASCII(s) {
+		// nothing to compose, fold or join: one lower-casing pass is the whole
+		// of what normalize does to an ASCII label
+		return words.MatchString(normalizeASCII(s, false))
+	}
 	if diacriticPattern.MatchString(normalizeUnfolded(s, false)) {
 		return true
 	}
@@ -198,6 +203,9 @@ func Label(s string) bool {
 func Identifier(s string) bool {
 	if s == "" {
 		return false
+	}
+	if isASCII(s) {
+		return words.MatchString(normalizeASCII(s, true))
 	}
 	if diacriticPattern.MatchString(normalizeUnfolded(s, true)) {
 		return true
@@ -318,6 +326,9 @@ func valueNamesAction(value string) bool {
 	if value == "" {
 		return false
 	}
+	if isASCII(value) {
+		return words.MatchString(normalizeASCII(value, true))
+	}
 	if diacriticPattern.MatchString(normalizeUnfolded(value, true)) {
 		return true
 	}
@@ -395,6 +406,41 @@ func lower(r rune) rune {
 		return folded
 	}
 	return lowered
+}
+
+// isASCII reports whether s holds only ASCII bytes, which need no composing
+// and no folding: the fast path of a guard that runs on every element of every
+// page.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeASCII is normalize for an ASCII string: lower-case, the separators
+// as spaces, and the camelCase split. Runs of spaces are left as they are,
+// since a match does not depend on them and collapsing them costs another pass
+// over the string.
+func normalizeASCII(s string, camel bool) string {
+	b := make([]byte, 0, len(s)+8)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '_' || c == '-' || c == '.' || c == '/':
+			b = append(b, ' ')
+		case c >= 'A' && c <= 'Z':
+			if camel && i > 0 && s[i-1] >= 'a' && s[i-1] <= 'z' {
+				b = append(b, ' ')
+			}
+			b = append(b, c+('a'-'A'))
+		default:
+			b = append(b, c)
+		}
+	}
+	return string(b)
 }
 
 // normalize lower-cases s, folds the diacritics of the Latin alphabets, and

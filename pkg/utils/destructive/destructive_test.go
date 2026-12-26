@@ -220,3 +220,18 @@ func TestNormalizeUnfolded(t *testing.T) {
 		t.Errorf("normalizeUnfolded(Löschen) = %q, want %q", got, "löschen")
 	}
 }
+
+// The guard runs on the label and the attributes of every element of every
+// page the headless engine opens, so the ASCII path is the one that matters.
+func BenchmarkLabel(b *testing.B) {
+	labels := []string{
+		"Save changes", "Add to cart", "Continue", "Sign in", "Delete account",
+		"btnSubmitOrder", "product-card-title", "Next", "Previous page", "Download report",
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		for _, label := range labels {
+			_ = Label(label)
+		}
+	}
+}
