@@ -24,6 +24,10 @@ func TestCanonicalURL(t *testing.T) {
 		{"wss default port", "wss://example.com:443/socket", "wss://example.com/socket"},
 		{"ftp default port", "ftp://example.com:21/x", "ftp://example.com/x"},
 		{"other port kept", "https://example.com:8443/x", "https://example.com:8443/x"},
+		{"default port with leading zero", "http://example.com:080/x", "http://example.com/x"},
+		{"https default port with leading zeros", "https://example.com:00443/x", "https://example.com/x"},
+		{"other port with leading zero", "http://example.com:08080/x", "http://example.com:8080/x"},
+		{"port zero", "http://example.com:000/x", "http://example.com:0/x"},
 		{"empty port", "http://example.com:/x", "http://example.com/x"},
 		{"ipv6 default port", "http://[::1]:80/x", "http://[::1]/x"},
 		{"ipv6 expanded", "http://[0:0:0:0:0:0:0:1]/x", "http://[::1]/x"},
@@ -77,4 +81,15 @@ func TestDocumentURLCanonical(t *testing.T) {
 	require.Equal(t, "", resp.DocumentURL("#frag"))
 	require.Equal(t, "mailto:a\\b", resp.DocumentURL(`mailto:a\b`))
 	require.Equal(t, "ssh://Host.example/a%5Cb", resp.DocumentURL(`ssh://Host.example/a\b`))
+	require.Equal(t, "https://example.com/dup/page", resp.DocumentURL(`https://EXAMPLE.COM\dup\page`))
+}
+
+func TestScriptURLCanonical(t *testing.T) {
+	base, err := url.Parse("http://example.com/a/b/page.html")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	require.Equal(t, "http://example.com/js/app.js", resp.ScriptURL(`\js\app.js`))
+	require.Equal(t, "http://example.com/app.js", resp.ScriptURL("/a/%2e%2e/app.js"))
+	require.Equal(t, "http://example.com/app.js", resp.ScriptURL("HTTP://EXAMPLE.COM:080/app.js"))
 }

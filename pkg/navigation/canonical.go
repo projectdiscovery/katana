@@ -153,6 +153,12 @@ func canonicalHost(hostport, scheme string) string {
 	} else {
 		host = asciiLower(host)
 	}
+	// a port is a number: 080 is port 80, as a browser reads it
+	if len(port) > 1 {
+		if port = strings.TrimLeft(port, "0"); port == "" {
+			port = "0"
+		}
+	}
 	if port == "" || port == defaultPorts[scheme] {
 		return host
 	}
