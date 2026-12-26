@@ -107,3 +107,15 @@ func TestDocumentURLResolvesEncodedDotSegmentsInOrder(t *testing.T) {
 	require.Equal(t, "http://h/a/x", resp.DocumentURL("%2E%2E/x"))
 	require.Equal(t, "http://h/a/b/x?q=%2e%2e", resp.DocumentURL("x?q=%2e%2e"))
 }
+
+// a dot segment is read only for a scheme where it separates a path: an ssh: or
+// mailto: reference keeps its encoded segments
+func TestResolveReferenceKeepsNonSpecialSchemes(t *testing.T) {
+	base, err := url.Parse("http://h/a/b/c")
+	require.NoError(t, err)
+
+	require.Equal(t, "ssh://Host/a/%2e%2e/x", ResolveReference(base, "ssh://Host/a/%2e%2e/x"))
+	require.Equal(t, "mailto:a/%2e%2e/x", ResolveReference(base, "mailto:a/%2e%2e/x"))
+	require.Equal(t, "http://h/x", ResolveReference(base, "%2e%2e/../x"))
+	require.Equal(t, "http://h/x", ResolveReference(base, `%2e%2e\../x`))
+}

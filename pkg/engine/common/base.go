@@ -1012,23 +1012,23 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	if location == "" || resp.Request == nil {
 		return found, nil, ""
 	}
-	next, err := resp.Request.URL.Parse(location)
+	resolved := navigation.ResolveReference(resp.Request.URL, location)
+	if resolved == "" {
+		return found, nil, ""
+	}
+	next, err := url.Parse(resolved)
 	if err != nil || (inScope != nil && !inScope(next)) {
 		return found, nil, ""
 	}
-	next.Fragment = ""
-	key = next.String()
-	// the client requests the hop in the canonical form, which is also the form
-	// the parsed request for it carries, so the key and the comparison both use
-	// it: reportFollowedRedirects looks the hop up by the URL the client asked
-	// for, and that URL is this one
-	key = navigation.CanonicalURL(key)
-	canonicalKey := key
+	// the client requests the hop in this form, which is the form the parsed
+	// request for it carries, so the key and the comparison both use it:
+	// reportFollowedRedirects looks the hop up by the URL the client asked for
+	key = resolved
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if navigation.CanonicalURL(nr.URL) != canonicalKey || len(nr.CustomFields) > 0 {
+		if navigation.CanonicalURL(nr.URL) != key || len(nr.CustomFields) > 0 {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr

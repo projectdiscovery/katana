@@ -109,13 +109,18 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(via) == 10 {
 				return errkit.New("stopped after 10 redirects")
 			}
-			// The hop is requested in the canonical form the parsed request for
-			// the same Location carries, so the response reported for it is the
-			// response of the URL the crawl records, and the comparison in
-			// splitFollowedRedirect names one URL.
-			if canonical := navigation.CanonicalURL(req.URL.String()); canonical != req.URL.String() {
-				if parsed, err := url.Parse(canonical); err == nil {
-					req.URL = parsed
+			// The hop is resolved from the Location the way a page's own
+			// reference is resolved, and the request is made for that URL: net/http
+			// has already resolved it, and its resolution drops a literal ".." with
+			// the segment before it, so "%2e%2e/../x" would reach the wrong page.
+			// The URL the client asks for is then the URL the crawl records.
+			if req.Response != nil && len(via) > 0 && via[len(via)-1].URL != nil {
+				if location := req.Response.Header.Get("Location"); location != "" {
+					if resolved := navigation.ResolveReference(via[len(via)-1].URL, location); resolved != "" {
+						if parsed, err := url.Parse(resolved); err == nil {
+							req.URL = parsed
+						}
+					}
 				}
 			}
 			// A redirect to a host that is out of scope is not followed: the

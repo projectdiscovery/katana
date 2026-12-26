@@ -51,3 +51,22 @@ func TestSplitFollowedRedirectMatchesACanonicalTarget(t *testing.T) {
 	// reportFollowedRedirects looks up
 	require.Equal(t, "https://example.com/b", key)
 }
+
+// the scope check sees the URL the client requests, so a scope rule written for
+// the canonical form does not reject a hop whose Location is spelled its own way
+func TestSplitFollowedRedirectChecksScopeOnTheRequestedURL(t *testing.T) {
+	base, err := url.Parse("http://example.com/a")
+	require.NoError(t, err)
+	resp := &http.Response{
+		Header:  http.Header{"Location": []string{"http://EXAMPLE.COM:80/b"}},
+		Request: &http.Request{URL: base},
+	}
+	location := &navigation.Request{URL: "http://example.com/b", Attribute: "location"}
+	onlyCanonical := func(u *url.URL) bool { return u.String() == "http://example.com/b" }
+
+	kept, target, key := splitFollowedRedirect([]*navigation.Request{location}, resp, onlyCanonical)
+
+	require.Empty(t, kept)
+	require.Equal(t, location, target)
+	require.Equal(t, "http://example.com/b", key)
+}
