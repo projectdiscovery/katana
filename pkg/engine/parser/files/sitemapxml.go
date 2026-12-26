@@ -196,13 +196,21 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
+		if file == nil || len(file.body) == 0 {
+			return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
+		}
+		// the read stopped early but carried whole entries: parse those, and
+		// drop the unfinished one at the end rather than the whole sitemap
 	}
 	if file == nil || !file.ok() {
 		return nil, nil
 	}
 	resp := file.response()
-	sitemap, err := parseReader(bytes.NewReader(file.body))
+	body := file.body
+	if err != nil {
+		body = completeEntries(body)
+	}
+	sitemap, err := parseReader(bytes.NewReader(body))
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not parse sitemap")
 	}
@@ -451,4 +459,22 @@ func readLimitedLine(r *bufio.Reader, limit int) (line []byte, tooLong, terminat
 			return line, tooLong, false, rerr
 		}
 	}
+}
+
+// completeEntries cuts a body that stopped in the middle of an entry back to the
+// last whole one, so the entries before a broken read are still parsed and the
+// half-written last one is not read as a URL.
+func completeEntries(body []byte) []byte {
+	end := -1
+	for _, tag := range [][]byte{[]byte("</url>"), []byte("</sitemap>")} {
+		if i := bytes.LastIndex(body, tag); i >= 0 {
+			if stop := i + len(tag); stop > end {
+				end = stop
+			}
+		}
+	}
+	if end <= 0 {
+		return nil
+	}
+	return body[:end]
 }
