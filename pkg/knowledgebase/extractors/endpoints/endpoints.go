@@ -183,9 +183,13 @@ func isJSONMediaType(contentType string) bool {
 }
 
 // isXMLMediaType reports whether a content type is XML, with the same rule for
-// the structured suffixes as isJSONMediaType.
+// the structured suffixes as isJSONMediaType. An image such as image/svg+xml
+// is not an API document, so its suffix does not count.
 func isXMLMediaType(contentType string) bool {
 	mediaType := mediaTypeOf(contentType)
+	if strings.HasPrefix(mediaType, "image/") {
+		return false
+	}
 	return mediaType == "application/xml" || mediaType == "text/xml" || strings.HasSuffix(mediaType, "+xml")
 }
 

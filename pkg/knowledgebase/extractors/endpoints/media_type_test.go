@@ -57,3 +57,14 @@ func TestMediaTypeParametersAreNotTheType(t *testing.T) {
 		t.Fatalf("text/xml with a charset produced %#v, want a rest endpoint", withCharset)
 	}
 }
+
+// TestImageSuffixIsNotAnAPIDocument checks that an image with an XML suffix,
+// such as an SVG badge served under an API path, is not reported as a REST
+// endpoint.
+func TestImageSuffixIsNotAnAPIDocument(t *testing.T) {
+	for _, method := range []string{"GET", "POST"} {
+		if out := extractWithType(t, method, "https://example.com/api/project_badges/measure", "image/svg+xml"); out != nil {
+			t.Errorf("%s image/svg+xml classified as %#v", method, out)
+		}
+	}
+}
