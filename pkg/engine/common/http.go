@@ -55,13 +55,18 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 type ScopeValidator func(u *url.URL) bool
 
+// PolicyValidator reports whether the -exclude policy allows u. It is asked
+// about a redirect hop before its host is normalized, and separately from the
+// scope rules, which are applied to the normalized form.
+type PolicyValidator func(u *url.URL) bool
+
 // PageBudget is asked before the client follows a redirect. Returning false
 // stops the hop: the redirect response is handed back as it is, so its Location
 // is still discovered and goes through the scope check like any other link.
 type PageBudget func() bool
 
 // BuildHttpClient builds a http client based on a profile
-func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirectCallback RedirectCallback, pageBudget PageBudget, scopeValidator ...ScopeValidator) (*retryablehttp.Client, *fastdialer.Dialer, error) {
+func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirectCallback RedirectCallback, pageBudget PageBudget, policyValidator PolicyValidator, scopeValidator ...ScopeValidator) (*retryablehttp.Client, *fastdialer.Dialer, error) {
 	// Single Host
 	retryablehttpOptions := retryablehttp.DefaultOptionsSingle
 	retryablehttpOptions.RetryMax = options.Retries
@@ -111,10 +116,13 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			}
 			// a hop to an internationalized host is requested in the ASCII form a
 			// resolver is asked for, which is the form the parsed request for the
-			// same Location carries. The hop is checked as its Location names it
-			// first, so an exclusion written in the host's own script holds for
-			// it: the rewrite would hide that spelling from the policy.
-			if len(scopeValidator) > 0 && scopeValidator[0] != nil && !scopeValidator[0](req.URL) {
+			// same Location carries. The hop is checked against -exclude as its
+			// Location names it first, so an exclusion written in the host's own
+			// script holds for it: the rewrite would hide that spelling from the
+			// policy. The scope rules are applied after the rewrite, so a rule
+			// written for the ASCII form matches, and the policy is asked about
+			// that form as well.
+			if policyValidator != nil && !policyValidator(req.URL) {
 				return http.ErrUseLastResponse
 			}
 			req.URL.Host = navigation.AsciiHostPort(req.URL.Host)

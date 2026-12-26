@@ -17,7 +17,10 @@ func ParseHostHeaders(values []string) (HostHeaders, error) {
 	for i, value := range values {
 		host, header, ok := strings.Cut(value, "=")
 		name, headerValue, okHeader := strings.Cut(header, ":")
-		host = asciiHostname(strings.ToLower(strings.TrimSpace(host)))
+		// the ASCII form is read before the case is folded: lower casing a name in
+		// another script first can turn it into a different name, while folding
+		// the ASCII form is what the request's host compares against
+		host = strings.ToLower(asciiHostname(strings.TrimSpace(host)))
 		name = strings.TrimSpace(name)
 		if !ok || !okHeader || host == "" || name == "" || strings.ContainsAny(host, "/:") {
 			// the entry is not echoed: it may carry a credential
@@ -48,7 +51,7 @@ func (h HostHeaders) For(rawURL string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	return h[asciiHostname(strings.ToLower(u.Hostname()))]
+	return h[strings.ToLower(asciiHostname(u.Hostname()))]
 }
 
 // asciiHostname returns an internationalized host in the ASCII form the crawl

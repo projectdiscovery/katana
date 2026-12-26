@@ -98,7 +98,7 @@ func doRequest(t *testing.T, retries int, url string) (*http.Response, error) {
 	t.Helper()
 	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
 	require.NoError(t, err)
-	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil, nil)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: retries, Timeout: 10}, nil, nil, nil)
 	require.NoError(t, err)
 	req, err := retryablehttp.NewRequest(http.MethodGet, url, nil)
 	require.NoError(t, err)
@@ -244,7 +244,7 @@ func TestBuildHttpClient_Preserves429AfterBudgetedRedirect(t *testing.T) {
 	remaining.Store(1)
 	client, _, err := BuildHttpClient(dialer, &types.Options{Retries: 1, Timeout: 10}, nil, func() bool {
 		return remaining.Add(-1) >= 0
-	})
+	}, nil)
 	require.NoError(t, err)
 
 	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/start", nil)

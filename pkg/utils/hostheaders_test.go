@@ -86,3 +86,13 @@ func TestHostHeadersMatchAnInternationalizedHost(t *testing.T) {
 	require.Equal(t, map[string]string{"Cookie": "session=1"}, headers.For("https://xn--fsqu00a.xn--fiqs8s/x"))
 	require.Nil(t, headers.For("https://example.com/x"))
 }
+
+// a key written with a host in its own script is stored in the form the request
+// carries, and the case is folded after that conversion
+func TestHostHeadersKeyWithAnInternationalizedHost(t *testing.T) {
+	headers, err := ParseHostHeaders([]string{"İ.example=Cookie: session=1"})
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{"Cookie": "session=1"}, headers.For("https://xn--i-9bb.example/x"))
+	require.Nil(t, headers.For("https://example.com/x"))
+}
