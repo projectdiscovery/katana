@@ -13,6 +13,11 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// zstdDecoderMaxMemory is the largest window a zstd frame may declare. It is
+// well past the 8 MiB window libzstd uses at its highest level and far below
+// the memory a frame could ask for if the header were believed outright.
+const zstdDecoderMaxMemory uint64 = 64 << 20
+
 // DecodeContentEncoding returns body decoded for the Content-Encoding the
 // response carries, for the compressions a client leaves to its caller.
 //
@@ -54,14 +59,14 @@ func DecodeContentEncoding(body []byte, contentEncoding string, maxBodySize int)
 		// browser's Accept-Encoding is answered with it
 		reader = brotli.NewReader(bytes.NewReader(body))
 	case "zstd":
-		// the decoder allocates the window the frame header declares before it
-		// reads any output, so a ten byte frame could ask for half a gigabyte:
-		// the crawl's own read limit is the most it may ask for
-		var options []zstd.DOption
-		if maxBodySize > 0 {
-			options = append(options, zstd.WithDecoderMaxMemory(uint64(maxBodySize)))
-		}
-		zr, err := zstd.NewReader(bytes.NewReader(body), options...)
+		// The decoder allocates the window the frame header declares before it
+		// reads any output, so the budget is for that window, not for the body:
+		// a 300 KB page streamed with an 8 MiB window is ordinary, and tying the
+		// budget to the crawl's read limit rejected it outright. The output is
+		// still cut at the read limit below, so the page that is kept is the
+		// same size as any other; the constant only bounds what one frame may
+		// ask the decoder to allocate.
+		zr, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderMaxMemory(zstdDecoderMaxMemory))
 		if err != nil {
 			return body, false, err
 		}
