@@ -91,11 +91,22 @@ func (c *bodyCache) put(key string, file *knownFile) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= maxCachedKnownFiles || c.kept+file.size() > maxCachedKnownFileBytes {
+	// the entry this one replaces gives its bytes back, so a URL read twice is
+	// charged once
+	previous := c.entries[key]
+	kept := c.kept
+	if previous != nil {
+		kept -= previous.size()
+	}
+	if previous == nil && len(c.entries) >= maxCachedKnownFiles {
+		return
+	}
+	size := file.size()
+	if kept+size > maxCachedKnownFileBytes {
 		return
 	}
 	c.entries[key] = file
-	c.kept += file.size()
+	c.kept = kept + size
 }
 
 // fetch reads rawURL, or returns what an earlier seed of the same origin got for

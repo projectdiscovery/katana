@@ -129,3 +129,36 @@ func TestCompleteEntriesKeepsTheWholeOnes(t *testing.T) {
 	index := []byte(`<sitemapindex><sitemap><loc>https://a.test/s1.xml</loc></sitemap><sitemap><loc>https://a.te`)
 	require.Equal(t, `<sitemapindex><sitemap><loc>https://a.test/s1.xml</loc></sitemap>`, string(completeEntries(index)))
 }
+
+// A URL read again replaces its entry rather than paying for a second one, and
+// a replacement that does not fit leaves the entry it would have replaced.
+func TestAnEntryReplacedIsChargedOnce(t *testing.T) {
+	cache := newBodyCache()
+	key := "https://a.test/robots.txt"
+	first := &knownFile{status: 200, body: []byte("first")}
+	cache.put(key, first)
+	cache.put(key, first)
+	cache.put(key, first)
+
+	cache.mu.Lock()
+	kept := cache.kept
+	cache.mu.Unlock()
+	require.Equal(t, first.size(), kept, "the same URL was charged more than once")
+
+	second := &knownFile{status: 200, body: []byte("second")}
+	cache.put(key, second)
+	keptFile, ok := cache.get(key)
+	require.True(t, ok)
+	require.Equal(t, second, keptFile)
+	cache.mu.Lock()
+	require.Equal(t, second.size(), cache.kept)
+	// the cache is full, so an entry that does not fit leaves the one there
+	cache.kept = maxCachedKnownFileBytes + 1
+	cache.mu.Unlock()
+
+	third := &knownFile{status: 200, body: []byte("third-entry")}
+	cache.put(key, third)
+	keptFile, ok = cache.get(key)
+	require.True(t, ok)
+	require.Equal(t, second, keptFile, "an entry that did not fit replaced the one that was there")
+}
