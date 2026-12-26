@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 const Name = "endpoints"
@@ -85,7 +86,7 @@ func (e *Extractor) Extract(_ string, req *http.Request, resp *http.Response) ma
 // pathLower is the lowercased URL path (no scheme/host/query) so that
 // substring/segment checks aren't fooled by hostnames or query params.
 func classify(method, pathLower, reqCT, respCT, soapAction string) string {
-	if soapAction != "" || containsAny(reqCT, "soap+xml") || containsAny(respCT, "soap+xml") {
+	if soapAction != "" || hasMediaTypeSuffix(reqCT, "soap+xml") || hasMediaTypeSuffix(respCT, "soap+xml") {
 		return "soap"
 	}
 	if hasPathSegment(pathLower, "graphql") ||
@@ -94,9 +95,9 @@ func classify(method, pathLower, reqCT, respCT, soapAction string) string {
 		return "graphql"
 	}
 
-	isJSON := containsAny(reqCT, "application/json") || containsAny(respCT, "application/json")
-	isXML := containsAny(reqCT, "application/xml") || containsAny(respCT, "application/xml")
-	isForm := containsAny(reqCT, "application/x-www-form-urlencoded") || containsAny(reqCT, "multipart/form-data")
+	isJSON := isJSONMediaType(reqCT) || isJSONMediaType(respCT)
+	isXML := isXMLMediaType(reqCT) || isXMLMediaType(respCT)
+	isForm := mediaTypeOf(reqCT) == "application/x-www-form-urlencoded" || mediaTypeOf(reqCT) == "multipart/form-data"
 
 	apiPath := matchesAPIPath(pathLower)
 	mutating := isMutatingVerb(method)
@@ -113,20 +114,36 @@ func classify(method, pathLower, reqCT, respCT, soapAction string) string {
 	return ""
 }
 
-// apiPathSegments are substrings whose presence in the URL path strongly
-// suggests an API endpoint. Kept intentionally generous; the classifier still
-// requires a structured content-type or a mutating verb to actually return
-// "rest", so individual false positives don't surface as endpoints on their
-// own.
+// apiPathSegments are the path segments whose presence suggests an API
+// endpoint. A segment is compared whole, so "/api" and "/api/" are the same
+// endpoint and a word that merely starts with "api" is not one. Kept
+// intentionally generous; the classifier still requires a structured
+// content-type or a mutating verb to return "rest".
 var apiPathSegments = []string{
-	"/api/", "/v1/", "/v2/", "/v3/", "/rest/", "/rpc/",
-	"/jsonrpc", "/.well-known/", "/oauth/", "/openapi",
+	"api", "v1", "v2", "v3", "rest", "rpc", "oauth",
+}
+
+// apiPathSegmentPrefixes are the starts of a segment that mark an API path,
+// such as "jsonrpc" in "jsonrpc.php" or ".well-known" in
+// ".well-known/openid-configuration".
+var apiPathSegmentPrefixes = []string{
+	"jsonrpc", ".well-known", "openapi",
 }
 
 func matchesAPIPath(pathLower string) bool {
-	for _, seg := range apiPathSegments {
-		if strings.Contains(pathLower, seg) {
-			return true
+	for _, seg := range strings.Split(pathLower, "/") {
+		if seg == "" {
+			continue
+		}
+		for _, name := range apiPathSegments {
+			if seg == name {
+				return true
+			}
+		}
+		for _, prefix := range apiPathSegmentPrefixes {
+			if strings.HasPrefix(seg, prefix) {
+				return true
+			}
 		}
 	}
 	return false
@@ -158,18 +175,47 @@ func containsAny(haystack, needle string) bool {
 	return strings.Contains(strings.ToLower(haystack), needle)
 }
 
+// isJSONMediaType reports whether a content type is JSON. The structured
+// suffixes count: application/problem+json and application/vnd.api+json are
+// JSON documents whose media type names their format.
+func isJSONMediaType(contentType string) bool {
+	return mediaTypeOf(contentType) == "application/json" || hasMediaTypeSuffix(contentType, "+json")
+}
+
+// isXMLMediaType reports whether a content type is XML, with the same rule for
+// the structured suffixes as isJSONMediaType. An image such as image/svg+xml
+// is not an API document, so its suffix does not count.
+func isXMLMediaType(contentType string) bool {
+	mediaType := mediaTypeOf(contentType)
+	if strings.HasPrefix(mediaType, "image/") {
+		return false
+	}
+	return mediaType == "application/xml" || mediaType == "text/xml" || strings.HasSuffix(mediaType, "+xml")
+}
+
+// mediaTypeOf returns the media type of a Content-Type header without its
+// parameters, so a parameter that happens to name another type is not read as
+// that type.
+func mediaTypeOf(contentType string) string {
+	if contentType == "" {
+		return ""
+	}
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(mediaType))
+}
+
+// hasMediaTypeSuffix reports whether the media type of a Content-Type header
+// ends with suffix.
+func hasMediaTypeSuffix(contentType, suffix string) bool {
+	return strings.HasSuffix(mediaTypeOf(contentType), suffix)
+}
+
 func primaryContentType(respCT, reqCT string) string {
 	pick := respCT
 	if pick == "" {
 		pick = reqCT
 	}
-	if pick == "" {
-		return ""
-	}
-	if i := strings.Index(pick, ";"); i >= 0 {
-		pick = pick[:i]
-	}
-	return strings.TrimSpace(strings.ToLower(pick))
+	return mediaTypeOf(pick)
 }
 
 // authScheme returns the lowercased scheme of an Authorization header (the
@@ -189,8 +235,11 @@ func authScheme(authHeader string) string {
 }
 
 // paramNames returns the deduplicated names of query parameters in first-seen
-// order. Dedup is intentionally case-sensitive: "Q" and "q" are kept as two
-// names because most APIs treat parameter casing as significant.
+// order. A name is reported decoded, the way the client wrote it: "filter%5B"
+// is the parameter "filter[", and the two spellings of a space, "+" and "%20",
+// are one name. A name that does not decode is kept as it arrived. Dedup is
+// intentionally case-sensitive: "Q" and "q" are kept as two names because most
+// APIs treat parameter casing as significant.
 func paramNames(rawQuery string) []string {
 	if rawQuery == "" {
 		return nil
@@ -207,6 +256,11 @@ func paramNames(rawQuery string) []string {
 		}
 		if name == "" {
 			continue
+		}
+		// a name that decodes to bytes which are not UTF-8 keeps its escaped
+		// spelling, since two such names would otherwise print the same
+		if decoded, err := url.QueryUnescape(name); err == nil && utf8.ValidString(decoded) {
+			name = decoded
 		}
 		if _, ok := seen[name]; ok {
 			continue
