@@ -48,6 +48,23 @@ func TestParseLinkTagValues(t *testing.T) {
 			value: `<>; rel="preconnect"`,
 			want:  []LinkValue{{Rel: "preconnect"}},
 		},
+		{
+			// the header does not define a second rel, so the first one stands
+			name:  "first rel wins",
+			value: `</a>; rel=preconnect; rel=preload`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+		{
+			name:  "first rel wins, quoted first",
+			value: `</a>; rel="preconnect"; rel="preload"`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
+		{
+			// a quoted-pair keeps the byte the backslash escaped
+			name:  "quoted pair",
+			value: `</a>; rel="pre\connect"`,
+			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, ParseLinkTagValues(tc.value))

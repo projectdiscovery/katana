@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"strconv"
 	"fmt"
 	"slices"
 	"sort"
@@ -74,6 +73,11 @@ func ParseLinkTagValues(value string) []LinkValue {
 		rel := ""
 		paramStart := i
 		flushParam := func(stop int) {
+			// the first rel is the one a reader takes; a second one is not
+			// defined by the header, so it is ignored
+			if rel != "" {
+				return
+			}
 			if param := linkParam(value[paramStart:stop], "rel"); param != "" {
 				rel = param
 			}
@@ -128,12 +132,29 @@ func linkParam(segment, name string) string {
 	}
 	value = strings.TrimSpace(value)
 	if len(value) >= 2 && value[0] == '"' {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		return strings.Trim(value, `"`)
+		return unquoteHTTP(value)
 	}
 	return value
+}
+
+// unquoteHTTP removes the quotes of a quoted-string and the backslash of every
+// quoted-pair, keeping the byte the backslash escaped. RFC 7230 defines the
+// pair, not the escape sequences of a programming language, so "\c" is "c"
+// and not an invalid escape.
+func unquoteHTTP(value string) string {
+	value = strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
+	if !strings.Contains(value, `\`) {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			i++
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
 }
 
 // closingQuote returns the index of the quote that closes a quoted string whose
