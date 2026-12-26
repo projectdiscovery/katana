@@ -65,9 +65,21 @@ func TestKnownFilesRespectTheExcludePolicy(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = shared.KnownFiles.RequestWithContext(context.Background(), origin.URL+"/")
+	requests, err := shared.KnownFiles.RequestWithContext(context.Background(), origin.URL+"/")
 	require.NoError(t, err)
 
 	require.EqualValues(t, 1, allowedHits.Load(), "the sitemap of an allowed host was not read")
 	require.Zero(t, otherHits.Load(), "the excluded host was asked for its sitemap")
+	// the allowed sitemap is not only fetched but parsed: its page is what the
+	// crawl gets out of the known-files pass, so a validator that let the request
+	// through and dropped the result fails here
+	require.NotEmpty(t, requests, "the allowed sitemap produced no request to crawl")
+	var found bool
+	for _, request := range requests {
+		if strings.Contains(request.URL, "/page") {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "the page named by the allowed sitemap was not returned")
 }
