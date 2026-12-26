@@ -85,7 +85,7 @@ func TestAThrottledKnownFilePacesTheRest(t *testing.T) {
 		fetched[r.URL.Path] = time.Now()
 		mu.Unlock()
 		if r.URL.Path == "/robots.txt" {
-			w.Header().Set("Retry-After", "1")
+			w.Header().Set("Retry-After", "2")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -114,6 +114,6 @@ func TestAThrottledKnownFilePacesTheRest(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, nextPath, "no known file was fetched after the throttled one")
-	require.GreaterOrEqual(t, nextAt.Sub(throttledAt), 900*time.Millisecond,
-		"the known file %s was fetched %s after the host asked for 1s", nextPath, nextAt.Sub(throttledAt))
+	require.GreaterOrEqual(t, nextAt.Sub(throttledAt), 1900*time.Millisecond,
+		"the known file %s was fetched %s after the host asked for 2s", nextPath, nextAt.Sub(throttledAt))
 }

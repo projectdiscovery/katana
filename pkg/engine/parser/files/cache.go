@@ -28,6 +28,22 @@ type knownFile struct {
 	status     int
 	header     http.Header
 	body       []byte
+	// truncated is true when the body was cut at the read limit, so the file is
+	// bigger than what is kept here
+	truncated bool
+}
+
+// size is what the entry costs the budget: the body and the headers it keeps,
+// not only the body.
+func (f *knownFile) size() int {
+	size := len(f.body)
+	for name, values := range f.header {
+		size += len(name)
+		for _, value := range values {
+			size += len(value)
+		}
+	}
+	return size
 }
 
 // bodyCache keeps the known files of the origins this crawl has already read.
@@ -36,13 +52,25 @@ type knownFile struct {
 // cache the crawl fetches each of them once per seed, which is also the load a
 // host that throttles the crawl is objecting to.
 type bodyCache struct {
-	mu      sync.Mutex
-	entries map[string]*knownFile
-	kept    int
+	mu       sync.Mutex
+	entries  map[string]*knownFile
+	kept     int
+	inflight map[string]*inflightFetch
+}
+
+// inflightFetch is a fetch another seed is already doing for the same URL. The
+// seeds that arrive while it runs wait for it instead of asking the host again.
+type inflightFetch struct {
+	done chan struct{}
+	file *knownFile
+	err  error
 }
 
 func newBodyCache() *bodyCache {
-	return &bodyCache{entries: make(map[string]*knownFile)}
+	return &bodyCache{
+		entries:  make(map[string]*knownFile),
+		inflight: make(map[string]*inflightFetch),
+	}
 }
 
 func (c *bodyCache) get(key string) (*knownFile, bool) {
@@ -56,16 +84,18 @@ func (c *bodyCache) get(key string) (*knownFile, bool) {
 }
 
 func (c *bodyCache) put(key string, file *knownFile) {
-	if c == nil || file == nil {
+	if c == nil || file == nil || file.truncated {
+		// a body cut at the read limit is not the file: a later seed that asks
+		// for more of it would be served the short one
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= maxCachedKnownFiles || c.kept+len(file.body) > maxCachedKnownFileBytes {
+	if len(c.entries) >= maxCachedKnownFiles || c.kept+file.size() > maxCachedKnownFileBytes {
 		return
 	}
 	c.entries[key] = file
-	c.kept += len(file.body)
+	c.kept += file.size()
 }
 
 // fetch reads rawURL, or returns what an earlier seed of the same origin got for
@@ -76,6 +106,38 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 	if file, ok := c.get(rawURL); ok {
 		return file, nil
 	}
+	// one seed fetches a file the others are waiting for, rather than every
+	// seed of the origin asking the host for the same robots.txt
+	if c != nil {
+		c.mu.Lock()
+		if running, ok := c.inflight[rawURL]; ok {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-running.done:
+				return running.file, running.err
+			}
+		}
+		running := &inflightFetch{done: make(chan struct{})}
+		c.inflight[rawURL] = running
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			delete(c.inflight, rawURL)
+			c.mu.Unlock()
+		}()
+		file, err := c.fetchOnce(ctx, client, hooks, limit, rawURL, sizeLimit)
+		c.mu.Lock()
+		running.file, running.err = file, err
+		close(running.done)
+		c.mu.Unlock()
+		return file, err
+	}
+	return c.fetchOnce(ctx, client, hooks, limit, rawURL, sizeLimit)
+}
+
+func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client, hooks *requestHooks, limit *requestLimit, rawURL string, sizeLimit int) (*knownFile, error) {
 	if err := limit.wait(ctx, rawURL); err != nil {
 		return nil, err
 	}
@@ -97,11 +159,20 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 		header:     resp.Header,
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)))
-		if err != nil {
-			return nil, err
+		// one byte past the limit says whether the file is longer than what is
+		// kept, which decides whether it may be served to a later seed
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
+		if len(body) > sizeLimit {
+			file.truncated = true
+			body = body[:sizeLimit]
 		}
 		file.body = body
+		if readErr != nil {
+			// the bytes read before the error still carry the entries that came
+			// before it, so they go back with the error for the parser to use
+			file.truncated = true
+			return file, readErr
+		}
 	}
 	c.put(rawURL, file)
 	return file, nil
