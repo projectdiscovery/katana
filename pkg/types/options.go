@@ -347,11 +347,16 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 			if key != "" && value != "" {
 				optionalArguments[key] = value
 				lastKey = key
+			} else {
+				lastKey = ""
 			}
 		} else if !strings.HasPrefix(v, "--") {
-			optionalArguments[lastKey] += "," + v
+			if lastKey != "" {
+				optionalArguments[lastKey] += "," + v
+			}
 		} else {
 			optionalArguments[v] = ""
+			lastKey = ""
 		}
 	}
 	return optionalArguments
