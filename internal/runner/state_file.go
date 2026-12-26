@@ -116,6 +116,27 @@ func crawlFingerprint(options *types.Options) map[string]string {
 	}
 }
 
+// normalizeFingerprint maps old flag keys onto the current ones so a checkpoint
+// written before a rename still compares with the options the run uses.
+func normalizeFingerprint(options map[string]string) map[string]string {
+	if len(options) == 0 {
+		return options
+	}
+	_, hasNew := options["-dr"]
+	_, hasOld := options["-drs"]
+	if !hasOld || hasNew {
+		return options
+	}
+	normalized := make(map[string]string, len(options))
+	for flag, value := range options {
+		if flag == "-drs" {
+			flag = "-dr"
+		}
+		normalized[flag] = value
+	}
+	return normalized
+}
+
 // fingerprintDiff lists the options whose value changed since the crawl was
 // saved, as flag: saved value -> current value, in a stable order.
 func fingerprintDiff(saved, current map[string]string) []string {
@@ -124,6 +145,8 @@ func fingerprintDiff(saved, current map[string]string) []string {
 		// the rules it was crawled under
 		return nil
 	}
+	saved = normalizeFingerprint(saved)
+	current = normalizeFingerprint(current)
 	flags := make([]string, 0, len(saved))
 	for flag := range saved {
 		flags = append(flags, flag)

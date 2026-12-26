@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/types"
+	mapsutil "github.com/projectdiscovery/utils/maps"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,6 +62,43 @@ func TestResumeRefusesChangedPageContentSimilarity(t *testing.T) {
 
 	current = crawlFingerprint(&types.Options{})
 	require.Contains(t, fingerprintDiff(saved, current), "-pcs: true -> false")
+}
+
+// A Version 2 checkpoint written before the fingerprint recorded the redirect
+// flag as -dr and before the newer options were recorded still resumes when the
+// effective crawl options are unchanged.
+func TestResumeAcceptsAnOlderVersion2Fingerprint(t *testing.T) {
+	inFlight := mapsutil.NewSyncLockMap[string, struct{}]()
+	require.NoError(t, inFlight.Set("https://a.example", struct{}{}))
+	state := &RunnerState{
+		Version:      resumeStateVersion,
+		Engine:       "standard",
+		Checkpointed: true,
+		Options: map[string]string{
+			"-d": "5", "-fs": "rdn", "-ns": "false",
+			"-cs": "", "-cos": "", "-exclude": "",
+			"-iqp": "false", "-fsu": "false", "-pc": "false",
+			"-mdp": "0", "-drs": "false",
+		},
+		InFlightUrls: inFlight,
+	}
+	options := &types.Options{
+		MaxDepth:                       5,
+		FieldScope:                     "rdn",
+		PageContentSimilarMode:         "simhash",
+		PageContentSimilarDistance:     3,
+		PageContentSimilarThresholdStr: "0.85",
+		PageContentSimilarBudget:       1,
+	}
+	require.NoError(t, validateResumeState(state, "standard", "/tmp/resume.cfg", options))
+	_, stillThere := inFlight.Get("https://a.example")
+	require.True(t, stillThere)
+
+	changed := *options
+	changed.DisableRedirects = true
+	err := validateResumeState(state, "standard", "/tmp/resume.cfg", &changed)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "-dr: false -> true")
 }
 
 // A save keeps the checkpoint it replaces under a backup name until the
