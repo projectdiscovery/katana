@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 )
@@ -16,6 +17,27 @@ func hostOfURL(rawURL string) string {
 		return ""
 	}
 	return parsed.Hostname()
+}
+
+// originOfURL returns the scheme, host and port of a URL, or "" when it does
+// not parse or names no host.
+func originOfURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	port := parsed.Port()
+	if (parsed.Scheme == "http" && port == "80") || (parsed.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + host
 }
 
 // navigationTarget returns the URL an action sends the browser to, or "" when
@@ -70,6 +92,26 @@ func formSubmitTarget(form *types.HTMLForm) string {
 	// a relative formaction such as "?confirm=1" resolves against the page the
 	// form was collected on, which the form action already names
 	return base.ResolveReference(ref).String()
+}
+
+// loginSubmitAllowed reports whether a login form may receive the credentials.
+// Once a session is established, relogin keeps them on the login origin, so a
+// form on that origin whose action or formaction posts to another host is
+// skipped.
+func loginSubmitAllowed(form *types.HTMLForm, pageURL string, loggedIn bool, loginHost string) bool {
+	if !loggedIn || loginHost == "" {
+		return true
+	}
+	target := formSubmitTarget(form)
+	if target == "" {
+		target = pageURL
+	} else if parsed, err := url.Parse(target); err == nil && !parsed.IsAbs() {
+		if base, baseErr := url.Parse(pageURL); baseErr == nil {
+			target = base.ResolveReference(parsed).String()
+		}
+	}
+	origin := originOfURL(target)
+	return origin == "" || origin == loginHost
 }
 
 // firstSubmitControl returns the control processForm clicks to submit the form:
