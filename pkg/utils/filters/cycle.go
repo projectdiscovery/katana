@@ -94,7 +94,7 @@ func scanGrams(s string) (block, repeated bool) {
 		if known {
 			if period == 0 {
 				distance := start - seen.last
-				if s[start:i+1] == s[start-distance:i+1-distance] {
+				if s[start:i+1] == s[start-distance:i+1-distance] && !singleByteRun(s[start:i+1]) {
 					period, run = distance, cycleGramLength
 					// the bytes before the window that already equal the byte one
 					// period back are part of the run. Adopting a period in the
@@ -110,7 +110,10 @@ func scanGrams(s string) (block, repeated bool) {
 			if i-seen.end >= cycleGramLength {
 				seen.count++
 				seen.end = i
-				if seen.count >= MaxSequenceCount {
+				// A window of one repeated byte is a padded value - base64 of a
+				// zero-filled buffer, a long filler run - not a loop the crawl
+				// walked into, so it does not count as a repeated sequence.
+				if seen.count >= MaxSequenceCount && !singleByteRun(s[start:start+cycleGramLength]) {
 					repeated = true
 				}
 			}
@@ -130,4 +133,19 @@ func scanGrams(s string) (block, repeated bool) {
 		counts[hash] = seen
 	}
 	return block, repeated
+}
+
+// singleByteRun reports whether s is one byte repeated. A url that holds such a
+// run - a padded parameter, a zero-filled buffer written as base64 - is not a
+// cycle, though every window in it recurs at period one.
+func singleByteRun(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] != s[0] {
+			return false
+		}
+	}
+	return true
 }

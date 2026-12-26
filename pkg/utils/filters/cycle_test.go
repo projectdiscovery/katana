@@ -187,7 +187,10 @@ func TestHasRepeatedGram(t *testing.T) {
 	// a run of one byte holds overlapping windows, not ten copies of one
 	require.False(t, hasRepeatedGram(strings.Repeat("0", 40)))
 	require.False(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength-1)))
-	require.True(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength)))
+	// a run of one byte is a padded value, not a repeated sequence: every
+	// window in it recurs at period one, and a base64 of a zero-filled buffer
+	// would otherwise be dropped as a cycle though main crawls it.
+	require.False(t, hasRepeatedGram(strings.Repeat("0", MaxSequenceCount*cycleGramLength)))
 	// a block shorter than a window still repeats a window without overlap
 	require.True(t, hasRepeatedGram(strings.Repeat("abc/", 40)))
 }
@@ -348,6 +351,7 @@ func TestIsCycleCountsAnExactNumberOfCopies(t *testing.T) {
 
 	filter, err := NewSimple()
 	require.NoError(t, err)
+	t.Cleanup(filter.Close)
 	require.True(t, filter.IsCycle(url), "a url repeating one block exactly %d times is a cycle", MaxSequenceCount)
 }
 
@@ -356,4 +360,31 @@ func TestIsCycleCountsAnExactNumberOfCopies(t *testing.T) {
 func TestHasRepeatedGramDoesNotFollowABlockResult(t *testing.T) {
 	require.True(t, repeatsBlock(strings.Repeat("abc", 37)))
 	require.False(t, hasRepeatedGram(strings.Repeat("abc", 37)))
+}
+
+// a url that holds one byte repeated is a padded value, not a crawl loop. main
+// crawled these, and a padded parameter - base64 of a zero-filled buffer, a
+// long filler run - is a legitimate url.
+func TestPaddedValueIsNotACycle(t *testing.T) {
+	for name, url := range map[string]string{
+		"identical-bytes": "https://example.com/x" + strings.Repeat("a", MaxSequenceCount*cycleGramLength),
+		"base64-padding":  "https://example.com/?q=" + strings.Repeat("A", 176),
+		"longer-run":      "https://example.com/x" + strings.Repeat("/", 400),
+	} {
+		t.Run(name, func(t *testing.T) {
+			filter, err := NewSimple()
+			require.NoError(t, err)
+			t.Cleanup(filter.Close)
+			require.False(t, filter.IsCycle(url), "a padded value was dropped as a cycle")
+		})
+	}
+}
+
+// the block result and the window count agree on a loop that is not padded
+func TestLoopWithAVariedBlockIsStillACycle(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	require.True(t, filter.IsCycle("https://example.com/"+strings.Repeat("subdir/page/", MaxSequenceCount+2)), "a repeated directory is a cycle")
 }
