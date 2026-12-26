@@ -81,7 +81,7 @@ func extractText(body []byte) string {
 //
 // Text is split where a character is neither a letter nor a number, and a token
 // shorter than minTokenRunes is dropped. A script that writes no spaces between
-// words (Han, Hiragana, Katakana) has no boundary to split on, and a whole
+// words (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) has no boundary to split on, and a whole
 // sentence would be one token that the shingle stage never sees; a run of those
 // characters is cut into overlapping pairs instead.
 func tokenize(text string) []string {
@@ -108,6 +108,12 @@ func tokenize(text string) []string {
 			word = append(word, r)
 			continue
 		}
+		// A vowel sign or virama is a mark, not a letter, but it is part of
+		// the word it follows: हिन्दी is one word, not four short pieces.
+		if len(word) > 0 && unicode.In(r, unicode.Mn, unicode.Mc) {
+			word = append(word, r)
+			continue
+		}
 		flushWord()
 	}
 	flushWord()
@@ -117,13 +123,15 @@ func tokenize(text string) []string {
 // isUnsegmented reports whether a rune belongs to a script that does not
 // separate words with spaces. The prolonged sound mark belongs to no script of
 // its own but is part of the run it follows, so コーヒー stays one run instead of
-// being cut into single characters around the mark.
+// being cut into single characters around the mark; so are the voiced sound
+// marks, combining or half-width.
 func isUnsegmented(r rune) bool {
 	switch r {
-	case 'ー', 'ｰ':
+	case 'ー', 'ｰ', '\u3099', '\u309A', 'ﾞ', 'ﾟ':
 		return true
 	}
-	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana,
+		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
 }
 
 func shingles(tokens []string, n int) []string {

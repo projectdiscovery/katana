@@ -64,3 +64,32 @@ func TestNormalize_KanaWithSoundMarksHasSignal(t *testing.T) {
 	require.GreaterOrEqual(t, len(doc.Tokens), minTokensForSimilarity)
 	require.Contains(t, doc.Tokens, "コー")
 }
+
+// TestTokenize_KeepsCombiningMarksInWord checks that a vowel sign or virama
+// stays in the word it follows, so a Devanagari or Tamil word is one token
+// instead of single consonants dropped by the rune floor.
+func TestTokenize_KeepsCombiningMarksInWord(t *testing.T) {
+	require.Equal(t, []string{"हिन्दी", "भारत", "की", "राजभाषा", "है"}, tokenize("हिन्दी भारत की राजभाषा है"))
+	require.Equal(t, []string{"தமிழ்", "மொழி"}, tokenize("தமிழ் மொழி"))
+}
+
+// TestNormalize_ThaiTextHasSignal checks that Thai, also written without
+// spaces between words, is compared in pairs like Han and kana.
+func TestNormalize_ThaiTextHasSignal(t *testing.T) {
+	doc, ok := Normalize([]byte("<html><body><main>ภาษาไทยเป็นภาษาราชการของประเทศไทย</main></body></html>"))
+	require.True(t, ok, "a Thai page produced no signal")
+	require.GreaterOrEqual(t, len(doc.Tokens), minTokensForSimilarity)
+}
+
+// TestTokenize_HalfWidthVoicedMarks checks that a half-width voiced sound mark
+// stays in its kana run like the prolonged sound mark.
+func TestTokenize_HalfWidthVoicedMarks(t *testing.T) {
+	require.Equal(t, []string{"ｶﾞ", "ﾞｲ", "ｲﾄ", "ﾄﾞ"}, tokenize("ｶﾞｲﾄﾞ"))
+}
+
+// TestTokenize_SingleRuneFloor checks the floor counts runes: a one-rune word
+// of a multi-byte script and a lone Han or kana character are dropped.
+func TestTokenize_SingleRuneFloor(t *testing.T) {
+	require.Equal(t, []string{"bb", "ccc"}, tokenize("à bb ccc"))
+	require.Equal(t, []string{"api", "docs"}, tokenize("API の docs"))
+}
