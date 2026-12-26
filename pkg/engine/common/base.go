@@ -50,13 +50,6 @@ type hostBackoff struct {
 
 const hostBackoffsCacheSize = 10000
 
-// maxCycleScanURLLength bounds the url handed to the cycle check. That check
-// looks for a repeating sequence in time quadratic in the url, which costs about
-// ten milliseconds at this length and about a minute at a quarter of a
-// megabyte, so a longer url is enqueued instead of scanned. It is still
-// deduplicated, and a url past MaxChromeURLLength is dropped without a scan.
-const maxCycleScanURLLength = 4096
-
 type Shared struct {
 	Headers           map[string]string
 	HostHeaders       utils.HostHeaders
@@ -236,18 +229,15 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
-		// a url past Chrome's own limit is a cycle, and that check is constant
-		// time, so it stays outside the bound on the scan below
+		// a url past Chrome's own limit is a cycle
 		if len(nr.URL) > filters.MaxChromeURLLength {
 			continue
 		}
-		// the cycle scan looks for a repeating sequence in time quadratic in
-		// the url: about ten milliseconds at four kilobytes and about a minute
-		// at a quarter of a megabyte, so it runs only on urls short enough to
-		// be a loop the crawl could follow. The body is not part of it, a long
-		// form body says nothing about a crawl loop, so a request with a long
-		// body still has its url checked.
-		if len(nr.URL) <= maxCycleScanURLLength && s.Options.UniqueFilter.IsCycle(nr.URL) {
+		// the check is linear in the url and keeps a bounded table, so every
+		// url is checked whatever its length. The body is not part of it, a
+		// long form body says nothing about a crawl loop, so a request with a
+		// long body still has its url checked.
+		if s.Options.UniqueFilter.IsCycle(nr.URL) {
 			continue
 		}
 

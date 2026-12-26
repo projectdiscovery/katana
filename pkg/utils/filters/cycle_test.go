@@ -185,3 +185,41 @@ func BenchmarkWindowCountReference4K(b *testing.B) {
 		}
 	}
 }
+
+// A url is checked whole whatever its length: the bound the quadratic scan
+// needed is gone, so a loop is caught past it too.
+func TestIsCycleDetectsLongRepeatedBlock(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	for _, size := range []int{5 * 1024, 64 * 1024, 200 * 1024} {
+		url := repeatedBlockURL("abcdefghijk/", size)
+		require.True(t, filter.IsCycle(url), "a %d byte url repeating one block is a cycle", len(url))
+	}
+}
+
+// The table that counts the windows is bounded, so a url close to Chrome's own
+// limit costs a few megabytes and not one entry per window.
+func TestIsCycleLongUniqueURL(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := uniqueURL(1024 * 1024)
+	require.False(t, filter.IsCycle(url), "a one megabyte url that repeats nothing is not a cycle")
+}
+
+func BenchmarkIsCycleUnique1M(b *testing.B) {
+	filter, err := NewSimple()
+	require.NoError(b, err)
+	b.Cleanup(filter.Close)
+	url := uniqueURL(1024 * 1024)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if filter.IsCycle(url) {
+			b.Fatal("url reported as a cycle")
+		}
+	}
+}

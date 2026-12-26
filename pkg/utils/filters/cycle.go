@@ -9,6 +9,14 @@ const cycleGramLength = MinSequenceLength + 1
 // prime, which spreads short byte windows over the whole word.
 const cycleGramBase uint64 = 1099511628211
 
+// maxCycleWindows bounds the windows one url keeps counted. A url is checked
+// whole whatever its length, and a url can be as long as Chrome's own limit,
+// two megabytes, so the table has to stop growing somewhere. A loop repeats its
+// block from the start, so the windows of the block are in the table long
+// before it fills; past the bound only windows already counted are counted
+// again, and the table stays a few megabytes.
+const maxCycleWindows = 1 << 16
+
 // hasRepeatedGram reports whether s holds some window of cycleGramLength bytes
 // at least MaxSequenceCount times.
 //
@@ -39,11 +47,19 @@ func hasRepeatedGram(s string) bool {
 		hash = hash*cycleGramBase + uint64(s[i])
 	}
 
-	counts := make(map[uint64]int, len(s)-cycleGramLength+1)
+	windowCount := len(s) - cycleGramLength + 1
+	if windowCount > maxCycleWindows {
+		windowCount = maxCycleWindows
+	}
+	counts := make(map[uint64]int, windowCount)
 	counts[hash] = 1
 	for i := cycleGramLength; i < len(s); i++ {
 		hash = (hash-uint64(s[i-cycleGramLength])*highPower)*cycleGramBase + uint64(s[i])
-		count := counts[hash] + 1
+		count, counted := counts[hash]
+		if !counted && len(counts) >= maxCycleWindows {
+			continue
+		}
+		count++
 		if count >= MaxSequenceCount {
 			return true
 		}
