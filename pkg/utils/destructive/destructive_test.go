@@ -44,6 +44,11 @@ func TestLabel(t *testing.T) {
 		// a script written without spaces carries the verb inside the text
 		{"删除账户", true},
 		{"アカウント削除", true},
+		// a word of one script next to a word of another: the change of script
+		// is the boundary, since neither side has a separator
+		{"Delete账户", true},
+		{"账户Delete", true},
+		{"Удалить账号", true},
 		// a diacritic that carries the meaning, and a letter written with a
 		// combining mark instead of a precomposed one
 		{"Öde", true},
@@ -60,6 +65,8 @@ func TestLabel(t *testing.T) {
 		{"Delete  account", true},
 		// ordinary words of those languages are not actions
 		{"Speichern", false},
+		// "wissen" is Dutch for erase and German for knowledge
+		{"Wissen", false},
 		{"Enregistrer", false},
 		{"Guardar cambios", false},
 		{"Salvar", false},

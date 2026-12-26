@@ -52,7 +52,7 @@ var translatedActionWords = []string{
 	// Italian
 	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
 	// Dutch
-	`verwijderen`, `wissen`, `annuleren`, `opzeggen`, `uitloggen`,
+	`verwijderen`, `annuleren`, `opzeggen`, `uitloggen`,
 	// Polish
 	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
 	// Turkish
@@ -128,7 +128,11 @@ func wordsPattern(groups ...[]string) *regexp.Regexp {
 	for _, group := range groups {
 		words = append(words, group...)
 	}
-	return regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])(?:` + strings.Join(words, `|`) + `)(?:[^\p{L}\p{N}_]|$)`)
+	// A script written without spaces has no separator around a word of another
+	// script, so a change of script counts as a boundary too: "Delete账户" is
+	// the delete control of a page whose chrome is in Chinese.
+	boundary := `[^\p{L}\p{N}_]|[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`
+	return regexp.MustCompile(`(?:^|` + boundary + `)(?:` + strings.Join(words, `|`) + `)(?:` + boundary + `|$)`)
 }
 
 var (
