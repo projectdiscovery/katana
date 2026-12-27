@@ -392,3 +392,27 @@ func TestValidateBlockResources(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
 	})
 }
+
+func TestValidateNonPositiveConcurrencyAndParallelism(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		concurrency int
+		parallelism int
+		wantC       int
+		wantP       int
+	}{
+		{"zero concurrency", 0, 3, types.DefaultOptions.Concurrency, 3},
+		{"zero parallelism", 3, 0, 3, types.DefaultOptions.Parallelism},
+		{"negative values", -1, -5, types.DefaultOptions.Concurrency, types.DefaultOptions.Parallelism},
+		{"positive values kept", 4, 7, 4, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := newTestOptions()
+			opts.Concurrency = tc.concurrency
+			opts.Parallelism = tc.parallelism
+			require.NoError(t, validateOptions(opts))
+			require.Equal(t, tc.wantC, opts.Concurrency)
+			require.Equal(t, tc.wantP, opts.Parallelism)
+		})
+	}
+}

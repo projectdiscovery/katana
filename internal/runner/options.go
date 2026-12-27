@@ -38,6 +38,18 @@ func validateOptions(options *types.Options) error {
 		return errkit.New("no inputs specified for crawler")
 	}
 
+	// A sized wait group of size zero blocks forever on its first Add, so a
+	// non-positive -c or -p would hang the crawl without any output. Zero is
+	// also what an unset value looks like, so fall back to the default.
+	if options.Concurrency <= 0 {
+		gologger.Info().Msgf("Concurrency (-c) is %d, using the default of %d instead.", options.Concurrency, types.DefaultOptions.Concurrency)
+		options.Concurrency = types.DefaultOptions.Concurrency
+	}
+	if options.Parallelism <= 0 {
+		gologger.Info().Msgf("Parallelism (-p) is %d, using the default of %d instead.", options.Parallelism, types.DefaultOptions.Parallelism)
+		options.Parallelism = types.DefaultOptions.Parallelism
+	}
+
 	// Disabling automatic form fill (-aff) for headless navigation due to incorrect implementation.
 	// Form filling should be handled via headless actions within the page context
 	if options.HeadlessHybrid && options.AutomaticFormFill {
