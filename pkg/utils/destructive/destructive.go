@@ -357,8 +357,16 @@ func fragmentNamesAction(fragment string) bool {
 		if queryNamesAction(query) {
 			return true
 		}
-	} else if strings.Contains(fragment, "=") {
-		return queryNamesAction(fragment)
+	} else if i := strings.IndexByte(fragment, '='); i >= 0 {
+		// parameters without a route query: the part before the first one is
+		// still the route the page resolves client side. A parameter whose value
+		// says the action is off is a field of a listing, but the route it hangs
+		// off is not a field, and a route that names an action is destructive
+		// whatever the parameters say.
+		if queryNamesAction(fragment) {
+			return true
+		}
+		route = fragment[:i]
 	}
 	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
 }

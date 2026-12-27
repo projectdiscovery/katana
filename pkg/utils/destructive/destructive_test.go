@@ -248,3 +248,22 @@ func BenchmarkLabel(b *testing.B) {
 		}
 	}
 }
+
+// A hash route that carries parameters without a route query still has a route,
+// and a route that names an action is destructive whatever its parameters say.
+func TestURLHashRouteWithParameters(t *testing.T) {
+	tests := []struct {
+		url  string
+		want bool
+	}{
+		{"#/logout=no", true},
+		{"#/logout=0", true},
+		{"#/account/delete=false", true},
+		{"#/users/42=no", false},
+	}
+	for _, test := range tests {
+		if got := URL(test.url); got != test.want {
+			t.Errorf("URL(%q) = %v, want %v", test.url, got, test.want)
+		}
+	}
+}

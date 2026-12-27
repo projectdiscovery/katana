@@ -1290,6 +1290,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// the form data set instead of merging them
 			parsed.Params = body.values
 			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+			// the action can be carried by a field rather than by the action
+			// attribute, and a GET submission puts it in the query, so the URL
+			// that is submitted is the one the gate has to read
+			if !allowDestructive && destructive.Target(req.URL) {
+				return
+			}
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString

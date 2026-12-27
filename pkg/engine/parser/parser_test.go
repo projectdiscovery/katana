@@ -1486,6 +1486,12 @@ func TestFormMethodHandling(t *testing.T) {
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "invalid form methods must default to GET")
 		require.Equal(t, "https://security-crawl-maze.app/test/invalid-method.found?test1=test", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("a get form whose field names a destructive action is not submitted", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/account" method="GET"><input type="hidden" name="action" value="delete"></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Empty(t, navigationRequests, "a get form that carries the action in a field must not be submitted")
+	})
 	t.Run("get with multipart enctype still encodes fields in the query", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/get-multipart.found\" method=\"GET\" enctype=\"multipart/form-data\"><input type=\"text\" name=\"test1\" value=\"test\"></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
