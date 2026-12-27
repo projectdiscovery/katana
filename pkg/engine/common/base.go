@@ -1315,12 +1315,14 @@ func sameService(u, service *url.URL) bool {
 		cleanServicePath(u) == cleanServicePath(service)
 }
 
-// cleanServicePath returns the path of u with its dot segments resolved.
+// cleanServicePath returns the path of u with its dot segments resolved. The
+// path stays escaped: %2F is a separator the server did not send, so decoding
+// it would make /a%2Fb and /a/b the same endpoint.
 func cleanServicePath(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	return path.Clean("/" + u.Path)
+	return path.Clean("/" + strings.TrimPrefix(u.EscapedPath(), "/"))
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and

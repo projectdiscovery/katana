@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"testing"
 
@@ -261,4 +262,24 @@ func TestDoReportsWebSocketURLsWithoutRequesting(t *testing.T) {
 	// does not carry the websocket url over to a resumed run
 	_, active := q.Snapshot()
 	require.Empty(t, active)
+}
+
+// The service path is compared escaped: %2F is a separator the server did not
+// send, so /a%2Fb.asmx and /a/b.asmx are different endpoints, while a literal
+// dot segment still resolves.
+func TestSameServiceKeepsEscapedSeparators(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse("http://example.com" + raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		return u
+	}
+
+	if sameService(parse("/a%2Fb.asmx"), parse("/a/b.asmx")) {
+		t.Error("an escaped separator was read as a separator")
+	}
+	if !sameService(parse("/a/../b.asmx"), parse("/b.asmx")) {
+		t.Error("a literal dot segment was not resolved")
+	}
 }
