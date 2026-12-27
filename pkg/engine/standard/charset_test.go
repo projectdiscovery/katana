@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -539,11 +540,16 @@ func TestCrawlHonoursTheFormAcceptCharset(t *testing.T) {
 }
 
 // A redirect hop is parsed like any page, so the references it carries are read
-// in the charset it declares and the hop records that charset, as the main path
-// does. A link written in GBK bytes and taken as UTF-8 is a different URL.
+// in the charset it declares. The crawl asks for gzip itself, so the transport
+// leaves the hop compressed and the callback is what decodes it: without that
+// decode the hop is parsed as gzip bytes and its link is never read.
 func TestCrawlReadsTheReferencesOfARedirectHopWithItsCharset(t *testing.T) {
-	hopPage := `<html><body><a href="/` + "\xd6\xd0\xce\xc4" + `">next</a></body></html>`
+	// large and repetitive, so gzip does not store the link verbatim
+	hopPage := `<html><body>` + strings.Repeat("<p>filler for the hop body</p>", 200) +
+		`<a href="/` + "\xd6\xd0\xce\xc4" + `">next</a></body></html>`
+	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
 		if r.URL.Path == "/" {
 			var compressed bytes.Buffer
 			zw := gzip.NewWriter(&compressed)
@@ -561,23 +567,30 @@ func TestCrawlReadsTheReferencesOfARedirectHopWithItsCharset(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	var (
-		mu   sync.Mutex
-		urls []string
-	)
-	crawler := newCharsetCrawler(t, func(r output.Result) {
-		mu.Lock()
-		defer mu.Unlock()
-		urls = append(urls, r.Request.URL)
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:      2,
+		FieldScope:    "rdn",
+		BodyReadSize:  math.MaxInt,
+		Timeout:       5,
+		Concurrency:   1,
+		Parallelism:   1,
+		Strategy:      "breadth-first",
+		Silent:        true,
+		CustomHeaders: goflags.StringSlice{"Accept-Encoding: gzip"},
 	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
 	require.NoError(t, crawler.Crawl(srv.URL))
 
-	mu.Lock()
-	defer mu.Unlock()
-	require.Contains(t, urls, srv.URL+"/%E4%B8%AD%E6%96%87",
-		"the path a browser reads from the redirect hop")
-	for _, u := range urls {
-		require.NotContains(t, u, "%D6%D0", "the GBK bytes of the hop's link are not a URL")
+	// what the server received is the signal: the hop's link written in GBK is the
+	// path 中文, and reading the bytes as UTF-8 would ask for the GBK bytes instead
+	require.Contains(t, paths, "/中文", "the hop's link was not read in the hop's charset")
+	for _, p := range paths {
+		require.NotEqual(t, "/\xd6\xd0\xce\xc4", p, "the GBK bytes of the hop's link were requested as a URL")
 	}
 }
 
