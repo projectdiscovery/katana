@@ -113,6 +113,7 @@ var actionParams = map[string]struct{}{
 // action itself.
 var falseValues = map[string]struct{}{
 	"0": {}, "false": {}, "no": {}, "off": {}, "none": {}, "null": {},
+	"n": {}, "f": {},
 }
 
 // trueValues are the parameter values that switch a label-only action on. A
@@ -131,7 +132,7 @@ func wordsPattern(groups ...[]string) *regexp.Regexp {
 	// A script written without spaces has no separator around a word of another
 	// script, so a change of script counts as a boundary too: "Delete账户" is
 	// the delete control of a page whose chrome is in Chinese.
-	boundary := `[^\p{L}\p{N}_]|[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`
+	boundary := `[^\p{L}\p{N}_]|[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]|\x{30FC}`
 	return regexp.MustCompile(`(?:^|` + boundary + `)(?:` + strings.Join(words, `|`) + `)(?:` + boundary + `|$)`)
 }
 
@@ -296,7 +297,7 @@ func queryNamesAction(query string) bool {
 		if pair == "" {
 			continue
 		}
-		name, value, _ := strings.Cut(pair, "=")
+		name, value, hasValue := strings.Cut(pair, "=")
 		name, err := url.QueryUnescape(name)
 		if err != nil {
 			name = strings.ReplaceAll(name, "+", " ")
@@ -321,7 +322,10 @@ func queryNamesAction(query string) bool {
 		// ordinary listing until its value says the action is on
 		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
 			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
-			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
+			// "?pay" names the payment, and "?checkout=" is the empty filter of
+			// a search form: a value that is there and empty is not the action
+			trimmed := strings.ToLower(strings.TrimSpace(value))
+			if _, on := trueValues[trimmed]; on && !(hasValue && trimmed == "") {
 				return true
 			}
 			continue
@@ -381,6 +385,11 @@ func fragmentNamesAction(fragment string) bool {
 			return true
 		}
 		route = fragment[:i]
+	}
+	// a route starts at the root of the page, as a hash router writes it: a bare
+	// word fragment is an anchor in the document, not a path the page resolves
+	if route != "" && !strings.HasPrefix(route, "/") && !strings.HasPrefix(route, "!") {
+		return false
 	}
 	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
 }

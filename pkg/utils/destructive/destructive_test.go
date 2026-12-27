@@ -357,3 +357,47 @@ func TestAnUndecodableValueIsNotTheEmptyValue(t *testing.T) {
 		t.Error("URL(\"/shop?购买=monthly%zz\") = true, want a listing field")
 	}
 }
+
+// A fragment that names a section of the page is an anchor, not a route: only
+// the forms a hash router writes are read as one.
+func TestAFragmentThatNamesASection(t *testing.T) {
+	if URL("/docs/api/users#delete-a-user") {
+		t.Error("URL(\"/docs/api/users#delete-a-user\") = true, want an anchor in a guide")
+	}
+	if !URL("/app#/account/delete") {
+		t.Error("URL(\"/app#/account/delete\") = false, want the client-side route")
+	}
+}
+
+// A parameter that is there and empty is the empty filter of a search form, not
+// the payment it names: "?checkout=" filters, "?checkout" asks for it.
+func TestAnEmptyFilterIsNotTheAction(t *testing.T) {
+	if URL("/search?checkin=&checkout=&guests=2") {
+		t.Error("URL(\"/search?checkin=&checkout=&guests=2\") = true, want a search form")
+	}
+	for _, target := range []string{"/plans?pay", "/plans?pay=1"} {
+		if !URL(target) {
+			t.Errorf("URL(%q) = false, want the payment", target)
+		}
+	}
+}
+
+// The short forms of a switched-off flag are the flag off, the way "no" and
+// "false" are.
+func TestTheShortFalseForms(t *testing.T) {
+	for _, target := range []string{"/users?delete=n", "/users?delete=f", "/users?delete=no"} {
+		if URL(target) {
+			t.Errorf("URL(%q) = true, want the action switched off", target)
+		}
+	}
+}
+
+// A script written without spaces next to a Latin word is a boundary, the same
+// way a Chinese or Japanese letter is: ユーザーDelete is a delete control.
+func TestAScriptWithoutSpacesBesideALatinWord(t *testing.T) {
+	for _, label := range []string{"ユーザーDelete", "Deleteบัญชี", "Delete账户"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the delete control", label)
+		}
+	}
+}
