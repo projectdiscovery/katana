@@ -203,7 +203,9 @@ func TestSitemapXmlCrawlerGzipNestedSitemapAndLimiter(t *testing.T) {
 		urls = append(urls, navReq.URL)
 	}
 	require.Contains(t, urls, ts.URL+"/gz-page")
-	require.Equal(t, []string{"/index.xml", "/child.xml.gz"}, limited)
+	// every known-file request waits for the crawl's limits, the robots.txt
+	// fetch that named the sitemap included
+	require.Equal(t, []string{"/robots.txt", "/index.xml", "/child.xml.gz"}, limited)
 }
 
 // A visitor error must not drop the requests already found by earlier visitors.
@@ -451,4 +453,43 @@ func TestInvalidSitemapFragmentDoesNotBlockValidChild(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, childHits.Load())
 	require.Len(t, requests, 1)
+}
+
+// A sitemap whose body stops mid-entry, because the read failed or the host cut
+// the response, still carries the entries written before the break. Those are
+// parsed, and the half-written last one is not read as a URL.
+func TestSitemapXmlCrawlerKeepsEntriesBeforeABrokenRead(t *testing.T) {
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sitemap.xml" {
+			http.NotFound(w, r)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server cannot hijack the connection")
+			return
+		}
+		conn, buf, err := hijacker.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		body := fmt.Sprintf(`<urlset><url><loc>%s/page1</loc></url><url><loc>%s/page2</loc></url><url><loc>%s/partial`, ts.URL, ts.URL, ts.URL)
+		// the announced length is what the whole sitemap would have been, so the
+		// client sees the body end before the length it was promised
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: %d\r\n\r\n%s", len(body)+200, body)
+		_ = buf.Flush()
+	}))
+	defer ts.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSpraying)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), ts.URL)
+	require.Nil(t, err)
+	urls := []string{}
+	for _, navReq := range requests {
+		urls = append(urls, navReq.URL)
+	}
+	require.ElementsMatch(t, []string{ts.URL + "/page1", ts.URL + "/page2"}, urls)
 }
