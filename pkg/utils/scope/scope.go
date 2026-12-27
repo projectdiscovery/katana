@@ -2,6 +2,7 @@ package scope
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -80,7 +81,17 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	}
 
 	if len(m.inScope) > 0 || len(m.outOfScope) > 0 {
-		urlValidated, err := m.validateURL(URL.String())
+		spellings := []string{URL.String()}
+		// a rule can name the port the URL leaves out, and the request goes to
+		// that port: match the URL with the scheme's default port as well
+		if URL.Port() == "" && URL.Hostname() != "" {
+			if port := defaultPort(URL.Scheme); port != "" {
+				withPort := *URL
+				withPort.Host = net.JoinHostPort(URL.Hostname(), port)
+				spellings = append(spellings, withPort.String())
+			}
+		}
+		urlValidated, err := m.validateURL(spellings)
 		if err != nil || !urlValidated {
 			return false, err
 		}
@@ -89,40 +100,43 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	return true, nil
 }
 
-// MatchesOutOfScope reports whether an exclusion rule matches the url as it was
-// written, which is what decides that a url is out of scope before any other
-// reading of it is tried.
-func (m *Manager) MatchesOutOfScope(u *url.URL) bool {
-	for _, item := range m.outOfScope {
-		if item.MatchString(u.String()) {
-			return true
-		}
+// defaultPort returns the port a scheme uses when the URL writes none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	case "ftp":
+		return "21"
 	}
-	return false
+	return ""
 }
 
-// validateURL checks whether the given URL matches the configured inScope and outOfScope patterns.
+// validateURL checks whether the given spellings of a URL match the configured inScope and outOfScope patterns.
 // It returns true if the URL is allowed (matches inScope and doesn't match outOfScope),
 // false if rejected, and an error if pattern matching fails.
 // When both inScope and outOfScope are empty, it returns true with no error.
-func (m *Manager) validateURL(URL string) (bool, error) {
+func (m *Manager) validateURL(URLs []string) (bool, error) {
 	for _, item := range m.outOfScope {
-		if item.MatchString(URL) {
-			return false, nil
+		for _, URL := range URLs {
+			if item.MatchString(URL) {
+				return false, nil
+			}
 		}
 	}
 	if len(m.inScope) == 0 {
 		return true, nil
 	}
 
-	var inScopeMatched bool
 	for _, item := range m.inScope {
-		if item.MatchString(URL) {
-			inScopeMatched = true
-			break
+		for _, URL := range URLs {
+			if item.MatchString(URL) {
+				return true, nil
+			}
 		}
 	}
-	return inScopeMatched, nil
+	return false, nil
 }
 
 // validateDNS performs DNS-based scope validation by checking if the URL's hostname

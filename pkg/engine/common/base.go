@@ -370,22 +370,7 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 		return false
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
-	if err == nil && scopeValidated {
-		return true
-	}
-	// an in-scope rule can name the port the url leaves out, and the request
-	// goes to that port: the url is asked about with the default port written
-	// out as well. An exclusion that matched the url as written is not retried:
-	// the retry would read the exclusion as a miss and let the url through.
-	if parsed.Port() == "" && !s.Options.ScopeManager.MatchesOutOfScope(parsed.URL) {
-		if port := defaultPort(parsed.Scheme); port != "" {
-			withPort := *parsed.URL
-			withPort.Host = net.JoinHostPort(parsed.Hostname(), port)
-			scopeValidated, err = s.Options.ScopeManager.Validate(&withPort, root)
-			return err == nil && scopeValidated
-		}
-	}
-	return false
+	return err == nil && scopeValidated
 }
 
 // defaultPort returns the port a scheme uses when the url writes none.

@@ -1,9 +1,12 @@
 package common
 
 import (
+	"net/http"
+	"net/url"
 	"regexp"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
 	"github.com/projectdiscovery/networkpolicy"
@@ -40,4 +43,28 @@ func TestValidateScopeKeepsAnExclusion(t *testing.T) {
 
 	require.False(t, shared.ValidateScope("https://example.com/logout", "example.com"))
 	require.True(t, shared.ValidateScope("https://example.com/account", "example.com"))
+}
+
+// the redirect check reads the target with the same default port rules as the
+// scope manager, so an out-of-scope rule naming the port rejects a target that
+// leaves the port out
+func TestRedirectCheckMatchesTheDefaultPortScope(t *testing.T) {
+	scopeManager, err := scope.NewManager(nil, []string{`example\.com:443`}, "", true)
+	require.NoError(t, err)
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, func(u *url.URL) bool {
+		validated, err := scopeManager.Validate(u, "example.com")
+		return err == nil && validated
+	})
+	require.NoError(t, err)
+
+	req := &http.Request{URL: mustParseURL(t, "https://example.com/next"), Header: http.Header{}}
+	err = client.HTTPClient.CheckRedirect(req, []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}})
+	require.ErrorIs(t, err, http.ErrUseLastResponse)
+
+	// another port is not the default port, so the rule does not reject it
+	req = &http.Request{URL: mustParseURL(t, "https://example.com:8443/next"), Header: http.Header{}}
+	err = client.HTTPClient.CheckRedirect(req, []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}})
+	require.NoError(t, err)
 }
