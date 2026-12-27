@@ -333,3 +333,37 @@ func TestValidateScopedIPv6AndCanonicalIPv6(t *testing.T) {
 		})
 	}
 }
+
+// a rule can be written in a host's own script while the crawl requests that
+// host in ASCII, or the other way round, and an exclusion written either way
+// holds
+func TestScopeMatchesAHostInItsOwnScript(t *testing.T) {
+	asciiURL, err := url.Parse("https://xn--fsqu00a.xn--fiqs8s/x")
+	require.NoError(t, err)
+	ownScriptURL, err := url.Parse("https://例子.中国/x")
+	require.NoError(t, err)
+
+	inScope, err := NewManager([]string{`例子\.中国`}, nil, "", false)
+	require.NoError(t, err)
+	in, err := inScope.Validate(asciiURL, "xn--fsqu00a.xn--fiqs8s")
+	require.NoError(t, err)
+	require.True(t, in, "an in-scope rule in the host's own script did not match its ASCII form")
+
+	asciiRule, err := NewManager([]string{`xn--fsqu00a\.xn--fiqs8s`}, nil, "", false)
+	require.NoError(t, err)
+	in, err = asciiRule.Validate(ownScriptURL, "例子.中国")
+	require.NoError(t, err)
+	require.True(t, in, "an in-scope rule in ASCII did not match the host in its own script")
+
+	excluded, err := NewManager(nil, []string{`例子\.中国`}, "", false)
+	require.NoError(t, err)
+	in, err = excluded.Validate(asciiURL, "xn--fsqu00a.xn--fiqs8s")
+	require.NoError(t, err)
+	require.False(t, in, "an exclusion in the host's own script did not exclude its ASCII form")
+
+	plain, err := NewManager([]string{`example\.com`}, nil, "", false)
+	require.NoError(t, err)
+	in, err = plain.Validate(asciiURL, "xn--fsqu00a.xn--fiqs8s")
+	require.NoError(t, err)
+	require.False(t, in, "an unrelated rule matched an internationalized host")
+}

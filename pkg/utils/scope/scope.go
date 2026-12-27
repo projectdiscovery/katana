@@ -2,12 +2,15 @@ package scope
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 
 	"golang.org/x/net/publicsuffix"
+
+	"golang.org/x/net/idna"
 )
 
 // Manager manages scope for crawling process
@@ -80,7 +83,7 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	}
 
 	if len(m.inScope) > 0 || len(m.outOfScope) > 0 {
-		urlValidated, err := m.validateURL(URL.String())
+		urlValidated, err := m.validateURL(URL)
 		if err != nil || !urlValidated {
 			return false, err
 		}
@@ -93,24 +96,101 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 // It returns true if the URL is allowed (matches inScope and doesn't match outOfScope),
 // false if rejected, and an error if pattern matching fails.
 // When both inScope and outOfScope are empty, it returns true with no error.
-func (m *Manager) validateURL(URL string) (bool, error) {
+func (m *Manager) validateURL(u *url.URL) (bool, error) {
+	// a rule can be written in a host's own script while the crawl requests that
+	// host in ASCII, or the other way round: the rules are asked about the url
+	// in each spelling of its host
+	candidates := urlSpellings(u)
 	for _, item := range m.outOfScope {
-		if item.MatchString(URL) {
-			return false, nil
+		for _, candidate := range candidates {
+			if item.MatchString(candidate) {
+				return false, nil
+			}
 		}
 	}
 	if len(m.inScope) == 0 {
 		return true, nil
 	}
 
-	var inScopeMatched bool
 	for _, item := range m.inScope {
-		if item.MatchString(URL) {
-			inScopeMatched = true
-			break
+		for _, candidate := range candidates {
+			if item.MatchString(candidate) {
+				return true, nil
+			}
 		}
 	}
-	return inScopeMatched, nil
+	return false, nil
+}
+
+// urlSpellings returns the url as written, and with its host in its own script
+// and in ASCII when those differ, because a rule can be written in any of them.
+// The other spellings are built from the url's parts: the url's own string
+// escapes a host that is not ASCII, so a rule written in that host's own script
+// would never see it there.
+func urlSpellings(u *url.URL) []string {
+	written := u.String()
+	spellings := []string{written}
+	host := u.Hostname()
+	if unescaped, err := url.PathUnescape(host); err == nil {
+		host = unescaped
+	}
+	seen := map[string]struct{}{written: {}}
+	for _, other := range []string{unicodeHostname(host), asciiHostname(host)} {
+		if other == "" || other == host {
+			continue
+		}
+		candidate := u.Scheme + "://" + other
+		if port := u.Port(); port != "" {
+			candidate = u.Scheme + "://" + net.JoinHostPort(other, port)
+		}
+		candidate += u.EscapedPath()
+		if u.RawQuery != "" {
+			candidate += "?" + u.RawQuery
+		}
+		if u.Fragment != "" {
+			candidate += "#" + u.Fragment
+		}
+		if _, ok := seen[candidate]; ok {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		spellings = append(spellings, candidate)
+	}
+	return spellings
+}
+
+// unicodeHostname returns host in the form its own script writes it, reading the
+// labels one at a time so a label a strict lookup refuses keeps the rest of the
+// name readable, and unchanged when no label has another form.
+func unicodeHostname(host string) string {
+	labels := strings.Split(host, ".")
+	changed := false
+	for i, label := range labels {
+		unicode, err := idna.Lookup.ToUnicode(label)
+		if err != nil || unicode == label {
+			continue
+		}
+		labels[i] = unicode
+		changed = true
+	}
+	if !changed {
+		return host
+	}
+	return strings.Join(labels, ".")
+}
+
+// asciiHostname returns host in its ASCII form when it is an internationalized
+// name, and unchanged when it is already ASCII or cannot be converted.
+func asciiHostname(host string) string {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+				return ascii
+			}
+			return host
+		}
+	}
+	return host
 }
 
 // validateDNS performs DNS-based scope validation by checking if the URL's hostname
