@@ -153,8 +153,11 @@ func (s *Shared) SetResumeState(states map[string]*SeedState) {
 		// a seed the -exclude policy denies never starts, so its pending
 		// requests are not restored either: marking them seen would drop a
 		// discovery of the same URL from a seed that does run, and the URL
-		// would never be fetched in this run
-		if s.Options != nil && !ValidateNetworkPolicy(s.Options.NetworkPolicy, seed) {
+		// would never be fetched in this run. The runner skips a seed when
+		// either the target as given or its host matches the policy, so the
+		// same two checks apply here.
+		if s.Options != nil && s.Options.NetworkPolicy != nil &&
+			(!s.Options.NetworkPolicy.Validate(seed) || !ValidateNetworkPolicy(s.Options.NetworkPolicy, seed)) {
 			continue
 		}
 		for _, r := range state.Pending {

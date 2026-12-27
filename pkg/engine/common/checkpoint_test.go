@@ -267,6 +267,70 @@ func TestPendingRequestSurvivesSimilarityKeyDrift(t *testing.T) {
 	require.Len(t, pending, 2, "the pending requests are still restored")
 }
 
+// The runner skips a seed whose target matches the -exclude policy as given
+// as well as by host, so a regex written against the full seed URL excludes
+// it. Its pending requests must not be marked pending either.
+func TestSetResumeStateDoesNotMarkPendingOfSeedExcludedByURL(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+	shared.Options.NetworkPolicy = newExcludePolicy(t, `^https://excluded\.test`)
+
+	shared.SetResumeState(map[string]*SeedState{
+		"https://excluded.test": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1},
+		}},
+	})
+
+	q := newTestQueue(t)
+	shared.Enqueue(q, &navigation.Request{
+		Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1, RootHostname: "a.example",
+	})
+	require.Equal(t, 1, q.Len(), "the excluded seed's pending URL stays discoverable by a running seed")
+}
+
+// A redirect to a URL another seed still has pending is fetched and reported
+// when that seed restores its pending request, so recording it as a followed
+// redirect would report it twice.
+func TestFollowedRedirectSkipsPendingTarget(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+	shared.SetResumeState(map[string]*SeedState{
+		"https://b.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://b.example/pending", Depth: 1},
+		}},
+	})
+
+	pendingTarget := &navigation.Request{Method: http.MethodGet, URL: "https://b.example/pending", Depth: 1}
+	require.False(t, shared.redirectTargetIsNew(pendingTarget),
+		"a pending target is reported by the seed that restores it, not as a redirect")
+
+	otherTarget := &navigation.Request{Method: http.MethodGet, URL: "https://b.example/other", Depth: 1}
+	require.True(t, shared.redirectTargetIsNew(otherTarget))
+}
+
+// An out-of-scope pending URL discovered beyond max depth is still reported
+// with -display-out-scope, just as without a pending skip.
+func TestPendingRequestBeyondDepthStillReportedOutOfScope(t *testing.T) {
+	shared, writer := newTestShared(1, func(o *types.Options) { o.DisplayOutScope = true })
+	sm, err := scope.NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+	shared.Options.ScopeManager = sm
+	shared.EnableCheckpoint()
+	shared.SetResumeState(map[string]*SeedState{
+		"https://b.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://b.example/x", Depth: 1},
+		}},
+	})
+
+	q := newTestQueue(t)
+	shared.Enqueue(q, &navigation.Request{
+		Method: http.MethodGet, URL: "https://b.example/x", Depth: 2, RootHostname: "a.example",
+	})
+	require.Equal(t, 0, q.Len())
+	require.Len(t, writer.results, 1, "pending URL rediscovered out of scope beyond max depth is still reported")
+	require.Equal(t, ErrOutOfScope.Error(), writer.results[0].Error)
+}
+
 // The pending check must not hide out-of-scope reporting: a pending URL of
 // seed B rediscovered from seed A, where it is out of scope, is still
 // reported with -display-out-scope, while an in-scope rediscovery is not

@@ -189,11 +189,6 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
 				continue
 			}
-			// a request a resumed seed still has to make gets its real
-			// result when that seed runs, so it needs no beyond-depth line
-			if s.isPending(nr) {
-				continue
-			}
 			// out of scope URLs are not reported, unless asked for
 			if !s.ValidateScope(nr.URL, nr.RootHostname) {
 				if s.Options.Options.DisplayOutScope {
@@ -201,6 +196,11 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 						s.Output(nr, nil, ErrOutOfScope)
 					}
 				}
+				continue
+			}
+			// a request a resumed seed still has to make gets its real
+			// result when that seed runs, so it needs no beyond-depth line
+			if s.isPending(nr) {
 				continue
 			}
 			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
@@ -998,7 +998,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
-		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
+		if s.redirectTargetIsNew(target) {
 			// reported with the response the client follows to, see Do
 			crawlSession.redirects.Store(key, target)
 			if target.Depth <= s.Options.Options.MaxDepth {
@@ -1031,6 +1031,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		HttpClient: httpclient,
 	}
 	return crawlSession, nil
+}
+
+// redirectTargetIsNew reports whether a followed redirect target should be
+// recorded for reporting. A target a resumed seed still has pending is
+// reported by that seed's own fetch, so it is not recorded as a redirect too.
+func (s *Shared) redirectTargetIsNew(target *navigation.Request) bool {
+	if target == nil || s.isPending(target) {
+		return false
+	}
+	return s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target))
 }
 
 // splitFollowedRedirect separates the Location target of a redirect response
