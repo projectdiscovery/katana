@@ -24,7 +24,7 @@ jobs:
             
             // Get discussions created in the last week
             const discussions = await github.graphql(`
-              query($owner: String!, $repo: String!, $since: DateTime!) {
+              query($owner: String!, $repo: String!) {
                 repository(owner: $owner, name: $repo) {
                   discussions(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
                     nodes {
@@ -43,17 +43,20 @@ jobs:
               }
             `, {
               owner: context.repo.owner,
-              repo: context.repo.repo,
-              since: since
+              repo: context.repo.repo
             });
             
-            // Get issues created in the last week
-            const issues = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              since: since,
-              state: 'all'
-            });
+            // Issues created in the last week. The issues endpoint lists by last
+            // update and returns pull requests too, so it counts an old issue that
+            // was only commented on this week and every pull request as a new
+            // issue. The search endpoint filters by creation date and by kind, and
+            // paginate reads every page of the result.
+            const created = oneWeekAgo.toISOString().slice(0, 10);
+            const issues = await github.paginate(
+              github.rest.search.issuesAndPullRequests,
+              { q: `repo:${context.repo.owner}/${context.repo.repo} is:issue created:>=${created}`, per_page: 100 },
+              res => res.data.items
+            );
             
             // Filter discussions created in the last week
             const recentDiscussions = discussions.repository.discussions.nodes.filter(
@@ -64,8 +67,8 @@ jobs:
             console.log("=== Discussion-First Workflow Report ===");
             console.log(`Period: ${oneWeekAgo.toDateString()} - ${new Date().toDateString()}`);
             console.log(`Discussions Created: ${recentDiscussions.length}`);
-            console.log(`Issues Created: ${issues.data.length}`);
-            console.log(`Conversion Ratio: ${issues.data.length}/${recentDiscussions.length}`);
+            console.log(`Issues Created: ${issues.length}`);
+            console.log(`Conversion Ratio: ${issues.length}/${recentDiscussions.length}`);
             
             if (recentDiscussions.length > 0) {
               console.log("\nDiscussion Categories:");
@@ -76,9 +79,9 @@ jobs:
               console.log("No discussions this week");
             }
             
-            if (issues.data.length > 0) {
+            if (issues.length > 0) {
               console.log("\nDirect Issues Created:");
-              issues.data.forEach(i => {
+              issues.forEach(i => {
                 console.log(`- ${i.title} (${new Date(i.created_at).toDateString()})`);
               });
               console.log("\nWARNING: Direct issues were created - check workflow configuration");
