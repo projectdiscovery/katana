@@ -290,5 +290,7 @@ func TestEagerFormOutOfScopeDestinationIsNotRecorded(t *testing.T) {
 			break
 		}
 		require.NotContains(t, nav.Input, outside.URL, "the destination's links are not queued")
+		require.Truef(t, nav.Element == nil || !strings.Contains(nav.Element.Href, outside.URL),
+			"out-of-scope destination %s must not be queued as a click", outside.URL)
 	}
 }
