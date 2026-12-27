@@ -129,46 +129,58 @@ func TestElementTextSurvivesCaseChange(t *testing.T) {
 	require.Equal(t, "page not found", elementText(body, "title"))
 }
 
-// A large error document taught by a 404 matches a 200 response whose first
-// ScanLimit bytes are the same: learning and matching both ignore the tail.
-func TestClassifyTemplatesUseTheScanLimit(t *testing.T) {
+// A 404 and a product page share an inline script longer than ScanLimit in
+// their head. Templates compare whole documents, so the product page is not
+// taken for the 404.
+func TestClassifyTemplatesCompareTheWholeBody(t *testing.T) {
 	c := New(Options{})
-	prefix := `<html><body><p>` + strings.Repeat("a ", 32768) + `</p>`
+	head := `<html><head><title>Example Shop</title><script>` +
+		longScript() + `</script></head><body>`
 
-	learned := c.Classify(Input{
-		URL:        "https://example.com/missing",
+	missing := c.Classify(Input{
+		URL:        "https://shop.example/missing",
 		StatusCode: http.StatusNotFound,
-		Body:       prefix + strings.Repeat("b ", 100000) + `<a href="/after-limit">here</a></body></html>`,
+		Body:       head + `<h1>Not found</h1></body></html>`,
 	})
-	require.Equal(t, KindError, learned.Kind)
+	require.Equal(t, KindError, missing.Kind)
 
-	soft := c.Classify(Input{
-		URL:        "https://example.com/also-missing",
+	page := c.Classify(Input{
+		URL:        "https://shop.example/product",
 		StatusCode: http.StatusOK,
-		Body:       prefix + strings.Repeat("c ", 100000) + `</body></html>`,
+		Body:       head + `<h1>Blue widget</h1><p>In stock, ships in two days.</p><a href="/cart">Cart</a></body></html>`,
 	})
-	require.Equal(t, KindSoftNotFound, soft.Kind)
-	require.Contains(t, soft.Reason, "template")
+	require.Equal(t, KindPage, page.Kind, page.Reason)
 }
 
-// A 200 error page teaches only the first ScanLimit bytes too.
-func TestClassifyLearnsTemplatesUseTheScanLimit(t *testing.T) {
+// A 200 error page with the same long head teaches its whole document too.
+func TestClassifyLearnedErrorPagesCompareTheWholeBody(t *testing.T) {
 	c := New(Options{})
-	prefix := `<html><head><title>Internal Server Error</title></head><body><p>` +
-		strings.Repeat("a ", 32768) + `</p>`
+	script := longScript()
+	head := func(title string) string {
+		return `<html><head><title>` + title + `</title><script>` + script + `</script></head><body>`
+	}
 
-	learned := c.Classify(Input{
-		URL:        "https://example.com/fail",
+	failed := c.Classify(Input{
+		URL:        "https://shop.example/checkout",
 		StatusCode: http.StatusOK,
-		Body:       prefix + strings.Repeat("b ", 100000) + `</body></html>`,
+		Body:       head("Internal Server Error") + `<h1>Something went wrong</h1></body></html>`,
 	})
-	require.Equal(t, KindError, learned.Kind)
+	require.Equal(t, KindError, failed.Kind)
 
-	soft := c.Classify(Input{
-		URL:        "https://example.com/also-fail",
+	page := c.Classify(Input{
+		URL:        "https://shop.example/product",
 		StatusCode: http.StatusOK,
-		Body:       `<html><body><p>` + strings.Repeat("a ", 32768) + `</p>` + strings.Repeat("c ", 100000) + `</body></html>`,
+		Body:       head("Example Shop") + `<h1>Blue widget</h1><p>In stock, ships in two days.</p><a href="/cart">Cart</a></body></html>`,
 	})
-	require.Equal(t, KindSoftNotFound, soft.Kind)
-	require.Contains(t, soft.Reason, "template")
+	require.Equal(t, KindPage, page.Kind, page.Reason)
+}
+
+// longScript is an inline script longer than ScanLimit whose statements all
+// differ, as a bundled one does.
+func longScript() string {
+	var b strings.Builder
+	for i := 0; b.Len() <= DefaultScanLimit; i++ {
+		fmt.Fprintf(&b, "cart[%d] = price(%d) ; render(row%d) ;\n", i, i*7, i)
+	}
+	return b.String()
 }

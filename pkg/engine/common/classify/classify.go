@@ -164,7 +164,7 @@ func (c *Classifier) Classify(in Input) Verdict {
 	case in.StatusCode == http.StatusUnauthorized:
 		return Verdict{Kind: KindLoginWall, Reason: "401"}
 	case isErrorStatus(in.StatusCode):
-		c.learn(host, in, body, KindError)
+		c.learn(host, in, in.Body, KindError)
 		return Verdict{Kind: KindError, Reason: statusReason(in.StatusCode)}
 	}
 
@@ -174,14 +174,14 @@ func (c *Classifier) Classify(in Input) Verdict {
 	// page about 404s says the same thing, so the phrase has to be backed by a
 	// second signal.
 	if phrase := notFoundPhrase(body); phrase != "" && shortPage(body) {
-		c.learn(host, in, body, KindSoftNotFound)
+		c.learn(host, in, in.Body, KindSoftNotFound)
 		return Verdict{Kind: KindSoftNotFound, Reason: "not found page: " + phrase}
 	}
 	if phrase := errorPhrase(body); phrase != "" {
-		c.learn(host, in, body, KindError)
+		c.learn(host, in, in.Body, KindError)
 		return Verdict{Kind: KindError, Reason: "error page: " + phrase}
 	}
-	if sample, ok := c.matchesTemplate(host, in, body); ok {
+	if sample, ok := c.matchesTemplate(host, in, in.Body); ok {
 		return Verdict{Kind: KindSoftNotFound, Reason: "error template of " + sample}
 	}
 	if loginWall(body) {
