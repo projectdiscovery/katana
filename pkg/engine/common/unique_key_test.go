@@ -20,8 +20,8 @@ func TestUniqueKeyNormalizesURLWithoutBody(t *testing.T) {
 		postB := &navigation.Request{Method: http.MethodPost, URL: "http://127.0.0.1/submit?a=1", Body: "x=9&y=9"}
 		postC := &navigation.Request{Method: http.MethodPost, URL: "http://127.0.0.1/submit?a=2", Body: "x=1&y=2"}
 
-		require.Equal(t, "http://127.0.0.1/submit?a:x=1&y=2", shared.uniqueKey(postA))
-		require.Equal(t, "http://127.0.0.1/submit?a:x=9&y=9", shared.uniqueKey(postB))
+		require.Equal(t, "POST http://127.0.0.1/submit?a:x=1&y=2", shared.uniqueKey(postA))
+		require.Equal(t, "POST http://127.0.0.1/submit?a:x=9&y=9", shared.uniqueKey(postB))
 		require.NotEqual(t, shared.uniqueKey(postA), shared.uniqueKey(postB))
 		require.Equal(t, shared.uniqueKey(postA), shared.uniqueKey(postC))
 	})
@@ -36,7 +36,7 @@ func TestUniqueKeyNormalizesURLWithoutBody(t *testing.T) {
 		post456 := &navigation.Request{Method: http.MethodPost, URL: "http://127.0.0.1/users/456", Body: "k=v"}
 		postOtherBody := &navigation.Request{Method: http.MethodPost, URL: "http://127.0.0.1/users/123", Body: "k=other"}
 
-		require.Equal(t, "http://127.0.0.1/users/{num}:k=v", shared.uniqueKey(post123))
+		require.Equal(t, "POST http://127.0.0.1/users/{num}:k=v", shared.uniqueKey(post123))
 		require.Equal(t, shared.uniqueKey(post123), shared.uniqueKey(post456))
 		require.NotEqual(t, shared.uniqueKey(post123), shared.uniqueKey(postOtherBody))
 	})

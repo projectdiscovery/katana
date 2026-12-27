@@ -1238,7 +1238,15 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
 						parsed.Params = body.values
-						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+						// the form's fields are part of what is submitted, and a
+						// hidden field can carry the action the formaction does
+						// not name: the gate reads the URL that goes out
+						submitted := parsed.String()
+						if !allowDestructive && destructive.Target(submitted) {
+							navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
+							return
+						}
+						req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 					}
 				case http.MethodPost:
 					bodyString, contentType := body.encode()
@@ -1377,8 +1385,20 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// refuses is not submitted here either: the headless engine already
 		// refuses to fill and submit that form, and every engine parses its
 		// forms through this function
-		if !allowDestructive && destructive.Target(actionURL) {
-			return
+		if !allowDestructive {
+			// a GET submission replaces the action's query with the form's
+			// fields, so the action's own query is not what is requested and
+			// says nothing about the submission; a POST keeps it
+			gate := actionURL
+			if method == http.MethodGet {
+				if u, err := url.Parse(actionURL); err == nil {
+					u.RawQuery = ""
+					gate = u.String()
+				}
+			}
+			if destructive.Target(gate) {
+				return
+			}
 		}
 
 		parsed, err := urlutil.Parse(actionURL)
@@ -1423,7 +1443,16 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = body.values
-			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+			// the action can be carried by a field rather than by the action
+			// attribute, and a GET submission puts it in the query, so the URL
+			// that is submitted is the one the gate has to read. It is read
+			// before the charset conversion: the detector reads UTF-8, and a
+			// legacy-charset page would hand it bytes it cannot decode.
+			submitted := parsed.String()
+			if !allowDestructive && destructive.Target(submitted) {
+				return
+			}
+			req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString

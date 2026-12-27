@@ -51,8 +51,10 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	options, err := types.NewCrawlerOptions(&types.Options{
 		Context:  ctx,
 		MaxDepth: 1,
-		// long enough for a cold browser to send the request before it runs out
-		Timeout:            3,
+		// a cold browser needs room to send the first request before the page
+		// timeout applies; the test waits for that request rather than assuming
+		// a fixed wait is enough
+		Timeout:            10,
 		BodyReadSize:       math.MaxInt,
 		ChromeWSUrl:        wsURL,
 		UseInstalledChrome: true,
@@ -71,12 +73,26 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	crawlErr := engine.Crawl(server.URL + "/")
+	crawlDone := make(chan error, 1)
+	go func() { crawlDone <- engine.Crawl(server.URL + "/") }()
+
+	// the request can only reach the server while the crawl runs, so the crawl
+	// error is read first: a crawl that fails before navigating reports its own
+	// error instead of a missing request
+	var crawlErr error
+	select {
+	case crawlErr = <-crawlDone:
+	case <-time.After(90 * time.Second):
+		t.Fatal("the crawl did not return")
+	}
 	done := time.Now()
 	if crawlErr != nil {
 		require.True(t, errors.Is(crawlErr, context.DeadlineExceeded), "unexpected crawl error: %v", crawlErr)
 	}
 	require.GreaterOrEqual(t, hits.Load(), int32(1), "the delayed handler must have been hit")
+	// timed from the first request, so browser and page setup do not count; a
+	// page timeout the engine chose for itself, the 30s it used to hardcode,
+	// keeps the crawl past this window
 	waited := done.Sub(time.Unix(0, firstHit.Load()))
-	require.Less(t, waited, 15*time.Second, "the crawl waited %s for a page -timeout 3 should have abandoned", waited)
+	require.Less(t, waited, 20*time.Second, "the crawl waited %s for a page -timeout 10 should have abandoned", waited)
 }
