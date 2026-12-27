@@ -108,7 +108,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// bytes of that charset, and reading the bytes as UTF-8 asked the server for
 	// a different, wrong URL. resp.Body keeps the bytes the server sent, so the
 	// raw dump and the stored response stay byte-exact.
-	rawBody := string(data)
+	// one string holds the wire bytes and, when a decode runs, the decoded
+	// ones: a page that needed no decoding is copied once here rather than once
+	// for the raw body and again for the text
+	text := string(data)
+	rawBody := text
 	// The text of the page is read from the bytes the server sent, unless the
 	// crawl asked for a compression the client therefore left alone: a page
 	// read as gzip bytes parses into no links at all. The raw dump and the
@@ -116,15 +120,16 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	textBytes := data
 	if decoded, ok, err := common.DecodeContentEncoding(data, resp.Header.Get("Content-Encoding"), c.Options.Options.BodyReadSize); ok {
 		textBytes = decoded
+		text = string(decoded)
 	} else if err != nil {
 		gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), request.URL, err)
 	}
-	textBody := utils.DecodeTextBody(string(textBytes), resp.Header.Get("Content-Type"))
+	textBody := utils.DecodeTextBody(text, resp.Header.Get("Content-Type"))
 	// body is the decoded bytes for the steps that read the page as text, and
 	// the body itself when there was nothing to decode, so the common case
 	// copies nothing.
 	body := textBytes
-	if textBody != string(textBytes) {
+	if textBody != text {
 		body = []byte(textBody)
 	}
 
@@ -188,7 +193,7 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	resp.Body = io.NopCloser(strings.NewReader(rawBody))
 
 	response.Body = textBody
-	response.Charset = utils.TextBodyCharset(string(textBytes), resp.Header.Get("Content-Type"))
+	response.Charset = utils.TextBodyCharset(text, resp.Header.Get("Content-Type"))
 	response.Resp = resp
 
 	// First, attempt to parse using goquery. If the parsing fails, simply return safely (to avoid accessing response.Reader before checking err).
