@@ -1,7 +1,6 @@
 package common
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -951,12 +950,30 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		// the hop is parsed like any page, so a compression the crawl asked for
+		// and the client therefore left alone is undone here too
+		if decoded, ok, err := DecodeContentEncoding(body, resp.Header.Get("Content-Encoding"), s.Options.Options.BodyReadSize); ok {
+			body = decoded
+		} else if err != nil {
+			gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), resp.Request.URL, err)
+		}
 		// only a body the limit cut can end inside a character, and a body in
 		// another charset is left alone: its last byte is a whole character there
 		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
 			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
 		}
-		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		// the hop is parsed like any page, so its references are read in the
+		// charset it declares, as the main path reads them: a link written in
+		// another charset is a different URL if its bytes are taken as UTF-8
+		// the hop is parsed like any page, so its body is decoded to text and its
+		// references are read in the charset it declares. The charset is not
+		// recorded on the response: header URLs such as Location resolve through
+		// the document URL, and re-encoding that query would stop the crawl from
+		// recognising the redirect the client already followed with the bytes the
+		// server sent
+		contentType := resp.Header.Get("Content-Type")
+		textBody := utils.DecodeTextBody(string(body), contentType)
+		reader, _ := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
 			technologies := s.Options.Wappalyzer.Fingerprint(resp.Header, body)
@@ -966,12 +983,12 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Depth:         depth + 1,
 			RootHostname:  hostname,
 			Resp:          resp,
-			Body:          string(body),
+			Body:          textBody,
 			Reader:        reader,
 			Technologies:  technologyKeys,
 			StatusCode:    resp.StatusCode,
 			Headers:       utils.FlattenHeaders(resp.Header),
-			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
+			KnowledgeBase: s.Options.BuildKnowledgeBase(textBody, resp.Request, resp),
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
