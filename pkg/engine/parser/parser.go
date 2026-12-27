@@ -215,7 +215,82 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	httpResp.Request = resp.Resp.Request.WithContext(ctx)
 	parsed := *resp
 	parsed.Resp = &httpResp
+	// the bytes of a script or stylesheet are not an HTML document
+	if !isScriptOrStyleResponse(resp) {
+		parsed.Reader = withNoscriptContent(resp.Reader)
+	}
 	return &parsed
+}
+
+// withNoscriptContent returns doc with the markup of each <noscript> parsed
+// into elements. An HTML parser with scripting on, as browsers and
+// x/net/html are, keeps that markup as text, so the links a site offers
+// browsers without JavaScript are not elements the tag parsers can find.
+// The document is copied only when it has such markup.
+func withNoscriptContent(doc *goquery.Document) *goquery.Document {
+	withMarkup := doc.Find("noscript").FilterFunction(func(_ int, s *goquery.Selection) bool {
+		return noscriptHasMarkup(s)
+	})
+	if withMarkup.Length() == 0 {
+		return doc
+	}
+	expanded := goquery.CloneDocument(doc)
+	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
+		node := s.Get(0)
+		if node.Parent == nil || node.Parent.Type != html.ElementNode || !noscriptHasMarkup(s) {
+			return
+		}
+		context := node.Parent
+		if context.DataAtom == atom.Head {
+			// a head context drops body elements such as <img> and <a>
+			context = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+		}
+		// goquery's ReplaceWithHtml panics on markup the parser rejects, such
+		// as nesting past its depth limit; that markup stays text instead
+		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), context)
+		if err != nil {
+			return
+		}
+		for _, n := range nodes {
+			markNoscriptNode(n)
+			node.Parent.InsertBefore(n, node)
+		}
+		node.Parent.RemoveChild(node)
+	})
+	return expanded
+}
+
+// noscriptAttr marks the elements read out of a <noscript>, which a browser
+// with scripting on never builds
+const noscriptAttr = "data-katana-noscript"
+
+// markNoscriptNode marks n and the elements below it as read out of a noscript
+func markNoscriptNode(n *html.Node) {
+	if n.Type == html.ElementNode {
+		n.Attr = append(n.Attr, html.Attribute{Key: noscriptAttr})
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		markNoscriptNode(c)
+	}
+}
+
+// fromNoscriptOfOtherForm reports whether a form control was read out of a
+// noscript and does not belong to a form read out of one as well. It is not
+// part of the form around the noscript: a browser with scripting on never
+// builds it, so it changes neither the data set, the submitter nor the method.
+func fromNoscriptOfOtherForm(item *goquery.Selection) bool {
+	if _, ok := item.Attr(noscriptAttr); !ok {
+		return false
+	}
+	_, inForm := item.Closest("form").Attr(noscriptAttr)
+	return !inForm
+}
+
+// noscriptHasMarkup reports whether the parser kept the content of a
+// <noscript> as text. Inside <svg> or <math> its children are already
+// elements and are left as they are.
+func noscriptHasMarkup(s *goquery.Selection) bool {
+	return s.Children().Length() == 0 && strings.TrimSpace(s.Text()) != ""
 }
 
 // documentBase returns the URL that references in the HTML of resp resolve
@@ -979,7 +1054,7 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
 	add := func(item *goquery.Selection) {
-		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
 		}
 		// submit/button/image/reset controls are only successful when
@@ -1013,6 +1088,9 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 // form owner at all, reported as nil.
 func formOwner(doc, item *goquery.Selection) *goquery.Selection {
 	var form *goquery.Selection
+	if fromNoscriptOfOtherForm(item) {
+		return nil
+	}
 	if id, ok := item.Attr("form"); ok {
 		if id != "" {
 			doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
@@ -1199,7 +1277,15 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
 						parsed.Params = body.values
-						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+						// the form's fields are part of what is submitted, and a
+						// hidden field can carry the action the formaction does
+						// not name: the gate reads the URL that goes out
+						submitted := parsed.String()
+						if !allowDestructive && destructive.Target(submitted) {
+							navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
+							return
+						}
+						req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 					}
 				case http.MethodPost:
 					bodyString, contentType := body.encode()
@@ -1343,8 +1429,20 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// refuses is not submitted here either: the headless engine already
 		// refuses to fill and submit that form, and every engine parses its
 		// forms through this function
-		if !allowDestructive && destructive.Target(actionURL) {
-			return
+		if !allowDestructive {
+			// a GET submission replaces the action's query with the form's
+			// fields, so the action's own query is not what is requested and
+			// says nothing about the submission; a POST keeps it
+			gate := actionURL
+			if method == http.MethodGet {
+				if u, err := url.Parse(actionURL); err == nil {
+					u.RawQuery = ""
+					gate = u.String()
+				}
+			}
+			if destructive.Target(gate) {
+				return
+			}
 		}
 
 		parsed, err := urlutil.Parse(actionURL)
@@ -1389,7 +1487,16 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = body.values
-			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+			// the action can be carried by a field rather than by the action
+			// attribute, and a GET submission puts it in the query, so the URL
+			// that is submitted is the one the gate has to read. It is read
+			// before the charset conversion: the detector reads UTF-8, and a
+			// legacy-charset page would hand it bytes it cannot decode.
+			submitted := parsed.String()
+			if !allowDestructive && destructive.Target(submitted) {
+				return
+			}
+			req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString

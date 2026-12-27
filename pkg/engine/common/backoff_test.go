@@ -72,7 +72,7 @@ func TestApplyBackoffNoDelayWhenClean(t *testing.T) {
 func TestApplyBackoffContextCancelled(t *testing.T) {
 	shared := &Shared{hostBackoffs: newTestBackoffCache()}
 	for i := 0; i < 8; i++ {
-		shared.RecordThrottle("slow-host.com", 429)
+		shared.RecordThrottle("slow-host.com", 429, 0)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -89,7 +89,7 @@ func TestDoCancelsDuringBackoff(t *testing.T) {
 	shared, _ := newTestShared(2, func(o *types.Options) { o.Concurrency = 1 })
 	shared.hostBackoffs = newTestBackoffCache()
 	for i := 0; i < 8; i++ {
-		shared.RecordThrottle("throttled.example.com", 429)
+		shared.RecordThrottle("throttled.example.com", 429, 0)
 	}
 	q, err := queue.New("depth-first")
 	require.NoError(t, err)

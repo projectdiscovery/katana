@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -92,6 +93,15 @@ func main() {
 
 	if err := katanaRunner.ExecuteCrawling(); err != nil {
 		gologger.Fatal().Msgf("could not execute crawling: %s", err)
+	}
+
+	// A signal can arrive just as the crawl finishes: wait for the save the
+	// handler started and exit with its status, so this path does not remove
+	// the checkpoint it wrote. Once the crawl is marked completed, a later
+	// signal no longer saves a checkpoint for a crawl that finished.
+	if !crawlState.CompareAndSwap(crawlRunning, crawlCompleted) {
+		<-saveDone
+		os.Exit(int(saveExitCode.Load()))
 	}
 
 	dedupeStoredFields()
@@ -375,24 +385,54 @@ func defaultResumeFilename() string {
 	return filepath.Join(configDir, fmt.Sprintf("resume-%s.cfg", xid.New().String()))
 }
 
+// crawlState says whether the crawl is running, was interrupted by a signal
+// that saves a checkpoint, or completed. saveDone is closed once that save has
+// finished, and saveExitCode is the status it produced.
+const (
+	crawlRunning int32 = iota
+	crawlInterrupted
+	crawlCompleted
+)
+
+var (
+	crawlState   atomic.Int32
+	saveExitCode atomic.Int32
+	saveDone     = make(chan struct{})
+)
+
 func setupCloseHandler(runner *runner.Runner, resumeFilename string) {
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		for range c {
+			// One save. The next Ctrl+C falls through to the default handler and
+			// ends the process at once, which is safe because the checkpoint is
+			// replaced atomically: it is either the previous one or the new one.
+			signal.Stop(c)
+			if !crawlState.CompareAndSwap(crawlRunning, crawlInterrupted) {
+				// the crawl completed and main is removing its checkpoint
+				continue
+			}
+
 			gologger.DefaultLogger.Info().Msg("- Ctrl+C pressed in Terminal")
 			// describe the crawl before closing the runner releases it
 			gologger.Info().Msgf("Creating resume file: %s\n", resumeFilename)
 			err := runner.SaveState(resumeFilename)
+			exitCode := 0
 			if err != nil {
+				// the crawl cannot be continued from this run, so the exit status
+				// says so rather than reporting a clean stop
 				gologger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				exitCode = 1
 			}
 
 			if err := runner.Close(); err != nil {
 				gologger.Warning().Msgf("Failed to close runner on exit: %v", err)
 			}
 
-			os.Exit(0)
+			saveExitCode.Store(int32(exitCode))
+			close(saveDone)
+			os.Exit(exitCode)
 		}
 	}()
 }

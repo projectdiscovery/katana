@@ -137,6 +137,7 @@ type HTMLElement struct {
 	Attributes  map[string]string `json:"attributes,omitempty"`
 	Href        string            `json:"href,omitempty"`
 	Hidden      bool              `json:"hidden,omitempty"`
+	Disabled    bool              `json:"disabled,omitempty"`
 	OuterHTML   string            `json:"outerHTML,omitempty"`
 	Type        string            `json:"type,omitempty"`
 	Value       string            `json:"value,omitempty"`

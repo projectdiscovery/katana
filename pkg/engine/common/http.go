@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -53,6 +54,55 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return t.base.RoundTrip(req)
 }
 
+// redirectCredentials are the headers net/http does not forward to another host
+// on a redirect, listed here because this client decides the destination of a
+// hop after net/http has made that decision.
+var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
+
+// chainLostCredentials reports whether a hop of the chain is missing a
+// credential the first request carried, which is how net/http says it stopped
+// forwarding that credential.
+func chainLostCredentials(via []*http.Request) bool {
+	if len(via) < 2 {
+		return false
+	}
+	for _, hop := range via[1:] {
+		for _, name := range redirectCredentials {
+			if via[0].Header.Get(name) != "" && hop.Header.Get(name) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameChainHostname reports whether every hop of the chain names the same host
+// as u.
+func sameChainHostname(via []*http.Request, u *url.URL) bool {
+	for _, hop := range via {
+		if !sameHostname(hop.URL, u) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameHostname reports whether two URLs name the same host. An address is
+// compared as an address: net/http resolves a hop against the host as it was
+// written, and the canonical form of an IPv6 literal is compressed, so the two
+// spellings of one address are one host.
+func sameHostname(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	left, right := a.Hostname(), b.Hostname()
+	if addr, err := netip.ParseAddr(left); err == nil {
+		other, otherErr := netip.ParseAddr(right)
+		return otherErr == nil && addr == other
+	}
+	return strings.EqualFold(left, right)
+}
+
 type ScopeValidator func(u *url.URL) bool
 
 // PageBudget is asked before the client follows a redirect. Returning false
@@ -91,6 +141,18 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 		DisableKeepAlives: false,
 	}
 
+	// a dial or TLS handshake error means the request was never sent: the
+	// dialer drops the *net.OpError that says so, so the error is marked here
+	dial, dialTLS := transport.DialContext, transport.DialTLSContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		return conn, markDialError(err)
+	}
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialTLS(ctx, network, addr)
+		return conn, markDialError(err)
+	}
+
 	// Attempts to overwrite the dial function with the socks proxied version
 	if proxyURL, err := url.Parse(options.Proxy); options.Proxy != "" && err == nil {
 		if ok, err := proxyutil.IsBurp(options.Proxy); err == nil && ok {
@@ -109,6 +171,56 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if len(via) == 10 {
 				return errkit.New("stopped after 10 redirects")
 			}
+			// The hop is resolved from the Location the way a page's own
+			// reference is resolved, and the request is made for that URL: net/http
+			// has already resolved it, and its resolution drops a literal ".." with
+			// the segment before it, so "%2e%2e/../x" would reach the wrong page.
+			// The URL the client asks for is then the URL the crawl records.
+			if req.Response != nil && len(via) > 0 && via[len(via)-1].URL != nil {
+				if location := req.Response.Header.Get("Location"); location != "" {
+					if resolved := navigation.ResolveReference(via[len(via)-1].URL, location); resolved != "" {
+						if parsed, err := url.Parse(resolved); err == nil {
+							// net/http decided which headers this hop carries from
+							// the host it read the Location as, and it keeps them
+							// for a subdomain of the host that sent the page. Only
+							// a host this rewrite changed loses the credentials: a
+							// Location that reads as a path can name another host
+							// once its backslash is read as a slash, and the
+							// credentials of the page that redirected are not sent
+							// there.
+							resolvedURL := req.URL
+							req.URL = parsed
+							if chainLostCredentials(via) {
+								// net/http re-derives the headers of every hop from
+								// the first request, so a hop whose host it reads
+								// as the initial one carries the credentials again
+								// although an earlier hop of the chain lost them.
+								// Once the chain lost them, it stays without them.
+								for _, name := range redirectCredentials {
+									req.Header.Del(name)
+								}
+							} else if sameChainHostname(via, parsed) {
+								// net/http reads a Location without a host as a
+								// different host and drops the credentials, and the
+								// hop is then written back to the host that sent the
+								// page: when the whole chain stayed on one host, the
+								// credentials of the first request are put back
+								for _, name := range redirectCredentials {
+									if req.Header.Get(name) == "" {
+										if value := via[0].Header.Get(name); value != "" {
+											req.Header.Set(name, value)
+										}
+									}
+								}
+							} else if !sameHostname(resolvedURL, parsed) {
+								for _, name := range redirectCredentials {
+									req.Header.Del(name)
+								}
+							}
+						}
+					}
+				}
+			}
 			// A redirect to a host that is out of scope is not followed: the
 			// request would reach a host the user excluded, and its body would
 			// be reported as the page of the in-scope URL. The redirect response
@@ -125,6 +237,9 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if pageBudget != nil && !pageBudget() {
 				return http.ErrUseLastResponse
 			}
+			// the original request was already sent, so a failure before this
+			// hop's request reaches the server must not replay a submission
+			markRequestRedirected(req.Context())
 			depth, ok := req.Context().Value(navigation.Depth{}).(int)
 			if !ok {
 				depth = 2
