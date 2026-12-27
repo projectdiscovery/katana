@@ -1834,11 +1834,14 @@ func TestBodyParsersResolveAgainstBaseHref(t *testing.T) {
 		"javascript base":          {`<base href="javascript:void(0)">`, "app.js", "https://example.com/dir/app.js"},
 		"data base":                {`<base href="data:text/html,x">`, "app.js", "https://example.com/dir/app.js"},
 		"mailto base":              {`<base href="mailto:a@b.c">`, "app.js", "https://example.com/dir/app.js"},
-		"hostless base":            {`<base href="https:///path/">`, "app.js", "https://example.com/dir/app.js"},
-		"port-only base":           {`<base href="https://:443/">`, "app.js", "https://example.com/dir/app.js"},
-		"unusable first base":      {`<base href="javascript:void(0)"><base href="https://cdn.example.com/assets/">`, "app.js", "https://example.com/dir/app.js"},
-		"base without href first":  {`<base target="_top"><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
-		"template base skipped":    {`<template><base href="https://inert.example.com/"></template><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		// a browser reads a run of slashes after a scheme as the two that name a
+		// host, so this base names the host path; the port-only base below is the
+		// one with no host to use
+		"base naming a host with extra slashes": {`<base href="https:///path/">`, "app.js", "https://path/app.js"},
+		"port-only base":                        {`<base href="https://:443/">`, "app.js", "https://example.com/dir/app.js"},
+		"unusable first base":                   {`<base href="javascript:void(0)"><base href="https://cdn.example.com/assets/">`, "app.js", "https://example.com/dir/app.js"},
+		"base without href first":               {`<base target="_top"><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		"template base skipped":                 {`<template><base href="https://inert.example.com/"></template><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

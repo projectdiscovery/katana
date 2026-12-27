@@ -92,7 +92,20 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	return true, nil
 }
 
-// validateURL checks whether the given URL matches the configured inScope and outOfScope patterns.
+// defaultPort returns the port a scheme uses when the URL writes none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	case "ftp":
+		return "21"
+	}
+	return ""
+}
+
+// validateURL checks whether the given spellings of a URL match the configured inScope and outOfScope patterns.
 // It returns true if the URL is allowed (matches inScope and doesn't match outOfScope),
 // false if rejected, and an error if pattern matching fails.
 // When both inScope and outOfScope are empty, it returns true with no error.
@@ -101,6 +114,15 @@ func (m *Manager) validateURL(u *url.URL) (bool, error) {
 	// host in ASCII, or the other way round: the rules are asked about the url
 	// in each spelling of its host
 	candidates := urlSpellings(u)
+	// a rule can name the port the URL leaves out, and the request goes to that
+	// port: match the URL with the scheme's default port as well
+	if u.Port() == "" && u.Hostname() != "" {
+		if port := defaultPort(u.Scheme); port != "" {
+			withPort := *u
+			withPort.Host = net.JoinHostPort(u.Hostname(), port)
+			candidates = append(candidates, urlSpellings(&withPort)...)
+		}
+	}
 	for _, item := range m.outOfScope {
 		for _, candidate := range candidates {
 			if item.MatchString(candidate) {

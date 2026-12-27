@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -365,6 +366,21 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			return false
 		}
 	}
+	// a rule can name the port the url leaves out, and the request goes to that
+	// port: the host is asked about with the scheme's default port too
+	if u.Port() == "" {
+		if port := defaultPort(u.Scheme); port != "" {
+			withPort := net.JoinHostPort(hostname, port)
+			if !np.Validate(withPort) {
+				return false
+			}
+			for _, rx := range np.DenyRules {
+				if rx.MatchString(withPort) {
+					return false
+				}
+			}
+		}
+	}
 	return true
 }
 
@@ -376,6 +392,19 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
 	return err == nil && scopeValidated
+}
+
+// defaultPort returns the port a scheme uses when the url writes none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	case "ftp":
+		return "21"
+	}
+	return ""
 }
 
 // Output writes a crawl result to the configured output writer.
@@ -876,6 +905,26 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
+// canonicalSeedURL returns raw with the canonical spelling of its host, and raw
+// itself when the host is already written that way or the URL cannot be read.
+// The path, the query and the fragment are left exactly as the user wrote them.
+func canonicalSeedURL(raw string) string {
+	canonical := navigation.CanonicalURL(raw)
+	if canonical == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	canonicalParsed, err := url.Parse(canonical)
+	if err != nil || canonicalParsed.Host == "" || parsed.Host == canonicalParsed.Host {
+		return raw
+	}
+	parsed.Host = canonicalParsed.Host
+	return parsed.String()
+}
+
 // seedAllowed reports whether the network policy accepts a seed, which is the
 // only rule that decides whether its known files are read. The scope is not
 // consulted: the seed is the url the caller named, so it is crawled whether or
@@ -908,6 +957,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel context.CancelFunc
 	)
 
+	// the seed is requested in the canonical form of its host: net/http decides
+	// which headers a redirect carries by comparing the first request's host
+	// with the destination as text, and every hop this client resolves is
+	// written in that canonical form, so the seed has to carry it too. The
+	// session is still tracked under the spelling the caller passed, which is
+	// the one its checkpoint and in-flight bookkeeping use.
+	seed := URL
+	URL = canonicalSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not parse root URL")
@@ -918,8 +975,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.trackSession(URL, queue)
-	resumeState := s.takeResumeState(URL)
+	s.trackSession(seed, queue)
+	resumeState := s.takeResumeState(seed)
 	if resumeState != nil {
 		s.setSessionResumed(queue, resumeState)
 		s.restoreSeed(queue, resumeState)
@@ -1080,17 +1137,30 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	if location == "" || resp.Request == nil {
 		return found, nil, ""
 	}
-	next, err := resp.Request.URL.Parse(location)
+	resolved := navigation.ResolveReference(resp.Request.URL, location)
+	if resolved == "" {
+		return found, nil, ""
+	}
+	next, err := url.Parse(resolved)
 	if err != nil || (inScope != nil && !inScope(next)) {
 		return found, nil, ""
 	}
-	next.Fragment = ""
+	// the key is the URL the client asks for as it serializes it, which is what
+	// reportFollowedRedirects looks up: a host that is not ASCII is written
+	// escaped there, while the resolved form keeps the name as it was read
 	key = next.String()
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		method := nr.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		// a request that is not the followed GET is a request of its own: a form
+		// the redirect body posts to the same URL is submitted, not suppressed
+		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) ||
+			len(nr.CustomFields) > 0 || !strings.EqualFold(method, http.MethodGet) {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr

@@ -266,6 +266,44 @@ func TestValidateRootWithoutDomainName(t *testing.T) {
 	}
 }
 
+func TestValidateMatchesTheDefaultPort(t *testing.T) {
+	tests := []struct {
+		name       string
+		inScope    []string
+		outOfScope []string
+		target     string
+		want       bool
+	}{
+		{"out-of-scope https default port rejects portless url", nil, []string{`example\.com:443`}, "https://example.com/a", false},
+		{"out-of-scope http default port rejects portless url", nil, []string{`example\.com:80`}, "http://example.com/a", false},
+		{"in-scope https default port accepts portless url", []string{`example\.com:443`}, nil, "https://example.com/a", true},
+		{"in-scope http default port accepts portless url", []string{`example\.com:80`}, nil, "http://example.com/a", true},
+		{"in-scope https default port does not match http", []string{`example\.com:443`}, nil, "http://example.com/a", false},
+		{"out-of-scope https default port does not match http", nil, []string{`example\.com:443`}, "http://example.com/a", true},
+		{"in-scope written spelling still rejected by out-of-scope default port", []string{`example\.com`}, []string{`example\.com:443`}, "https://example.com/a", false},
+		{"in-scope default port accepts url with other out-of-scope written rule", []string{`example\.com:443`}, []string{`example\.com/login`}, "https://example.com/a", true},
+		{"out-of-scope written spelling still wins with in-scope default port", []string{`example\.com:443`}, []string{`example\.com/login`}, "https://example.com/login", false},
+		{"ipv6 in-scope https default port", []string{`\[2001:db8::1\]:443`}, nil, "https://[2001:db8::1]/a", true},
+		{"ipv6 out-of-scope http default port", nil, []string{`\[2001:db8::1\]:80`}, "http://[2001:db8::1]/a", false},
+		{"url with another port does not get default port", []string{`example\.com:443`}, nil, "https://example.com:8443/a", false},
+		{"url with another port matches its own port", []string{`example\.com:8443`}, nil, "https://example.com:8443/a", true},
+		{"url with another port is not rejected by out-of-scope default port", []string{`example\.com`}, []string{`example\.com:443`}, "https://example.com:8443/a", true},
+		{"explicit default port matches rule", []string{`example\.com:443`}, nil, "https://example.com:443/a", true},
+		{"ftp default port matches rule", []string{`example\.com:21`}, nil, "ftp://example.com/a", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, err := NewManager(tt.inScope, tt.outOfScope, "", true)
+			require.NoError(t, err)
+			target, err := url.Parse(tt.target)
+			require.NoError(t, err)
+			got, err := manager.Validate(target, "example.com")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestValidateCustomFieldScopeNoFallthrough(t *testing.T) {
 	tests := []struct {
 		name       string
