@@ -1,9 +1,11 @@
 package runner
 
 import (
-	"strings"
+	"regexp"
 	"testing"
 
+	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/networkpolicy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,14 +58,26 @@ func TestDedupeTargetsCollapsesAnInternationalizedHost(t *testing.T) {
 }
 
 // an exclusion written in the host's own script still holds after the target is
-// normalized, and one written in ASCII holds for a target given in its own script
+// normalized, and one written in ASCII holds for a target given in its own
+// script: each rule names only the spelling the target does not use
 func TestDedupeTargetsAsksThePolicyAboutBothSpellings(t *testing.T) {
-	excluded := func(target string) bool {
-		return !strings.Contains(target, "例子") && !strings.Contains(target, "xn--fsqu00a")
+	asciiOnly := &networkpolicy.NetworkPolicy{DenyRules: map[string]*regexp.Regexp{
+		"ascii": regexp.MustCompile(`xn--fsqu00a\.xn--fiqs8s`),
+	}}
+	ownScriptOnly := &networkpolicy.NetworkPolicy{DenyRules: map[string]*regexp.Regexp{
+		"own": regexp.MustCompile(`例子\.中国`),
+	}}
+	allowed := func(policy *networkpolicy.NetworkPolicy) func(string) bool {
+		return func(target string) bool {
+			return policy.Validate(target) && common.ValidateNetworkPolicy(policy, addSchemeIfNotExists(target))
+		}
 	}
-	targets := dedupeTargets([]string{"https://例子.中国/x", "example.com/y"}, excluded)
+
+	// a target in its own script, excluded by a rule written in ASCII
+	targets := dedupeTargets([]string{"https://例子.中国/x", "example.com/y"}, allowed(asciiOnly))
 	require.Equal(t, []string{"https://example.com/y"}, targets)
 
-	targets = dedupeTargets([]string{"https://xn--fsqu00a.xn--fiqs8s/x", "example.com/y"}, excluded)
+	// a target in ASCII, excluded by a rule written in its own script
+	targets = dedupeTargets([]string{"https://xn--fsqu00a.xn--fiqs8s/x", "example.com/y"}, allowed(ownScriptOnly))
 	require.Equal(t, []string{"https://example.com/y"}, targets)
 }
