@@ -354,6 +354,50 @@ func TestClassifyEndpointTags_FunctionalSignals(t *testing.T) {
 			want: []string{TagLogin, TagRegister},
 		},
 		{
+			name: "template-contained base element is ignored and does not suppress login (body)",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<html><head><template><base href="/register/"></template></head><body><form action="session"><input type="password" name="pw"></form></body></html>`,
+				},
+			},
+			want: []string{TagLogin},
+		},
+		{
+			name: "template-contained base element is ignored and does not suppress login (reader)",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Reader:  docFromHTML(t, `<html><head><template><base href="/register/"></template></head><body><form action="session"><input type="password" name="pw"></form></body></html>`),
+				},
+			},
+			want: []string{TagLogin},
+		},
+		{
+			name: "GET query.json with GraphQL response and kb-endpoints keeps api and graphql",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/query.json"},
+				Response: &navigation.Response{
+					Headers:       navigation.Headers{"Content-Type": "application/graphql-response+json"},
+					KnowledgeBase: map[string]any{"endpoints": map[string]any{"class": "graphql"}},
+				},
+			},
+			want: []string{TagAPI, TagGraphQL},
+		},
+		{
+			name: "explicit application/graphql content-type still tags even with static-looking suffix",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/endpoint.js",
+					Headers: map[string]string{"Content-Type": "application/graphql"},
+				},
+			},
+			want: []string{TagAPI, TagGraphQL},
+		},
+		{
 			name: "ssrf candidate via url query param with remote URL",
 			result: &Result{
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/render?url=https://cdn.example.com/page"},
@@ -482,6 +526,28 @@ func TestClassifyEndpointTags_FalsePositiveGuards(t *testing.T) {
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/wp-content/uploads/2026/05/player.js"},
 			},
 			want: nil,
+		},
+		{
+			name: "static js under graphql path with kb-endpoints path-derived class is not tagged graphql or api",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/graphql/client.js"},
+				Response: &navigation.Response{
+					Headers:       navigation.Headers{"Content-Type": "text/javascript"},
+					KnowledgeBase: map[string]any{"endpoints": map[string]any{"class": "graphql"}},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "unusable javascript base href falls back to docURL and preserves self-posting register guard",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<html><head><base href="javascript:alert(1)"></head><body><form action="#"><input type="password" name="pw"></form></body></html>`,
+				},
+			},
+			want: []string{TagRegister},
 		},
 		{
 			name: "ordinary snake_case word user_settings is not idor-candidate",

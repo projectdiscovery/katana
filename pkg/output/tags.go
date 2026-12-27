@@ -366,25 +366,25 @@ func anyValueLooksLikeRemoteURL(vals []string) bool {
 }
 
 func isGraphQLEndpoint(segments []string, ext, method, reqCT, respCT, reqBody string, resp *navigation.Response) bool {
+	if containsLower(reqCT, "application/graphql") || containsLower(respCT, "application/graphql") {
+		return true
+	}
+	if method == http.MethodPost && isGraphQLJSONBody(reqBody) {
+		return true
+	}
 	if !isStaticAssetExt(ext) {
 		for _, seg := range segments {
 			if _, ok := graphqlSegments[seg]; ok {
 				return true
 			}
 		}
-	}
-	if containsLower(reqCT, "application/graphql") || containsLower(respCT, "application/graphql") {
-		return true
-	}
-	if resp != nil && resp.KnowledgeBase != nil {
-		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
-			if class, ok := ep["class"].(string); ok && strings.EqualFold(class, "graphql") {
-				return true
+		if resp != nil && resp.KnowledgeBase != nil {
+			if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
+				if class, ok := ep["class"].(string); ok && strings.EqualFold(class, "graphql") {
+					return true
+				}
 			}
 		}
-	}
-	if method == http.MethodPost && isGraphQLJSONBody(reqBody) {
-		return true
 	}
 	return false
 }
@@ -418,7 +418,8 @@ func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction str
 	if soapAction != "" || ext == ".asmx" || ext == ".svc" || ext == ".wsdl" {
 		return true
 	}
-	if containsLower(reqCT, "soap+xml") || containsLower(respCT, "soap+xml") {
+	if containsLower(reqCT, "soap+xml") || containsLower(respCT, "soap+xml") ||
+		containsLower(reqCT, "application/graphql") || containsLower(respCT, "application/graphql") {
 		return true
 	}
 	if !isStaticAssetExt(ext) {
@@ -427,19 +428,20 @@ func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction str
 				return true
 			}
 		}
-	}
-	// Ignore static GET .json and .xml files (such as /manifest.json or
-	// /sitemap.xml) when the path has no API namespace segment.
-	if (method == "" || method == http.MethodGet) && (ext == ".json" || ext == ".xml") {
-		return false
-	}
-	if resp != nil && resp.KnowledgeBase != nil {
-		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
-			if class, ok := ep["class"].(string); ok &&
-				(strings.EqualFold(class, "graphql") || strings.EqualFold(class, "soap")) {
-				return true
+		if resp != nil && resp.KnowledgeBase != nil {
+			if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
+				if class, ok := ep["class"].(string); ok &&
+					(strings.EqualFold(class, "graphql") || strings.EqualFold(class, "soap")) {
+					return true
+				}
 			}
 		}
+	}
+	// Ignore static GET .json and .xml files (such as /manifest.json or
+	// /sitemap.xml) when the path has no API namespace segment or explicit
+	// GraphQL/SOAP classification.
+	if (method == "" || method == http.MethodGet) && (ext == ".json" || ext == ".xml") {
+		return false
 	}
 	if isStaticAssetExt(ext) {
 		return false
@@ -760,9 +762,16 @@ func resolveDocumentBaseURL(resp *navigation.Response, docURL *url.URL) *url.URL
 	}
 	var baseHref string
 	if resp.Reader != nil {
-		if href, exists := resp.Reader.Find("base[href]").First().Attr("href"); exists {
-			baseHref = strings.TrimSpace(href)
-		}
+		resp.Reader.Find("base[href]").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+			if s.Get(0).Namespace != "" || s.ParentsFiltered("template").Length() > 0 {
+				return true
+			}
+			if href, exists := s.Attr("href"); exists {
+				baseHref = strings.TrimSpace(href)
+				return false
+			}
+			return true
+		})
 	} else if resp.Body != "" {
 		body := resp.Body
 		if len(body) > maxHTMLTagScanBytes {
@@ -775,22 +784,48 @@ func resolveDocumentBaseURL(resp *navigation.Response, docURL *url.URL) *url.URL
 	if baseHref == "" {
 		return docURL
 	}
-	if resolved, err := docURL.Parse(baseHref); err == nil {
-		return resolved
+	resolved, err := docURL.Parse(baseHref)
+	if err != nil || resolved.Hostname() == "" ||
+		(!strings.EqualFold(resolved.Scheme, "http") && !strings.EqualFold(resolved.Scheme, "https")) {
+		return docURL
 	}
-	return docURL
+	return resolved
 }
 
 func extractFirstBaseHref(body string) string {
 	z := html.NewTokenizer(strings.NewReader(body))
+	templateDepth := 0
+	foreignDepth := 0
 	for {
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
 			return ""
-		case html.StartTagToken, html.SelfClosingTagToken:
+		case html.StartTagToken:
 			tn, hasAttr := z.TagName()
-			if !strings.EqualFold(string(tn), "base") || !hasAttr {
+			tag := strings.ToLower(string(tn))
+			switch tag {
+			case "template":
+				templateDepth++
+			case "svg", "math":
+				foreignDepth++
+			case "base":
+				if templateDepth > 0 || foreignDepth > 0 || !hasAttr {
+					continue
+				}
+				for {
+					k, v, more := z.TagAttr()
+					if strings.EqualFold(string(k), "href") {
+						return strings.TrimSpace(string(v))
+					}
+					if !more {
+						break
+					}
+				}
+			}
+		case html.SelfClosingTagToken:
+			tn, hasAttr := z.TagName()
+			if templateDepth > 0 || foreignDepth > 0 || !hasAttr || !strings.EqualFold(string(tn), "base") {
 				continue
 			}
 			for {
@@ -800,6 +835,19 @@ func extractFirstBaseHref(body string) string {
 				}
 				if !more {
 					break
+				}
+			}
+		case html.EndTagToken:
+			tn, _ := z.TagName()
+			tag := strings.ToLower(string(tn))
+			switch tag {
+			case "template":
+				if templateDepth > 0 {
+					templateDepth--
+				}
+			case "svg", "math":
+				if foreignDepth > 0 {
+					foreignDepth--
 				}
 			}
 		}
