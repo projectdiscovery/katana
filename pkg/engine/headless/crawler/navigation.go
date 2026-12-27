@@ -80,7 +80,11 @@ func firstSubmitControl(form *types.HTMLForm) *types.HTMLElement {
 		return nil
 	}
 	for _, field := range form.Elements {
-		if field == nil || field.XPath == "" || field.Disabled || field.Type != "submit" {
+		// a control that is disabled when the form is collected can be enabled by
+		// the fill, and it is then the control the click goes to, so the first
+		// submit control in document order is the one that decides the target
+		// whether or not it is disabled now
+		if field == nil || field.XPath == "" || field.Type != "submit" {
 			continue
 		}
 		if field.TagName == "INPUT" || field.TagName == "BUTTON" {

@@ -30,3 +30,19 @@ func TestFormControlIsFillable(t *testing.T) {
 		})
 	}
 }
+
+// A submit control that is disabled when the form is collected still decides
+// where the form goes: the fill can enable it, and the click then goes to it.
+// The navigation gate reads the same control to decide whether to charge the
+// submission to the rate limit and the -mdp budget.
+func TestFirstSubmitControlKeepsADisabledControl(t *testing.T) {
+	form := &types.HTMLForm{Elements: []*types.HTMLElement{
+		{TagName: "INPUT", Type: "text", XPath: `//form/input[1]`},
+		{TagName: "BUTTON", Type: "submit", Disabled: true, XPath: `//form/button[1]`},
+		{TagName: "BUTTON", Type: "submit", XPath: `//form/button[2]`},
+	}}
+
+	submit := firstSubmitControl(form)
+	require.NotNil(t, submit)
+	require.Equal(t, `//form/button[1]`, submit.XPath, "the first submit control decides the target, disabled or not")
+}
