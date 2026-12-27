@@ -845,6 +845,19 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
+// seedAllowed reports whether the network policy accepts a seed, which is the
+// only rule that decides whether its known files are read. The scope is not
+// consulted: the seed is the url the caller named, so it is crawled whether or
+// not -cs matches it, and reading its known files is part of crawling it. A
+// regex such as -cs login would otherwise lose robots.txt and every in-scope
+// entry it names, with nothing said about it.
+func (s *Shared) seedAllowed(seed *url.URL) bool {
+	if s.Options.NetworkPolicy == nil {
+		return true
+	}
+	return ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String())
+}
+
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
 //  1. Parses the target URL and extracts the hostname
@@ -887,7 +900,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		s.markVisited(queue, s.uniqueKey(root))
 	}
 
-	if s.KnownFiles != nil && resumeState == nil {
+	// a seed the network policy denies is not asked for its known files: the
+	// probe is a request of the crawl's own making, and the seed is only here
+	// because a library caller named it, which the CLI would have filtered out.
+	// The scope is not part of this check: robots.txt and the entries it names
+	// belong to the seed whatever the crawl's scope is, so a crawl scoped to the
+	// login path still reads them
+	if s.KnownFiles != nil && resumeState == nil && s.seedAllowed(parsed.URL) {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
