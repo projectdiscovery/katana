@@ -325,7 +325,7 @@ func queryNamesAction(query string) bool {
 			// "?pay" names the payment, and "?checkout=" is the empty filter of
 			// a search form: a value that is there and empty is not the action
 			trimmed := strings.ToLower(strings.TrimSpace(value))
-			if _, on := trueValues[trimmed]; on && !(hasValue && trimmed == "") {
+			if _, on := trueValues[trimmed]; on && (!hasValue || trimmed != "") {
 				return true
 			}
 			continue
