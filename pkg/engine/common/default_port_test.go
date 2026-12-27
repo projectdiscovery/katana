@@ -30,3 +30,14 @@ func TestValidateScopeMatchesTheDefaultPort(t *testing.T) {
 	require.True(t, shared.ValidateScope("https://example.com/a", "example.com"))
 	require.False(t, shared.ValidateScope("http://example.com/a", "example.com"))
 }
+
+// an exclusion that matched the url as written is not undone by the retry with
+// the default port written out
+func TestValidateScopeKeepsAnExclusion(t *testing.T) {
+	scopeManager, err := scope.NewManager(nil, []string{`example\.com/logout`}, "", false)
+	require.NoError(t, err)
+	shared := &Shared{Options: &types.CrawlerOptions{ScopeManager: scopeManager}}
+
+	require.False(t, shared.ValidateScope("https://example.com/logout", "example.com"))
+	require.True(t, shared.ValidateScope("https://example.com/account", "example.com"))
+}

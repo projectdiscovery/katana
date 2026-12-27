@@ -59,11 +59,6 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // hop after net/http has made that decision.
 var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
 
-// sameHostname reports whether two URLs name the same host, whatever the case.
-// sameHostname reports whether two URLs name the same host. An address is
-// compared as an address: net/http resolves a hop against the host as it was
-// written, and the canonical form of an IPv6 literal is compressed, so the two
-// spellings of one address are one host.
 // sameChainHostname reports whether every hop of the chain names the same host
 // as u.
 func sameChainHostname(via []*http.Request, u *url.URL) bool {
@@ -75,6 +70,10 @@ func sameChainHostname(via []*http.Request, u *url.URL) bool {
 	return true
 }
 
+// sameHostname reports whether two URLs name the same host. An address is
+// compared as an address: net/http resolves a hop against the host as it was
+// written, and the canonical form of an IPv6 literal is compressed, so the two
+// spellings of one address are one host.
 func sameHostname(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
@@ -162,10 +161,7 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							// there.
 							resolvedURL := req.URL
 							req.URL = parsed
-							if sameHostname(resolvedURL, parsed) {
-								// net/http's own reading of the Location already
-								// decided this hop's headers
-							} else if sameChainHostname(via, parsed) {
+							if sameChainHostname(via, parsed) {
 								// net/http reads a Location without a host as a
 								// different host and drops the credentials, and the
 								// hop is then written back to the host that sent the
@@ -178,7 +174,7 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 										}
 									}
 								}
-							} else {
+							} else if !sameHostname(resolvedURL, parsed) {
 								for _, name := range redirectCredentials {
 									req.Header.Del(name)
 								}

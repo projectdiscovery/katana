@@ -339,4 +339,16 @@ func TestRedirectRestoresCredentialsWhenTheChainStayedOnOneHost(t *testing.T) {
 	require.Equal(t, "https://example.com/account", req.URL.String())
 	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
 	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+
+	// net/http keeps stripping for the rest of the chain, so the next hop on
+	// the same host is restored the same way
+	next := &http.Request{
+		URL:      mustParseURL(t, "https://example.com/account/home"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"/account/home"}}},
+	}
+	require.NoError(t, client.HTTPClient.CheckRedirect(next, []*http.Request{first, req}))
+	require.Equal(t, "https://example.com/account/home", next.URL.String())
+	require.Equal(t, "Bearer secret", next.Header.Get("Authorization"))
+	require.Equal(t, "session=1", next.Header.Get("Cookie"))
 }

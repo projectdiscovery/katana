@@ -89,6 +89,18 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	return true, nil
 }
 
+// MatchesOutOfScope reports whether an exclusion rule matches the url as it was
+// written, which is what decides that a url is out of scope before any other
+// reading of it is tried.
+func (m *Manager) MatchesOutOfScope(u *url.URL) bool {
+	for _, item := range m.outOfScope {
+		if item.MatchString(u.String()) {
+			return true
+		}
+	}
+	return false
+}
+
 // validateURL checks whether the given URL matches the configured inScope and outOfScope patterns.
 // It returns true if the URL is allowed (matches inScope and doesn't match outOfScope),
 // false if rejected, and an error if pattern matching fails.

@@ -375,8 +375,9 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	}
 	// an in-scope rule can name the port the url leaves out, and the request
 	// goes to that port: the url is asked about with the default port written
-	// out as well
-	if parsed.Port() == "" {
+	// out as well. An exclusion that matched the url as written is not retried:
+	// the retry would read the exclusion as a miss and let the url through.
+	if parsed.Port() == "" && !s.Options.ScopeManager.MatchesOutOfScope(parsed.URL) {
 		if port := defaultPort(parsed.Scheme); port != "" {
 			withPort := *parsed.URL
 			withPort.Host = net.JoinHostPort(parsed.Hostname(), port)
