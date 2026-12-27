@@ -43,3 +43,30 @@ func TestWaitForNavigationChargesAFormWhoseSubmitTheFillEnables(t *testing.T) {
 	}
 	require.True(t, crawler.refusesAction(destructive), "a destructive control the fill enables is refused")
 }
+
+// A formaction the fill adds to the newly enabled submit control decides its
+// target, not the stale snapshot or the destructive form action behind it.
+func TestLiveSubmitControlUsesItsCurrentFormaction(t *testing.T) {
+	form := &types.HTMLForm{Action: "https://example.com/delete"}
+	stale := &types.HTMLElement{TagName: "BUTTON", Type: "submit", TextContent: "Search", XPath: "//form/button[1]"}
+	require.True(t, isDestructiveForm(form, stale), "the collected snapshot falls back to the destructive form action")
+
+	live := &types.HTMLElement{
+		TagName:     "BUTTON",
+		Type:        "submit",
+		TextContent: "Search",
+		XPath:       "//form/button[1]",
+		Attributes:  map[string]string{"formaction": "https://example.com/search"},
+	}
+	require.False(t, liveSubmitIsDestructive(live), "the live safe formaction decides")
+
+	destructive := &types.HTMLElement{
+		TagName:     "BUTTON",
+		Type:        "submit",
+		TextContent: "Search",
+		XPath:       "//form/button[1]",
+		Attributes:  map[string]string{"formaction": "https://example.com/delete"},
+	}
+	require.True(t, liveSubmitIsDestructive(destructive), "a live destructive formaction is refused")
+	require.True(t, liveSubmitIsDestructive(nil), "a missing live control is not clicked")
+}

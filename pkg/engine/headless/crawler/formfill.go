@@ -191,10 +191,14 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	submitButton = nil
 	if submit, hasSubmit := c.pickSubmitControlWithin(submitCandidates, submitControlWait); hasSubmit {
 		submitButton = submit.element
-		// a control the fill enabled was not judged before the fill
-		if !c.options.AllowDestructiveActions && isDestructiveForm(form, submit.field) {
-			c.logger.Debug("Skipping form whose enabled submit control looks destructive", slog.String("xpath", form.XPath))
-			return nil
+		// a control the fill enabled or changed was not judged before the
+		// fill, so its live label and target decide now
+		if !c.options.AllowDestructiveActions {
+			live, err := page.GetElementFromXpath(submit.field.XPath)
+			if err != nil || liveSubmitIsDestructive(live) {
+				c.logger.Debug("Skipping form whose enabled submit control looks destructive", slog.String("xpath", form.XPath))
+				return nil
+			}
 		}
 	}
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
@@ -562,4 +566,11 @@ func formControlIsFillable(field *types.HTMLElement) bool {
 		}
 	}
 	return true
+}
+
+// liveSubmitIsDestructive reports whether the submit control read after filling
+// looks destructive. A missing live control is taken as destructive, and the
+// live attributes decide instead of the collected snapshot.
+func liveSubmitIsDestructive(live *types.HTMLElement) bool {
+	return live == nil || live.TagName == "" || isDestructiveElement(live)
 }

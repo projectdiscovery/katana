@@ -254,3 +254,20 @@ func TestFormFillRefusesADestructiveButtonTheFillEnabled(t *testing.T) {
 	_, hits := site.submitted()
 	require.Zero(t, hits, "a destructive control is not clicked once the fill enables it")
 }
+
+// A formaction the fill adds to the newly enabled submit control decides the
+// target, so a safe live target is submitted even when the form action is
+// destructive.
+func TestFormFillSubmitsThroughAButtonTheFillGaveASafeTarget(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/delete" method="post">
+			<input type="text" name="city" oninput="const b = document.getElementById('go'); b.disabled = false; b.setAttribute('formaction', '/search');">
+			<button type="submit" id="go" disabled>Search</button>
+			<button type="submit" formaction="/search">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Equal(t, "/search", site.submittedPath(), "the live formaction on the enabled button decides the target")
+}
