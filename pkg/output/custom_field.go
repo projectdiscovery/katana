@@ -107,7 +107,13 @@ func parseCustomFieldName(filePath string) error {
 		}
 		// check custom field name is pre-defined or not
 		if sliceutil.Contains(FieldNames, item.Name) {
-			return errkit.Newf("customfield: could not register custom field. \"%s\" already pre-defined field", item.Name)
+			if item.Name == "tags" {
+				// Preserve backwards compatibility for users who already defined
+				// a custom field named "tags" in field-config.yaml.
+				gologger.Warning().Msgf("customfield: custom field %q shadows built-in endpoint tags field; custom field will take precedence", item.Name)
+			} else {
+				return errkit.Newf("customfield: could not register custom field. \"%s\" already pre-defined field", item.Name)
+			}
 		}
 		// check custom field name should be unique
 		if _, ok := passedCustomFieldMap[item.Name]; ok {

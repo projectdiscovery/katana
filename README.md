@@ -165,6 +165,7 @@ CONFIGURATION:
    -kb-secrets                   enable secrets extractor in the knowledge base
    -kb-validate-secrets          validate detected secrets against their provider (sends live API calls)
    -kb-endpoints                 enable endpoints extractor (classifies REST/GraphQL/SOAP/XHR requests)
+   -te, -tag-endpoints           tag endpoints by function in output (e.g. login, upload, graphql, idor-candidate; required for tags output unless -mt/-ft is set)
    -mdp, -max-domain-pages int   maximum number of pages to crawl per domain, counting each redirect followed during standard HTTP crawl requests (default unlimited)
    -sp, -stale-pages int         stop crawling after this many consecutive pages add no new path, parameter or form (standard and hybrid engines, default off)
 
@@ -218,8 +219,8 @@ SCOPE:
 FILTER:
    -mr, -match-regex string[]             regex or list of regex to match on output url (cli, file)
    -fr, -filter-regex string[]            regex or list of regex to filter on output url (cli, file)
-   -f, -field string                      field to display in output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir) (Deprecated: use -output-template instead)
-   -sf, -store-field string               field to store in per-host output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir)
+   -f, -field string                      field to display in output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir,tags) (Deprecated: use -output-template instead)
+   -sf, -store-field string               field to store in per-host output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir,tags)
    -em, -extension-match string[]         match output for given extension (eg, -em php,html,js,none)
    -ef, -extension-filter string[]        filter output for given extension (eg, -ef png,css)
    -ndef, -no-default-ext-filter bool     remove default extensions from the filter list
@@ -227,6 +228,8 @@ FILTER:
    -fdc, -filter-condition string         filter response with dsl based condition
    -duf, -disable-unique-filter           disable duplicate content filtering
    -filter-page-type string[]      filter response with page type (e.g. error,captcha,parked)
+   -mt, -match-tag string[]        match results with endpoint function tag (e.g. login,upload,graphql,idor-candidate)
+   -ft, -filter-tag string[]       filter out results with endpoint function tag (e.g. login,upload)
 
 RATE-LIMIT:
    -c, -concurrency int          number of concurrent fetchers to use (default 10)
@@ -1177,14 +1180,37 @@ Flags:
 FILTER:
    -mr, -match-regex string[]             regex or list of regex to match on output url (cli, file)
    -fr, -filter-regex string[]            regex or list of regex to filter on output url (cli, file)
-   -f, -field string                      field to display in output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir)
-   -sf, -store-field string               field to store in per-host output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir)
+   -f, -field string                      field to display in output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir,tags)
+   -sf, -store-field string               field to store in per-host output (url,path,fqdn,rdn,rurl,qurl,qpath,file,ufile,key,value,kv,dir,udir,tags)
    -em, -extension-match string[]         match output for given extension (eg, -em php,html,js,none)
    -ef, -extension-filter string[]        filter output for given extension (eg, -ef png,css)
    -ndef, -no-default-ext-filter bool     remove default extensions from the filter list
    -mdc, -match-condition string          match response with dsl based condition
    -fdc, -filter-condition string         filter response with dsl based condition
    -duf, -disable-unique-filter           disable duplicate content filtering
+   -filter-page-type string[]             filter response with page type (e.g. error,captcha,parked)
+   -mt, -match-tag string[]               match results with endpoint function tag (e.g. login,upload,graphql,idor-candidate)
+   -ft, -filter-tag string[]              filter out results with endpoint function tag (e.g. login,upload)
+```
+
+### Endpoint Function Tagging
+
+Katana can classify discovered endpoints by function (`-te` / `-tag-endpoints`), include `tags` in JSONL / verbose / `-f tags` output, and match or filter results by tag (`-mt` / `-ft`):
+
+**Supported tags (15):**
+`admin`, `api`, `debug`, `download`, `graphql`, `idor-candidate`, `login`, `oauth`, `password-reset`, `payment`, `redirect-candidate`, `register`, `ssrf-candidate`, `upload`, `webhook`
+
+- Tag endpoints and emit JSONL with the `tags` field:
+```shell
+katana -u https://example.com -te -jsonl
+```
+- Match only login, upload, and IDOR-candidate endpoints (`-mt` / `-ft` enable tagging automatically):
+```shell
+katana -u https://example.com -mt login,upload,idor-candidate
+```
+- Exclude static/noisy endpoints or combine tags with DSL conditions (`-mdc` / `-fdc`):
+```shell
+katana -u https://example.com -te -mdc 'contains(tags, "api") && !contains(tags, "debug")'
 ```
 
 

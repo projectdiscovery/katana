@@ -2,6 +2,7 @@ package output
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -34,6 +35,52 @@ const (
 	TagWebhook           = "webhook"
 )
 
+// AllEndpointTags lists every supported endpoint function tag in sorted order.
+var AllEndpointTags = []string{
+	TagAdmin,
+	TagAPI,
+	TagDebug,
+	TagDownload,
+	TagGraphQL,
+	TagIDORCandidate,
+	TagLogin,
+	TagOAuth,
+	TagPasswordReset,
+	TagPayment,
+	TagRedirectCandidate,
+	TagRegister,
+	TagSSRFCandidate,
+	TagUpload,
+	TagWebhook,
+}
+
+// ValidateEndpointTags trims, normalizes, and validates user-supplied tag
+// filter values against AllEndpointTags. Empty entries are ignored.
+func ValidateEndpointTags(tags []string) ([]string, error) {
+	if len(tags) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(tags))
+	for _, raw := range tags {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		matched := ""
+		for _, valid := range AllEndpointTags {
+			if strings.EqualFold(t, valid) {
+				matched = valid
+				break
+			}
+		}
+		if matched == "" {
+			return nil, fmt.Errorf("unknown endpoint tag %q (valid tags: %s)", t, strings.Join(AllEndpointTags, ", "))
+		}
+		out = append(out, matched)
+	}
+	return out, nil
+}
+
 // maxHTMLTagScanBytes bounds fallback HTML tokenization when Response.Reader
 // is nil so multi-megabyte responses cannot stall output writing.
 const maxHTMLTagScanBytes = 256 * 1024
@@ -59,7 +106,7 @@ func ClassifyEndpointTags(result *Result) []string {
 	method := strings.ToUpper(strings.TrimSpace(result.Request.Method))
 	rawSegments := splitPathSegments(parsed.Path)
 	normSegments := normalizeSegments(rawSegments)
-	ext := strings.ToLower(path.Ext(parsed.Path))
+	ext := cleanPathExt(rawSegments)
 	query := parsed.Query()
 
 	reqCT := effectiveRequestHeaderValue(result, "Content-Type")
@@ -126,11 +173,21 @@ func splitPathSegments(rawPath string) []string {
 	parts := strings.Split(rawPath, "/")
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
+		if idx := strings.IndexByte(p, ';'); idx >= 0 {
+			p = p[:idx]
+		}
 		if p != "" {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func cleanPathExt(rawSegments []string) string {
+	if len(rawSegments) == 0 {
+		return ""
+	}
+	return strings.ToLower(path.Ext(rawSegments[len(rawSegments)-1]))
 }
 
 func normalizeSegments(raw []string) []string {
@@ -204,7 +261,8 @@ var (
 	}
 	debugSegments = map[string]struct{}{
 		"debug": {}, "actuator": {}, "pprof": {}, "phpinfo": {},
-		"swagger": {}, "swagger-ui": {}, "api-docs": {}, "graphiql": {},
+		"swagger": {}, "swagger-ui": {}, "swagger.json": {}, "swagger.yaml": {}, "swagger.yml": {},
+		"api-docs": {}, "graphiql": {},
 		"heapdump": {}, "threaddump": {}, "_profiler": {}, "elmah": {},
 		"metrics": {}, "healthz": {}, "readyz": {},
 	}
@@ -213,8 +271,9 @@ var (
 	}
 	apiNamespaceSegments = map[string]struct{}{
 		"api": {}, "rest": {}, "v1": {}, "v2": {}, "v3": {}, "v4": {},
-		"rpc": {}, "jsonrpc": {}, "openapi": {}, "swagger": {}, "api-docs": {},
-		"soap": {},
+		"rpc": {}, "jsonrpc": {}, "openapi": {}, "openapi.json": {}, "openapi.yaml": {}, "openapi.yml": {},
+		"swagger": {}, "swagger.json": {}, "swagger.yaml": {}, "swagger.yml": {},
+		"api-docs": {}, "soap": {},
 	}
 )
 
@@ -276,13 +335,14 @@ func classifyPathSegments(segments []string, ext string, add func(string)) {
 }
 
 var (
-	// Explicit redirect query parameters that almost always denote a redirect
-	// target regardless of whether the current sample value is a full URL.
+	// Explicit redirect query parameters (stored lowercased without '_' or '-')
+	// that almost always denote a redirect target regardless of whether the
+	// current sample value is a full URL.
 	strongRedirectParams = map[string]struct{}{
-		"redirect": {}, "redirect_uri": {}, "redirect_url": {}, "redirecturl": {},
-		"return_url": {}, "returnurl": {}, "return_to": {}, "returnto": {},
-		"next_url": {}, "nexturl": {}, "goto": {}, "redir": {},
-		"callback_url": {}, "success_url": {}, "cancel_url": {}, "continue_url": {},
+		"redirect": {}, "redirecturi": {}, "redirecturl": {}, "redirectto": {},
+		"returnurl": {}, "returnuri": {}, "returnto": {},
+		"nexturl": {}, "goto": {}, "redir": {},
+		"callbackurl": {}, "successurl": {}, "cancelurl": {}, "continueurl": {},
 	}
 	// Ambiguous parameters (e.g. ?next=2 for pagination, ?target=blank) that
 	// count as redirect candidates only when the value looks like a URL or path.
@@ -290,12 +350,13 @@ var (
 		"next": {}, "return": {}, "continue": {}, "dest": {},
 		"destination": {}, "forward": {}, "target": {}, "out": {},
 	}
-	// Explicit server-side fetch / remote URL parameters.
+	// Explicit server-side fetch / remote URL parameters (stored lowercased
+	// without '_' or '-' so snake_case, kebab-case, and camelCase all match).
 	strongSSRFParams = map[string]struct{}{
-		"webhook_url": {}, "proxy_url": {}, "fetch_url": {}, "import_url": {},
-		"preview_url": {}, "download_url": {}, "pdf_url": {}, "image_url": {},
-		"img_url": {}, "avatar_url": {}, "feed_url": {}, "source_url": {},
-		"endpoint_url": {}, "remote_url": {}, "file_url": {},
+		"webhookurl": {}, "proxyurl": {}, "fetchurl": {}, "importurl": {},
+		"previewurl": {}, "downloadurl": {}, "pdfurl": {}, "imageurl": {},
+		"imgurl": {}, "avatarurl": {}, "feedurl": {}, "sourceurl": {},
+		"endpointurl": {}, "remoteurl": {}, "fileurl": {},
 	}
 	// Generic URL/host parameters that count as SSRF candidates only when
 	// paired with a URL-like value.
@@ -306,6 +367,21 @@ var (
 	}
 )
 
+func normalizeParamKey(k string) string {
+	lower := strings.ToLower(k)
+	if !strings.ContainsAny(lower, "_-") {
+		return lower
+	}
+	var b strings.Builder
+	b.Grow(len(lower))
+	for i := 0; i < len(lower); i++ {
+		if lower[i] != '_' && lower[i] != '-' {
+			b.WriteByte(lower[i])
+		}
+	}
+	return b.String()
+}
+
 func classifyQueryParams(segments []string, query url.Values, add func(string)) {
 	if len(query) == 0 {
 		return
@@ -314,6 +390,7 @@ func classifyQueryParams(segments []string, query url.Values, add func(string)) 
 	var hasClientID, hasOAuthFlowParam bool
 	for k, vals := range query {
 		kl := strings.ToLower(k)
+		kn := normalizeParamKey(k)
 		if kl == "client_id" {
 			hasClientID = true
 		}
@@ -324,13 +401,13 @@ func classifyQueryParams(segments []string, query url.Values, add func(string)) 
 			add(TagOAuth)
 		}
 
-		if _, ok := strongRedirectParams[kl]; ok {
+		if _, ok := strongRedirectParams[kn]; ok {
 			add(TagRedirectCandidate)
 		} else if _, ok := weakRedirectParams[kl]; ok && anyValueLooksLikeRedirect(vals) {
 			add(TagRedirectCandidate)
 		}
 
-		if _, ok := strongSSRFParams[kl]; ok {
+		if _, ok := strongSSRFParams[kn]; ok {
 			add(TagSSRFCandidate)
 		} else if _, ok := weakSSRFParams[kl]; ok && anyValueLooksLikeRemoteURL(vals) {
 			add(TagSSRFCandidate)
@@ -404,14 +481,27 @@ func isGraphQLJSONBody(body string) bool {
 	if q == "" {
 		return false
 	}
+	// Real GraphQL operations always carry a selection set delimited by { ... }.
+	// Requiring matching braces avoids misclassifying ordinary JSON search
+	// payloads such as {"query": "query performance"} or {"query": "mutation testing"}.
+	openBrace := strings.IndexByte(q, '{')
+	closeBrace := strings.LastIndexByte(q, '}')
+	if openBrace < 0 || closeBrace <= openBrace {
+		return false
+	}
 	ql := strings.ToLower(q)
-	return strings.HasPrefix(ql, "query") ||
-		strings.HasPrefix(ql, "mutation") ||
-		strings.HasPrefix(ql, "subscription") ||
-		strings.HasPrefix(ql, "fragment") ||
-		strings.HasPrefix(ql, "{") ||
-		strings.Contains(ql, "__schema") ||
-		strings.Contains(ql, "__type")
+	if strings.HasPrefix(ql, "{") || strings.Contains(ql, "__schema") || strings.Contains(ql, "__type") {
+		return true
+	}
+	for _, kw := range []string{"query", "mutation", "subscription", "fragment"} {
+		if strings.HasPrefix(ql, kw) && len(ql) > len(kw) {
+			next := ql[len(kw)]
+			if next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == '{' || next == '(' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction string, resp *navigation.Response) bool {
@@ -584,8 +674,8 @@ func looksLikeObjectID(seg string) bool {
 	if seg == "" {
 		return false
 	}
-	// Pure numeric ID (1..18 digits).
-	if len(seg) <= 18 && isAllDigits(seg) {
+	// Pure numeric ID (1..20 digits, covering int64/uint64 and 19-digit snowflakes).
+	if len(seg) <= 20 && isAllDigits(seg) {
 		return true
 	}
 	// UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
@@ -747,8 +837,9 @@ func pageIsRegisterOrResetPath(u *url.URL) bool {
 		return false
 	}
 	var isRegOrReset bool
-	ext := strings.ToLower(path.Ext(u.Path))
-	classifyPathSegments(normalizeSegments(splitPathSegments(u.Path)), ext, func(tag string) {
+	rawSegs := splitPathSegments(u.Path)
+	ext := cleanPathExt(rawSegs)
+	classifyPathSegments(normalizeSegments(rawSegs), ext, func(tag string) {
 		if tag == TagRegister || tag == TagPasswordReset {
 			isRegOrReset = true
 		}
@@ -944,15 +1035,41 @@ func classifyDocumentForms(doc *goquery.Document, docURL, baseURL *url.URL, page
 		actionKind := classifyFormAction(action, baseURL, add)
 
 		pwCount := 0
-		form.Find("input").Each(func(_ int, sel *goquery.Selection) {
-			if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
-				pwCount++
-			}
-		})
+		if form.Children().Length() == 0 && isTableParent(form.Parent()) {
+			// HTML5 parsers foster-parent inputs when a <form> is opened directly
+			// inside <table>/<tr>, leaving the <form> element empty. Count password
+			// inputs in the closest enclosing table that have no <form> ancestor.
+			form.Closest("table").Find("input").Each(func(_ int, sel *goquery.Selection) {
+				if sel.ParentsFiltered("form").Length() > 0 {
+					return
+				}
+				if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
+					pwCount++
+				}
+			})
+		} else {
+			form.Find("input").Each(func(_ int, sel *goquery.Selection) {
+				if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
+					pwCount++
+				}
+			})
+		}
 		if isLoginPasswordForm(pwCount, action, actionKind, docURL, baseURL, pageSkipSelfPostLogin) {
 			add(TagLogin)
 		}
 	})
+}
+
+func isTableParent(parent *goquery.Selection) bool {
+	if parent == nil || parent.Length() == 0 {
+		return false
+	}
+	switch strings.ToLower(goquery.NodeName(parent)) {
+	case "table", "thead", "tbody", "tfoot", "tr":
+		return true
+	default:
+		return false
+	}
 }
 
 func classifyHTMLTokens(body string, docURL, baseURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {

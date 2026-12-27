@@ -696,10 +696,16 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		}
 	}
 
+	finalDocURL := request.URL
+	if info, infoErr := sessionPage.Timeout(timeout).Info(); infoErr == nil && info != nil && info.URL != "" {
+		finalDocURL = info.URL
+	}
+	parsedDocURL, _ := url.Parse(finalDocURL)
+
 	response.Body = body
 	response.BodyIsUTF8 = true
 	if response.Reader != nil {
-		response.Reader.Url, _ = url.Parse(request.URL)
+		response.Reader.Url = parsedDocURL
 		if c.Options.Options.FormExtraction {
 			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
 		}
@@ -709,6 +715,7 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	if err != nil {
 		return nil, errkit.Wrap(err, "hybrid: could not parse html")
 	}
+	response.Reader.Url = parsedDocURL
 
 	response.XhrRequests = xhrRequests
 

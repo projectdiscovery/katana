@@ -218,7 +218,11 @@ func formatField(output *Result, fields string) []fieldOutput {
 				}
 			}
 		case "tags":
-			if len(output.Tags) > 0 {
+			if hasCustomField("tags") {
+				for _, r := range output.Request.CustomFields["tags"] {
+					svalue = append(svalue, fieldOutput{field: "tags", value: r})
+				}
+			} else if len(output.Tags) > 0 {
 				svalue = append(svalue, fieldOutput{field: "tags", value: strings.Join(output.Tags, ",")})
 			}
 		default:
@@ -262,6 +266,9 @@ func getValueForField(output *Result, parsed *url.URL, hostname, rdn, rurl, fiel
 	case "udir":
 		return udirValue(parsed)
 	case "tags":
+		if hasCustomField("tags") {
+			return ""
+		}
 		return strings.Join(output.Tags, ",")
 	case "qpath":
 		if len(parsed.Query()) > 0 {

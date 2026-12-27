@@ -82,6 +82,15 @@ type StandardWriter struct {
 
 // New returns a new output writer instance
 func New(options Options) (Writer, error) {
+	matchTags, err := ValidateEndpointTags(options.MatchTags)
+	if err != nil {
+		return nil, errkit.Wrap(err, "output: invalid match-tag")
+	}
+	filterTags, err := ValidateEndpointTags(options.FilterTags)
+	if err != nil {
+		return nil, errkit.Wrap(err, "output: invalid filter-tag")
+	}
+
 	writer := &StandardWriter{
 		fields:                options.Fields,
 		json:                  options.JSON,
@@ -101,9 +110,9 @@ func New(options Options) (Writer, error) {
 		outputFilterCondition: options.OutputFilterCondition,
 		excludeOutputFields:   options.ExcludeOutputFields,
 		filterPageType:        options.FilterPageType,
-		tagEndpoints:          options.TagEndpoints || len(options.MatchTags) > 0 || len(options.FilterTags) > 0,
-		matchTags:             options.MatchTags,
-		filterTags:            options.FilterTags,
+		tagEndpoints:          options.TagEndpoints || len(matchTags) > 0 || len(filterTags) > 0,
+		matchTags:             matchTags,
+		filterTags:            filterTags,
 	}
 
 	if writer.storeFieldDir == "" {
@@ -117,7 +126,7 @@ func New(options Options) (Writer, error) {
 			return nil, err
 		}
 	}
-	err := parseCustomFieldName(options.FieldConfig)
+	err = parseCustomFieldName(options.FieldConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +227,7 @@ func New(options Options) (Writer, error) {
 }
 
 func requestsTagsOutput(options Options) bool {
-	if hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags") {
+	if !hasCustomField("tags") && (hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags")) {
 		return true
 	}
 	if strings.Contains(options.OutputTemplate, "{{tags}}") {
@@ -677,7 +686,7 @@ func (w *StandardWriter) matchOutput(event *Result) bool {
 	}
 
 	if w.outputMatchCondition != "" {
-		return evalDslExpr(event, w.outputMatchCondition)
+		return evalDslExprWithTags(event, w.outputMatchCondition, w.tagEndpoints)
 	}
 
 	return false
@@ -696,17 +705,27 @@ func (w *StandardWriter) filterOutput(event *Result) bool {
 	}
 
 	if w.outputFilterCondition != "" {
-		return evalDslExpr(event, w.outputFilterCondition)
+		return evalDslExprWithTags(event, w.outputFilterCondition, w.tagEndpoints)
 	}
 
 	return false
 }
 
 func evalDslExpr(result *Result, dslExpr string) bool {
+	return evalDslExprWithTags(result, dslExpr, false)
+}
+
+func evalDslExprWithTags(result *Result, dslExpr string, tagEndpoints bool) bool {
 	resultMap, err := resultToMap(*result)
 	if err != nil {
 		gologger.Warning().Msgf("Could not map result: %s\n", err)
 		return false
+	}
+	// Expose an empty tags slice only when endpoint tagging is active so negated
+	// DSL conditions like !contains(tags, "login") evaluate on untagged results
+	// without shadowing a response header named Tags when -te is off.
+	if tagEndpoints && len(result.Tags) == 0 {
+		resultMap["tags"] = []string{}
 	}
 
 	res, err := dsl.EvalExpr(dslExpr, resultMap)
@@ -740,9 +759,6 @@ func resultToMap(result Result) (map[string]interface{}, error) {
 	out := make(map[string]any)
 	mergeFlattenedLeaves(out, resultMap)
 	mergeFlattenedNestedIfAbsent(out, resultMap)
-	if len(result.Tags) == 0 {
-		out["tags"] = []string{}
-	}
 
 	var requestMap map[string]any
 	if result.Request != nil {

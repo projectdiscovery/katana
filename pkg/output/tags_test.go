@@ -861,6 +861,216 @@ func TestRequestsTagsOutput_DSLConditions(t *testing.T) {
 	require.False(t, requestsTagsOutput(Options{OutputMatchCondition: `contains(custom_tags, "x")`}))
 }
 
+func TestClassifyEndpointTags_ReviewRegressions(t *testing.T) {
+	tests := []struct {
+		name   string
+		result *Result
+		want   []string
+	}{
+		{
+			name: "wordpress redirect_to param is tagged redirect-candidate",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/wp-login.php?redirect_to=https%3A%2F%2Fexample.com%2Fwp-admin%2F"},
+			},
+			want: []string{TagRedirectCandidate},
+		},
+		{
+			name: "camelCase redirect params callbackUrl redirectUri successUrl return_uri",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/api/auth/signin?callbackUrl=https%3A%2F%2Fexample.com"},
+			},
+			want: []string{TagAPI, TagLogin, TagRedirectCandidate},
+		},
+		{
+			name: "return_uri and redirectUri and successUrl",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/go?return_uri=/home&redirectUri=/x&successUrl=/ok"},
+			},
+			want: []string{TagRedirectCandidate},
+		},
+		{
+			name: "camelCase strong SSRF params imageUrl webhookUrl fetchUrl",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/render?imageUrl=https://cdn.example.com/a.png"},
+			},
+			want: []string{TagSSRFCandidate},
+		},
+		{
+			name: "swagger.json gets api and debug tags",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/swagger.json"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "application/json"},
+				},
+			},
+			want: []string{TagAPI, TagDebug},
+		},
+		{
+			name: "openapi.json and openapi.yaml get api tag",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/openapi.json"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "application/json"},
+				},
+			},
+			want: []string{TagAPI},
+		},
+		{
+			name: "jsessionid path parameter stripped before login classification",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/admin/login.jsp;jsessionid=1A2B3C"},
+			},
+			want: []string{TagAdmin, TagLogin},
+		},
+		{
+			name: "jsessionid path parameter stripped before idor classification",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/orders/42;jsessionid=1A2B3C"},
+			},
+			want: []string{TagIDORCandidate},
+		},
+		{
+			name: "19-digit snowflake ID is tagged idor-candidate",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/users/1790000000000000000"},
+			},
+			want: []string{TagIDORCandidate},
+		},
+		{
+			name: "login form opened directly inside table is tagged login",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Reader:  mustGoqueryDoc(t, `<table><form method="post" action="/session"><tr><td><input type="password" name="p"></td></tr></form></table>`),
+				},
+			},
+			want: []string{TagLogin},
+		},
+		{
+			name: "ordinary JSON search request starting with query or mutation is not graphql",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/search",
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    `{"query": "query performance tuning"}`,
+				},
+			},
+			want: []string{TagAPI},
+		},
+		{
+			name: "ordinary JSON search request starting with mutation is not graphql",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/search",
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    `{"query": "mutation testing in go"}`,
+				},
+			},
+			want: []string{TagAPI},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyEndpointTags(tc.result)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestStandardWriter_InvalidMatchOrFilterTagReturnsError(t *testing.T) {
+	_, err := New(Options{
+		MatchTags:          []string{"idor"},
+		FieldConfig:        writeFieldConfig(t),
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "idor-candidate")
+
+	_, err = New(Options{
+		FilterTags:         []string{"not-a-real-tag"},
+		FieldConfig:        writeFieldConfig(t),
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "valid tags:")
+}
+
+func TestStandardWriter_ExistingCustomFieldNamedTagsStillWorks(t *testing.T) {
+	// Ensure global CustomFieldsMap is clean after this test.
+	t.Cleanup(func() {
+		customFieldsMu.Lock()
+		delete(CustomFieldsMap, "tags")
+		customFieldsMu.Unlock()
+	})
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "field-config.yaml")
+	cfgYAML := "- name: tags\n  type: regex\n  part: body\n  regex:\n    - 'tag:([a-z]+)'\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(cfgYAML), 0o600))
+
+	outPath := filepath.Join(dir, "out.txt")
+	w, err := New(Options{
+		Fields:             "tags",
+		OutputFile:         outPath,
+		FieldConfig:        cfgPath,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+
+	res := &Result{
+		Request: &navigation.Request{
+			Method:       "GET",
+			URL:          "https://example.com/login",
+			CustomFields: map[string][]string{"tags": {"tag:beta"}},
+		},
+	}
+	require.NoError(t, w.Write(res))
+	require.NoError(t, w.Close())
+
+	raw, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Equal(t, "tag:beta", strings.TrimSpace(string(raw)))
+}
+
+func TestStandardWriter_ResponseHeaderNamedTagsWorksWhenTaggingOff(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "hdr.txt")
+
+	w, err := New(Options{
+		OutputMatchCondition: `contains(tags, "prod")`,
+		OutputFile:           outPath,
+		FieldConfig:          writeFieldConfig(t),
+		ExtensionValidator:   extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(&Result{
+		Request: &navigation.Request{Method: "GET", URL: "https://example.com/health"},
+		Response: &navigation.Response{
+			StatusCode: http.StatusOK,
+			Headers:    navigation.Headers{"Tags": "prod,edge"},
+			Body:       "ok",
+		},
+	}))
+	require.Error(t, w.Write(&Result{
+		Request: &navigation.Request{Method: "GET", URL: "https://example.com/dev"},
+		Response: &navigation.Response{
+			StatusCode: http.StatusOK,
+			Headers:    navigation.Headers{"Tags": "staging"},
+			Body:       "ok",
+		},
+	}))
+	require.NoError(t, w.Close())
+
+	raw, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/health\n", string(raw))
+}
+
 func mustGoqueryDoc(t *testing.T, body string) *goquery.Document {
 	t.Helper()
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
