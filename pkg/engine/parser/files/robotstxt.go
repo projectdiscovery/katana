@@ -64,7 +64,12 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	sizeLimit := r.robotsSizeLimit()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
 	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
+		// a dropped connection must not stop the other known files
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		gologger.Debug().Msgf("could not read %s: %v", requestURL, err)
+		return nil, nil
 	}
 	// cut on the raw bytes: normalizing first can shrink an over-cap body
 	// below the cap and keep a partial last line

@@ -1,7 +1,6 @@
 package common
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -50,13 +49,6 @@ type hostBackoff struct {
 }
 
 const hostBackoffsCacheSize = 10000
-
-// maxCycleScanURLLength bounds the url handed to the cycle check. That check
-// looks for a repeating sequence in time quadratic in the url, which costs about
-// ten milliseconds at this length and about a minute at a quarter of a
-// megabyte, so a longer url is enqueued instead of scanned. It is still
-// deduplicated, and a url past MaxChromeURLLength is dropped without a scan.
-const maxCycleScanURLLength = 4096
 
 type Shared struct {
 	Headers           map[string]string
@@ -237,18 +229,15 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		}
 		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
-		// a url past Chrome's own limit is a cycle, and that check is constant
-		// time, so it stays outside the bound on the scan below
+		// a url past Chrome's own limit is a cycle
 		if len(nr.URL) > filters.MaxChromeURLLength {
 			continue
 		}
-		// the cycle scan looks for a repeating sequence in time quadratic in
-		// the url: about ten milliseconds at four kilobytes and about a minute
-		// at a quarter of a megabyte, so it runs only on urls short enough to
-		// be a loop the crawl could follow. The body is not part of it, a long
-		// form body says nothing about a crawl loop, so a request with a long
-		// body still has its url checked.
-		if len(nr.URL) <= maxCycleScanURLLength && s.Options.UniqueFilter.IsCycle(nr.URL) {
+		// the check is linear in the url and keeps a bounded table, so every
+		// url is checked whatever its length. The body is not part of it, a
+		// long form body says nothing about a crawl loop, so a request with a
+		// long body still has its url checked.
+		if s.Options.UniqueFilter.IsCycle(nr.URL) {
 			continue
 		}
 
@@ -890,6 +879,19 @@ func asciiSeedURL(raw string) string {
 	return parsed.String()
 }
 
+// seedAllowed reports whether the network policy accepts a seed, which is the
+// only rule that decides whether its known files are read. The scope is not
+// consulted: the seed is the url the caller named, so it is crawled whether or
+// not -cs matches it, and reading its known files is part of crawling it. A
+// regex such as -cs login would otherwise lose robots.txt and every in-scope
+// entry it names, with nothing said about it.
+func (s *Shared) seedAllowed(seed *url.URL) bool {
+	if s.Options.NetworkPolicy == nil {
+		return true
+	}
+	return ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String())
+}
+
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
 //  1. Parses the target URL and extracts the hostname
@@ -940,7 +942,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		s.markVisited(queue, s.uniqueKey(root))
 	}
 
-	if s.KnownFiles != nil && resumeState == nil {
+	// a seed the network policy denies is not asked for its known files: the
+	// probe is a request of the crawl's own making, and the seed is only here
+	// because a library caller named it, which the CLI would have filtered out.
+	// The scope is not part of this check: robots.txt and the entries it names
+	// belong to the seed whatever the crawl's scope is, so a crawl scoped to the
+	// login path still reads them
+	if s.KnownFiles != nil && resumeState == nil && s.seedAllowed(parsed.URL) {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
@@ -991,12 +999,30 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
+		// the hop is parsed like any page, so a compression the crawl asked for
+		// and the client therefore left alone is undone here too
+		if decoded, ok, err := DecodeContentEncoding(body, resp.Header.Get("Content-Encoding"), s.Options.Options.BodyReadSize); ok {
+			body = decoded
+		} else if err != nil {
+			gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), resp.Request.URL, err)
+		}
 		// only a body the limit cut can end inside a character, and a body in
 		// another charset is left alone: its last byte is a whole character there
 		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
 			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
 		}
-		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		// the hop is parsed like any page, so its references are read in the
+		// charset it declares, as the main path reads them: a link written in
+		// another charset is a different URL if its bytes are taken as UTF-8
+		// the hop is parsed like any page, so its body is decoded to text and its
+		// references are read in the charset it declares. The charset is not
+		// recorded on the response: header URLs such as Location resolve through
+		// the document URL, and re-encoding that query would stop the crawl from
+		// recognising the redirect the client already followed with the bytes the
+		// server sent
+		contentType := resp.Header.Get("Content-Type")
+		textBody := utils.DecodeTextBody(string(body), contentType)
+		reader, _ := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
 			technologies := s.Options.Wappalyzer.Fingerprint(resp.Header, body)
@@ -1006,12 +1032,12 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Depth:         depth + 1,
 			RootHostname:  hostname,
 			Resp:          resp,
-			Body:          string(body),
+			Body:          textBody,
 			Reader:        reader,
 			Technologies:  technologyKeys,
 			StatusCode:    resp.StatusCode,
 			Headers:       utils.FlattenHeaders(resp.Header),
-			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
+			KnowledgeBase: s.Options.BuildKnowledgeBase(textBody, resp.Request, resp),
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator, policyValidator)
