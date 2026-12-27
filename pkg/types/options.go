@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
@@ -331,11 +332,11 @@ func (options *Options) ParseCustomHeaders() map[string]string {
 			// send a field with an empty name on every request, which the HTTP
 			// client refuses, and the crawl would fail with an error that names
 			// no cause.
-			name := strings.TrimSpace(headerParts[0])
+			name := strings.Trim(headerParts[0], " ")
 			if name == "" {
 				continue
 			}
-			customHeaders[name] = strings.TrimSpace(headerParts[1])
+			customHeaders[name] = strings.Trim(headerParts[1], " ")
 		}
 	}
 	return customHeaders
@@ -351,7 +352,11 @@ func isHeadlessFlagToken(token string) bool {
 	if trimmed == token || trimmed == "" {
 		return false
 	}
-	return unicode.IsLetter(rune(trimmed[0]))
+	// the token is UTF-8: reading trimmed[0] would test the first byte of a
+	// multi-byte character, and a leading non-breaking space would read as a
+	// letter and turn a value into a switch.
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	return unicode.IsLetter(first)
 }
 
 func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
@@ -359,6 +364,21 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 		lastKey           string
 		optionalArguments = make(map[string]string)
 	)
+	// Chrome treats "-x" and "--x" as the same switch, and rod normalizes the
+	// names before the launcher sees them. Keeping both spellings would leave
+	// which value the browser gets to map iteration order, so the map holds one
+	// entry per switch and the last spelling wins, as it does for a repeated
+	// flag on a command line.
+	spellings := make(map[string]string)
+	setSwitch := func(key, value string) {
+		normalized := strings.TrimLeft(key, "-")
+		if previous, ok := spellings[normalized]; ok && previous != key {
+			delete(optionalArguments, previous)
+		}
+		spellings[normalized] = key
+		optionalArguments[key] = value
+		lastKey = key
+	}
 	for _, v := range options.HeadlessOptionalArguments {
 		if v == "" {
 			continue
@@ -367,13 +387,12 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 			key := strings.TrimSpace(argParts[0])
 			value := strings.TrimSpace(argParts[1])
 			if key != "" && value != "" {
-				optionalArguments[key] = value
-				lastKey = key
+				setSwitch(key, value)
 			} else {
 				lastKey = ""
 			}
 		} else if isHeadlessFlagToken(v) {
-			optionalArguments[v] = ""
+			setSwitch(v, "")
 			lastKey = ""
 		} else if lastKey != "" {
 			optionalArguments[lastKey] += "," + v

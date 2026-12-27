@@ -178,6 +178,16 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 			input: "-1",
 			want:  map[string]string{},
 		},
+		{
+			name:  "nonbreaking space after the dash stays a value",
+			input: "--a=b,-\u00a0x",
+			want:  map[string]string{"--a": "b,-\u00a0x"},
+		},
+		{
+			name:  "em dash after the dash stays a value",
+			input: "--a=b,-\u2014x",
+			want:  map[string]string{"--a": "b,-\u2014x"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -190,6 +200,62 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
 		})
 	}
+}
+
+// TestParseHeadlessOptionalArgumentsOneSwitchPerName guards a switch written
+// both ways: Chrome and rod normalize "-x" and "--x" to the same switch, so two
+// entries would leave the value the browser gets to map iteration order. The
+// last spelling wins.
+func TestParseHeadlessOptionalArgumentsOneSwitchPerName(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  map[string]string
+	}{
+		{
+			name:  "single dash after double dash",
+			input: "--user-agent=Agent,-user-agent=Other",
+			want:  map[string]string{"-user-agent": "Other"},
+		},
+		{
+			name:  "double dash after single dash",
+			input: "-user-agent=Other,--user-agent=Agent",
+			want:  map[string]string{"--user-agent": "Agent"},
+		},
+		{
+			name:  "bare switch after valued switch",
+			input: "--headless=old,-headless",
+			want:  map[string]string{"-headless": ""},
+		},
+		{
+			name:  "distinct switches are kept apart",
+			input: "-no-sandbox,--disable-gpu",
+			want:  map[string]string{"-no-sandbox": "", "--disable-gpu": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strsl := goflags.StringSlice{}
+			for _, v := range strings.Split(tt.input, ",") {
+				//nolint
+				strsl.Set(v)
+			}
+			opt := Options{HeadlessOptionalArguments: strsl}
+			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
+		})
+	}
+}
+
+// TestParseCustomHeadersKeepsNonSpaceWhitespace guards the value trimming: only
+// spaces are trimmed, so any other whitespace the caller supplied is sent.
+func TestParseCustomHeadersKeepsNonSpaceWhitespace(t *testing.T) {
+	strsl := goflags.StringSlice{}
+	for _, v := range []string{"X-Test: token\u00a0", "X-Space:  padded  "} {
+		//nolint
+		strsl.Set(v)
+	}
+	opt := Options{CustomHeaders: strsl}
+	require.Equal(t, map[string]string{"X-Test": "token\u00a0", "X-Space": "padded"}, opt.ParseCustomHeaders())
 }
 
 // TestParseCustomHeadersSkipsEmptyName guards a header written without a name:
