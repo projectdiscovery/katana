@@ -13,10 +13,11 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// zstdDecoderMaxMemory is the largest window a zstd frame may declare. It is
-// well past the 8 MiB window libzstd uses at its highest level and far below
-// the memory a frame could ask for if the header were believed outright.
-const zstdDecoderMaxMemory uint64 = 64 << 20
+// zstdDecoderMaxWindow is the largest window a zstd frame may declare. 8 MiB
+// is the most RFC 9659 lets a server use for HTTP, and what browsers accept:
+// the decoder allocates the declared window before any output, so a larger
+// budget lets a response of a few bytes allocate that much on every decode.
+const zstdDecoderMaxWindow uint64 = 8 << 20
 
 // DecodeContentEncoding returns body decoded for the Content-Encoding the
 // response carries, for the compressions a client leaves to its caller.
@@ -67,7 +68,7 @@ func DecodeContentEncoding(body []byte, contentEncoding string, maxBodySize int)
 		// still cut at the read limit below, so the page that is kept is the
 		// same size as any other; the constant only bounds what one frame may
 		// ask the decoder to allocate.
-		zr, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderMaxMemory(zstdDecoderMaxMemory))
+		zr, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderMaxWindow(zstdDecoderMaxWindow))
 		if err != nil {
 			return body, false, err
 		}

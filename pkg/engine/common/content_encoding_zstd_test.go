@@ -67,3 +67,17 @@ func TestZstdFrameBeyondTheWindowBudgetIsRejected(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, wire, decoded, "the caller did not get the wire bytes back")
 }
+
+// TestZstdTinyFrameWithAWindowPastTheBudgetIsRefused covers a frame of a few
+// bytes that declares a 64 MiB window: the decoder would allocate that window
+// before any output, so it is refused and the wire bytes are kept.
+func TestZstdTinyFrameWithAWindowPastTheBudgetIsRefused(t *testing.T) {
+	// 64 MiB window (descriptor 0x80), then one last raw block holding "hello"
+	frame := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x80, 0x29, 0x00, 0x00, 'h', 'e', 'l', 'l', 'o'}
+
+	decoded, ok, err := DecodeContentEncoding(frame, "zstd", 4<<20)
+
+	require.Error(t, err, "a tiny frame declaring a 64 MiB window was accepted")
+	require.False(t, ok)
+	require.Equal(t, frame, decoded)
+}
