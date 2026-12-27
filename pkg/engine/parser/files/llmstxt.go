@@ -1,7 +1,6 @@
 package files
 
 import (
-	"bytes"
 	"context"
 	"net/url"
 	"regexp"
@@ -12,8 +11,8 @@ import (
 )
 
 // maxLLMsTxtSize caps how much of an llms.txt is read; the larger ones list a
-// few thousand links in well under a megabyte.
-const maxLLMsTxtSize = 1 << 20
+// few thousand links in about a megabyte.
+const maxLLMsTxtSize = 4 << 20
 
 const (
 	// link text: brackets nest one level deep, and an image can stand in for text
@@ -29,6 +28,11 @@ const (
 var llmsTxtLinkRegex = regexp.MustCompile(
 	`\[` + markdownText + `\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+` + markdownTitle + `)?\s*\)` +
 		`|(?m:^[ \t]*\[[^\[\]\n^][^\[\]\n]*\]:[ \t]*(?:<([^\s<>\[\]]+)>|((?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\))+))(?:[ \t]+` + markdownTitle + `)?[ \t]*\r?\n)`)
+
+// htmlDocumentRegex matches the start of an HTML page, which a site without the
+// file often answers with, after an optional byte order mark; Markdown can
+// hold HTML comments and inline tags.
+var htmlDocumentRegex = regexp.MustCompile(`(?i)^\x{FEFF}?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html|head|body)[\s>]`)
 
 // llmsTxtCrawler reads the /llms.txt a site publishes for language models: a
 // Markdown index of its pages, often pointing at Markdown copies of them that
@@ -48,8 +52,7 @@ func (l *llmsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReque
 	if err != nil || file == nil {
 		return nil, err
 	}
-	// a site without the file often answers with its HTML 404 page
-	if strings.Contains(strings.ToLower(file.resp.Header.Get("Content-Type")), "html") || bytes.HasPrefix(bytes.TrimSpace(file.body), []byte("<")) {
+	if htmlDocumentRegex.Match(file.body) {
 		return nil, nil
 	}
 	body := string(file.body)
@@ -64,7 +67,7 @@ func (l *llmsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReque
 }
 
 // llmsTxtLinks returns the link targets of a Markdown document, once each,
-// leaving out in-page anchors and links that are not web pages.
+// leaving out in-page anchors and links with a scheme other than http(s).
 func llmsTxtLinks(body string) []string {
 	var links []string
 	seen := map[string]bool{}
