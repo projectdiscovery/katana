@@ -122,6 +122,16 @@ func (s *Shared) EnableCheckpoint() {
 
 // SetResumeState sets the seed states a resumed run continues from. A seed
 // without a state is crawled from the start.
+//
+// Every seed's pending requests are marked seen here, before any seed
+// starts: the unique filter is shared, and restoreSeed only runs when its
+// own seed starts, so without this a seed that runs first could fetch a URL
+// another seed still has pending and that seed would fetch it again when it
+// restored. The restore pushes stay unconditional, so marking a request
+// seen does not discard its pending work. This matters most for a
+// checkpoint written before POST dedupe keys carried their method, whose
+// visited lists are dropped on resume: the pending keys are the only record
+// left that those requests were already accepted.
 func (s *Shared) SetResumeState(states map[string]*SeedState) {
 	if s.checkpoint == nil {
 		return
@@ -129,6 +139,16 @@ func (s *Shared) SetResumeState(states map[string]*SeedState) {
 	s.checkpoint.mu.Lock()
 	s.checkpoint.resume = states
 	s.checkpoint.mu.Unlock()
+	for _, state := range states {
+		if state == nil {
+			continue
+		}
+		for _, r := range state.Pending {
+			if key := s.uniqueKey(r.request()); key != "" {
+				s.Options.UniqueFilter.UniqueURL(key)
+			}
+		}
+	}
 }
 
 // takeResumeState returns and clears the resume state of a seed.

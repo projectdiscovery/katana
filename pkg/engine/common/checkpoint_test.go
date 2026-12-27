@@ -161,3 +161,41 @@ func TestRestoreSeedMarksPendingRequestsAsSeen(t *testing.T) {
 	require.Contains(t, states["https://example.com"].Visited, shared.uniqueKey(getReq))
 	require.Contains(t, states["https://example.com"].Visited, shared.uniqueKey(postReq))
 }
+
+// The unique filter is shared across seeds and restoreSeed only runs when
+// its own seed starts, so SetResumeState must mark every seed's pending
+// requests seen up front: otherwise a seed that runs first fetches a URL
+// another seed still has pending, and that seed fetches it again on restore.
+func TestSetResumeStateMarksPendingRequestsFromEverySeedAsSeen(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+
+	shared.SetResumeState(map[string]*SeedState{
+		"https://a.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://a.example/page", Depth: 1},
+		}},
+		"https://b.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1},
+			{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1},
+		}},
+	})
+
+	getReq := &navigation.Request{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1}
+	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(getReq)),
+		"another seed's pending GET is already seen before any seed starts")
+	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1}
+	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(postReq)),
+		"another seed's pending POST is already seen under its method-prefixed key")
+
+	// Seen is not completed, and the pending work is not discarded: the
+	// seed's restore still queues its requests unconditionally.
+	require.Empty(t, shared.FinishedVisited())
+	q := newTestQueue(t)
+	shared.trackSession("https://b.example", q)
+	shared.sessionReady(q)
+	saved := shared.takeResumeState("https://b.example")
+	require.NotNil(t, saved)
+	shared.restoreSeed(q, saved)
+	pending, _ := q.Snapshot()
+	require.Len(t, pending, 2, "pre-marking does not discard the pending requests")
+}
