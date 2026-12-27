@@ -77,7 +77,7 @@ func TestValidateOptionsSaysWhenNoBodyIsRead(t *testing.T) {
 				Timeout:      5,
 			}
 			require.NoError(t, validateOptions(options))
-			require.Contains(t, capture.all(), "no response body is read or reported",
+			require.Contains(t, capture.all(), "max response size is not positive",
 				"the notice is printed at the level a run without -v or -debug logs")
 		})
 	}
@@ -93,5 +93,5 @@ func TestValidateOptionsIsSilentForABodyReadSize(t *testing.T) {
 		Timeout:      5,
 	}
 	require.NoError(t, validateOptions(options))
-	require.NotContains(t, capture.all(), "no response body is read or reported")
+	require.NotContains(t, capture.all(), "max response size is not positive")
 }

@@ -69,8 +69,11 @@ func validateOptions(options *types.Options) error {
 	// they hold, so the warning is about the body and not about the links.
 	if options.BodyReadSize <= 0 {
 		// Info, not Warning: a run without -v or -debug logs up to Info, and a
-		// notice the default level drops would leave the empty crawl unexplained
-		gologger.Info().Msgf("max response size is not positive, so no response body is read or reported")
+		// notice the default level drops would leave the empty crawl unexplained.
+		// The wording stays with what the engines do: the standard engine reads no
+		// page body and finds no link in it, and the browser engines still parse
+		// the page they hold and only leave the body out of the result.
+		gologger.Info().Msgf("max response size is not positive: the standard engine reads no page body and finds no link in it, and the browser engines report no body although they still parse the page they loaded")
 	}
 
 	// Warn if -headless or -hh is used with -cwu (Chrome WebSocket URL)
