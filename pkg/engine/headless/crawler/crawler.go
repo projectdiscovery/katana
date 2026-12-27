@@ -589,7 +589,10 @@ func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage
 		// The crawlFn defer cannot help here: it only discards before its own
 		// drain, which already ran.
 		c.spaRoutes.discard()
-		return c.crawlGraph.AddPageState(*newState)
+		// not recorded, like crawlFn's own out-of-scope page: a graph vertex
+		// would put it in the paths export and in crawledOrigins, whose
+		// rewalk clears that origin's storage and can submit the form again
+		return nil
 	}
 	if c.overExplosionBudget(newState) {
 		// reached, so it stays in the graph; only its links are not explored.
@@ -889,7 +892,6 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 	}
 
 	if c.options.AutomaticFormFill && len(formActions) > 0 {
-		var eagerErr error
 		var drifted bool
 		var lastDispatched *types.Action
 		// the action whose submit the destination walk records as its cause:
@@ -921,11 +923,16 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			// the fill itself
 			lastDispatched = nav
 			if err := c.executeQueuedAction(ctx, nav, page); err != nil {
+				// the page itself loaded and its links are queued, so a form
+				// that cannot be submitted is logged, not charged to the page
 				c.logger.Debug("eager form fill failed",
 					slog.String("form", nav.Form.ID),
 					slog.String("error", err.Error()),
 				)
-				eagerErr = err
+			}
+			// a cancelled crawl stops here instead of trying the remaining forms
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			// the submit may have navigated the page (native submit or login
 			// redirect), on success or failure alike: the remaining forms of
@@ -976,21 +983,15 @@ func (c *Crawler) crawlFn(ctx context.Context, action *types.Action, page *brows
 			// its navigations and keep the graph edge, so the page the last
 			// submit landed on is explored even when the action queue is empty
 			if err := c.walkDestination(ctx, page, pageState, lastWalked); err != nil {
+				// like a failed form, a lost destination does not undo the
+				// page this crawlFn loaded
 				c.logger.Debug("eager form destination walk failed",
 					slog.String("error", err.Error()),
 				)
-				if eagerErr == nil {
-					// the submit succeeded but the destination's discovery
-					// was lost: surface it anyway so the run loop's failure
-					// accounting sees a walk that keeps failing
-					eagerErr = err
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 			}
-		}
-		if eagerErr != nil {
-			// surface one failure per page so the run loop charges
-			// MaxFailureCount for a page whose forms all fail
-			return eagerErr
 		}
 	}
 
