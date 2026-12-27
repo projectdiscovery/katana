@@ -59,6 +59,13 @@ func TestDocumentURLKeepsLinksWithAStrayPercent(t *testing.T) {
 	}
 }
 
+// a non-special scheme is opaque: the no-slash authority rule is only for
+// special schemes, so mailto:user@example.com keeps its text
+func TestCollapseAuthoritySlashesKeepsNonSpecialSchemes(t *testing.T) {
+	require.Equal(t, "mailto:user@example.com", collapseAuthoritySlashes("mailto:user@example.com"))
+	require.Equal(t, "ssh:user@host", collapseAuthoritySlashes("ssh:user@host"))
+}
+
 // a browser reads a run of slashes as the authority marker and a repeated
 // scheme without "//" as a path on the page
 func TestDocumentURLReadsTheSlashesOfAReferenceLikeABrowser(t *testing.T) {

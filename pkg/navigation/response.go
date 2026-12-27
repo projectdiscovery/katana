@@ -199,6 +199,9 @@ func collapseAuthoritySlashes(reference string) string {
 	if scheme == "" {
 		return reference
 	}
+	if _, special := specialSchemes[scheme]; !special {
+		return reference
+	}
 	rest := reference[len(scheme)+1:]
 	if !strings.HasPrefix(rest, "/") {
 		if rest == "" || strings.HasPrefix(rest, "?") || strings.HasPrefix(rest, "#") {

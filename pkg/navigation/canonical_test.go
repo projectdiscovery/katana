@@ -80,6 +80,7 @@ func TestDocumentURLCanonical(t *testing.T) {
 	require.Equal(t, "http://example.com/a/b/page.html?q=1", resp.DocumentURL("?q=1"))
 	require.Equal(t, "", resp.DocumentURL("#frag"))
 	require.Equal(t, "mailto:a\\b", resp.DocumentURL(`mailto:a\b`))
+	require.Equal(t, "mailto:user@example.com", resp.DocumentURL("mailto:user@example.com"))
 	require.Equal(t, "ssh://Host.example/a%5Cb", resp.DocumentURL(`ssh://Host.example/a\b`))
 	require.Equal(t, "https://example.com/dup/page", resp.DocumentURL(`https://EXAMPLE.COM\dup\page`))
 }
