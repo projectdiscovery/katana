@@ -125,3 +125,29 @@ func TestParseFormFieldsReadsDeclarativeShadowRoot(t *testing.T) {
 	require.Equal(t, "https://example.com/login", forms[0].Action)
 	require.Equal(t, []string{"user", "pass"}, forms[0].Parameters)
 }
+
+// A form inside a declarative shadow root is a real form, and the fieldset that
+// wraps its host does not disable its controls: the control is not a descendant
+// of that fieldset, so the browser submits it.
+func TestControlInADeclarativeShadowRootIgnoresTheOuterDisabledFieldset(t *testing.T) {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(
+		`<fieldset disabled><login-box><template shadowrootmode="open"><form action="/login" method="post"><input name="user"></form></template></login-box></fieldset>`))
+	require.NoError(t, err)
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1)
+	require.Equal(t, "/login", forms[0].Action)
+	require.Contains(t, forms[0].Parameters, "user", "the control in the shadow tree is submitted")
+}
+
+// A control with no name sends nothing the server can address, so it is not a
+// parameter.
+func TestControlWithAnEmptyNameIsNotAParameter(t *testing.T) {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(
+		`<form action="/search"><input name="q"><input name=""></form>`))
+	require.NoError(t, err)
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1)
+	require.Equal(t, []string{"q"}, forms[0].Parameters)
+}

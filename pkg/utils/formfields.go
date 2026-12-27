@@ -48,8 +48,15 @@ func controlIsDisabled(control *goquery.Selection) bool {
 		return true
 	}
 	disabled := false
-	control.ParentsFiltered("fieldset[disabled]").EachWithBreak(func(_ int, fieldset *goquery.Selection) bool {
-		legend := fieldset.ChildrenFiltered("legend").First()
+	// A control inside a declarative shadow root is not a descendant of the
+	// elements outside that root, so a disabled fieldset around the host does not
+	// disable it. The walk stops at the nearest shadow-root template, and a
+	// fieldset inside that root is still read.
+	control.ParentsFiltered("fieldset[disabled], template[shadowrootmode]").EachWithBreak(func(_ int, ancestor *goquery.Selection) bool {
+		if ancestor.Get(0).Data == "template" {
+			return false
+		}
+		legend := ancestor.ChildrenFiltered("legend").First()
 		if legend.Length() > 0 && control.Parents().FilterSelection(legend).Length() > 0 {
 			return true
 		}
@@ -166,7 +173,9 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 
 		formElem.Find("input, textarea, select").Each(func(i int, inputElem *goquery.Selection) {
 			name, ok := inputElem.Attr("name")
-			if !ok || !controlIsSubmittable(inputElem) {
+			// a control without a name sends nothing the server can address, and a
+			// name="" is not a parameter either
+			if !ok || name == "" || !controlIsSubmittable(inputElem) {
 				return
 			}
 
