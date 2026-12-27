@@ -50,7 +50,9 @@ func (r *spaRoutes) collect(result *output.Result, inScope func(string) bool) {
 		return
 	}
 	r.pending = append(r.pending, routes...)
-	r.pendingScripts = append(r.pendingScripts, result.Request.URL)
+	for range routes {
+		r.pendingScripts = append(r.pendingScripts, result.Request.URL)
+	}
 }
 
 // newTarget records target and reports whether it was not queued before.
@@ -68,12 +70,19 @@ func (r *spaRoutes) newTarget(target string) bool {
 }
 
 func (r *spaRoutes) drain() []string {
+	routes, _ := r.drainWithScripts()
+	return routes
+}
+
+// drainWithScripts takes the pending routes and, for each route, the script
+// that declared it.
+func (r *spaRoutes) drainWithScripts() ([]string, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	routes := r.pending
+	routes, scripts := r.pending, r.pendingScripts
 	r.pending = nil
 	r.pendingScripts = nil
-	return routes
+	return routes, scripts
 }
 
 // discard drops pending routes and forgets the scripts they came from, so a
@@ -104,15 +113,94 @@ func isScriptResponse(result *output.Result) bool {
 
 // spaRouteActions turns the routes found so far into page loads.
 func (c *Crawler) spaRouteActions(browserPage *browser.BrowserPage, pageURL string) []*types.Action {
-	routes := c.spaRoutes.drain()
+	routes, scripts := c.spaRoutes.drainWithScripts()
 	if len(routes) == 0 {
 		return nil
 	}
-	baseURI := pageURL
-	if value, err := browserPage.Eval(`() => document.baseURI`); err == nil {
-		baseURI = baseOrPage(value.Value.Str(), pageURL)
+	baseElement := ""
+	if value, err := browserPage.Eval(`() => document.querySelector('base[href]') ? document.baseURI : ''`); err == nil {
+		baseElement = value.Value.Str()
 	}
-	return c.spaRoutes.actions(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, pageURL, baseURI)
+	return c.spaRoutes.actionsByScript(c.options.AllowDestructiveActions, c.options.ScopeValidator, routes, scripts, pageURL, baseElement)
+}
+
+// actionsByScript resolves each script's routes against the base that script
+// implies, so a root-hosted script next to a subpath bundle keeps its routes
+// at the site root.
+func (r *spaRoutes) actionsByScript(allowDestructive bool, inScope func(string) bool, routes, scripts []string, pageURL, baseElement string) []*types.Action {
+	type routeGroup struct {
+		script string
+		routes []string
+	}
+	var groups []routeGroup
+	index := make(map[string]int)
+	for i, route := range routes {
+		script := ""
+		if i < len(scripts) {
+			script = scripts[i]
+		}
+		at, ok := index[script]
+		if !ok {
+			at = len(groups)
+			index[script] = at
+			groups = append(groups, routeGroup{script: script})
+		}
+		groups[at].routes = append(groups[at].routes, route)
+	}
+	var actions []*types.Action
+	for _, group := range groups {
+		base := routerBase(baseElement, pageURL, []string{group.script}, group.routes)
+		actions = append(actions, r.actions(allowDestructive, inScope, group.routes, pageURL, base)...)
+	}
+	return actions
+}
+
+// routerBase is the URL a history router's paths start from: the <base>
+// element where the page has one, as Angular requires. Otherwise it is the
+// folder the page shares with the scripts the routes came from, as an app
+// built for a subpath (Vite base, React basename) serves its bundle and its
+// pages there with no <base> element; an app at the root shares none, so its
+// routes start from the origin.
+func routerBase(baseElement, pageURL string, scripts, routes []string) string {
+	if baseElement != "" {
+		return baseElement
+	}
+	page, err := url.Parse(pageURL)
+	if err != nil {
+		return pageURL
+	}
+	pageDirs := strings.Split(strings.Trim(page.EscapedPath(), "/"), "/")
+	shared := 0
+	for _, script := range scripts {
+		parsed, err := url.Parse(script)
+		if err != nil || parsed.Scheme != page.Scheme || parsed.Host != page.Host {
+			continue
+		}
+		scriptDirs := strings.Split(strings.Trim(path.Dir(parsed.EscapedPath()), "/"), "/")
+		n := 0
+		for n < len(pageDirs) && n < len(scriptDirs) && pageDirs[n] != "" && pageDirs[n] == scriptDirs[n] {
+			n++
+		}
+		// a page inside the bundle's assets folder (/app/assets/ with
+		// /app/assets/index.js) names the asset folder, not the app base
+		if n > 1 && n == len(scriptDirs) && pageDirs[n-1] == "assets" {
+			n--
+		}
+		shared = max(shared, n)
+	}
+	origin := page.Scheme + "://" + page.Host + "/"
+	if shared == 0 {
+		return origin
+	}
+	prefix := strings.Join(pageDirs[:shared], "/") + "/"
+	// an app at the root whose bundle sits in a folder named like a route
+	// declares its routes with that folder, so they start from the origin
+	for _, route := range routes {
+		if strings.HasPrefix(strings.TrimPrefix(route, "/")+"/", prefix) {
+			return origin
+		}
+	}
+	return origin + prefix
 }
 
 // actions resolves routes into page loads not queued before. An app that

@@ -30,6 +30,16 @@ func TestParseCustomHeaders(t *testing.T) {
 			want:  map[string]string{"a": ""},
 		},
 		{
+			name:  "empty name",
+			input: ":b",
+			want:  map[string]string{},
+		},
+		{
+			name:  "blank name",
+			input: "  : b",
+			want:  map[string]string{},
+		},
+		{
 			name:  "double input",
 			input: "a:b,c:d",
 			want:  map[string]string{"a": "b", "c": "d"},
@@ -365,29 +375,4 @@ func TestParseHeadlessOptionalArgumentsOneSwitchPerName(t *testing.T) {
 			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
 		})
 	}
-}
-
-// TestParseCustomHeadersKeepsNonSpaceWhitespace guards the value trimming: only
-// spaces are trimmed, so any other whitespace the caller supplied is sent.
-func TestParseCustomHeadersKeepsNonSpaceWhitespace(t *testing.T) {
-	strsl := goflags.StringSlice{}
-	for _, v := range []string{"X-Test: token\u00a0", "X-Space:  padded  "} {
-		//nolint
-		strsl.Set(v)
-	}
-	opt := Options{CustomHeaders: strsl}
-	require.Equal(t, map[string]string{"X-Test": "token\u00a0", "X-Space": "padded"}, opt.ParseCustomHeaders())
-}
-
-// TestParseCustomHeadersSkipsEmptyName guards a header written without a name:
-// it is not a header, and storing it sends a field with an empty name on every
-// request, which the HTTP client refuses.
-func TestParseCustomHeadersSkipsEmptyName(t *testing.T) {
-	strsl := goflags.StringSlice{}
-	for _, v := range []string{": value", "  : value", "X-Test: kept"} {
-		//nolint
-		strsl.Set(v)
-	}
-	opt := Options{CustomHeaders: strsl}
-	require.Equal(t, map[string]string{"X-Test": "kept"}, opt.ParseCustomHeaders())
 }

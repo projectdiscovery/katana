@@ -328,10 +328,6 @@ func (options *Options) ParseCustomHeaders() map[string]string {
 	customHeaders := make(map[string]string)
 	for _, v := range options.CustomHeaders {
 		if headerParts := strings.SplitN(v, ":", 2); len(headerParts) >= 2 {
-			// a header written with no name is not a header: storing it would
-			// send a field with an empty name on every request, which the HTTP
-			// client refuses, and the crawl would fail with an error that names
-			// no cause.
 			name := strings.Trim(headerParts[0], " ")
 			if name == "" {
 				continue
