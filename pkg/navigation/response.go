@@ -157,6 +157,12 @@ func ResolveReference(base *url.URL, reference string) string {
 	// segment in an ssh: or mailto: reference is that scheme's business
 	if _, special := specialSchemes[scheme]; special {
 		reference = literalDotSegments(slashBackslashes(reference))
+		// a browser reads a run of slashes as the authority marker: three or
+		// more of them name a host the same way two do
+		reference = trimExtraSlashes(reference)
+		// and a reference written with the page's own scheme and no "//" is a
+		// path on the page, not an authority: "https:/login" is /login
+		reference = dropRepeatedScheme(base.Scheme, reference)
 	}
 	resolved, err := base.Parse(reference)
 	if err != nil {
@@ -167,6 +173,32 @@ func ResolveReference(base *url.URL, reference string) string {
 		resolved.Scheme = base.Scheme
 	}
 	return CanonicalURL(resolved.String())
+}
+
+// trimExtraSlashes reads three or more leading slashes as the two that name a
+// host: a script written by a tool that joined a root and a path can spell a
+// host that way, and a browser loads it from the host.
+func trimExtraSlashes(reference string) string {
+	if !strings.HasPrefix(reference, "///") {
+		return reference
+	}
+	trimmed := strings.TrimLeft(reference, "/")
+	return "//" + trimmed
+}
+
+// dropRepeatedScheme drops a scheme the page already uses when the reference
+// does not follow it with "//": a browser reads "https:/login" and
+// "https:login" on an https page as a path on that page.
+func dropRepeatedScheme(baseScheme, reference string) string {
+	scheme := explicitScheme(reference)
+	if scheme == "" || !strings.EqualFold(scheme, baseScheme) {
+		return reference
+	}
+	rest := reference[len(scheme)+1:]
+	if strings.HasPrefix(rest, "//") {
+		return reference
+	}
+	return rest
 }
 
 func (n Response) IsRedirect() bool {
