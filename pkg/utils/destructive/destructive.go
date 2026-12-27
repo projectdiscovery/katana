@@ -222,7 +222,15 @@ func Label(s string) bool {
 	if diacriticPattern.MatchString(unfolded) || unfoldedActionPattern.MatchString(unfolded) {
 		return true
 	}
-	return words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
+	if words.MatchString(normalize(s, false)) {
+		return true
+	}
+	// a status label says what happened to a thing, not what a control does:
+	// 已删除 is "deleted", 未删除 is "not deleted", 削除済み is "already deleted"
+	if hasJoinedWord(s, joinedActionWords, joinedLabelWords) {
+		return !strings.ContainsAny(s, "已未済")
+	}
+	return false
 }
 
 // Identifier reports whether an identifier, such as an id, a name or a url

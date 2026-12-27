@@ -454,3 +454,19 @@ func TestTheImperativeButtonForms(t *testing.T) {
 		}
 	}
 }
+
+// A status label says what happened to a thing, not what a control does: a
+// "Deleted" or "Cancelled" tab is a view of the past, not a delete button.
+func TestAStatusLabelIsNotAControl(t *testing.T) {
+	for _, label := range []string{"已删除", "已取消订单", "削除済みアイテム"} {
+		if Label(label) {
+			t.Errorf("Label(%q) = true, want a status tab", label)
+		}
+	}
+	// the same words without the marker are the controls they are
+	for _, label := range []string{"删除", "取消", "削除"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the control", label)
+		}
+	}
+}
