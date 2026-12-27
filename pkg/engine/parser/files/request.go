@@ -192,13 +192,18 @@ func checkRedirectScope(httpclient *retryablehttp.Client) {
 		}
 		next := client.CheckRedirect
 		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if next != nil {
+				if err := next(req, via); err != nil {
+					return err
+				}
+			}
+			// the scope is checked on the URL the request is made to, after the
+			// hop has been resolved: a Location that reads as a path can name
+			// another host once its backslash is read as a slash
 			if inScope, ok := req.Context().Value(redirectScopeKey{}).(func(*url.URL) bool); ok && !inScope(req.URL) {
 				return http.ErrUseLastResponse
 			}
-			if next != nil {
-				return next(req, via)
-			}
-			if len(via) >= 10 {
+			if next == nil && len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}
 			return nil

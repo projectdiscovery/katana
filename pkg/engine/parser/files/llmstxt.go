@@ -14,9 +14,20 @@ import (
 // few thousand links in about a megabyte.
 const maxLLMsTxtSize = 4 << 20
 
+const (
+	// link text: brackets nest one level deep, and an image can stand in for text
+	markdownText = `(?:[^\[\]\n]|!\[[^\[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|(?:\[[^\[\]\n]*\])+[^\[\](\n])*(?:\[[^\[\]\n]*\])*`
+	// "title", 'title' or (title)
+	markdownTitle = `(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))`
+)
+
 // llmsTxtLinkRegex matches a Markdown link, [text](url) or [text](<url> "title"),
-// whose URL may hold balanced parentheses, as /wiki/Foo_(bar) does.
-var llmsTxtLinkRegex = regexp.MustCompile(`\[[^\]\n]*\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+"[^"\n]*")?\s*\)`)
+// or the definition of a reference link, [label]: url "title". Parentheses in a
+// url nest one level deep. A definition needs its line break, as a cut one would
+// give a wrong url, and a footnote, [^1]: text, is not a definition.
+var llmsTxtLinkRegex = regexp.MustCompile(
+	`\[` + markdownText + `\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+` + markdownTitle + `)?\s*\)` +
+		`|(?m:^[ \t]*\[[^\[\]\n^][^\[\]\n]*\]:[ \t]*(?:<([^\s<>\[\]]+)>|((?:[^\s<>()\[\]]|\([^\s<>()\[\]]*\))+))(?:[ \t]+` + markdownTitle + `)?[ \t]*\r?\n)`)
 
 // htmlDocumentRegex matches the start of an HTML page, which a site without the
 // file often answers with, after an optional byte order mark; Markdown can
@@ -38,14 +49,21 @@ type llmsTxtCrawler struct {
 // Visit fetches /llms.txt at the origin of URL and returns a request for every
 // link it lists.
 func (l *llmsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
-	file, err := fetchRootFile(ctx, l.httpclient, l.scope, l.hooks, l.limit, l.cache, URL, "/llms.txt", sizeLimit(l.maxBodySize, maxLLMsTxtSize))
+	limit := sizeLimit(l.maxBodySize, maxLLMsTxtSize)
+	// read one byte past the cap to tell whether the file was cut
+	file, err := fetchRootFile(ctx, l.httpclient, l.scope, l.hooks, l.limit, l.cache, URL, "/llms.txt", limit+1)
 	if err != nil || file == nil {
 		return nil, err
 	}
 	if htmlDocumentRegex.Match(file.body) {
 		return nil, nil
 	}
-	for _, link := range llmsTxtLinks(string(file.body)) {
+	body := string(file.body)
+	if len(body) <= limit {
+		// the file is complete, so its last line is too
+		body += "\n"
+	}
+	for _, link := range llmsTxtLinks(body) {
 		navigationRequests = append(navigationRequests, file.request(link, "llmstxt"))
 	}
 	return navigationRequests, nil
@@ -57,7 +75,7 @@ func llmsTxtLinks(body string) []string {
 	var links []string
 	seen := map[string]bool{}
 	for _, match := range llmsTxtLinkRegex.FindAllStringSubmatch(body, -1) {
-		link := match[1]
+		link := match[1] + match[2] + match[3] // only one is set
 		u, err := url.Parse(link)
 		if err != nil || seen[link] || strings.HasPrefix(link, "#") || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
 			continue

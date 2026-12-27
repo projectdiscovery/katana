@@ -58,3 +58,37 @@ func TestDocumentURLKeepsLinksWithAStrayPercent(t *testing.T) {
 		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)
 	}
 }
+
+// a non-special scheme is opaque: the no-slash authority rule is only for
+// special schemes, so mailto:user@example.com keeps its text
+func TestCollapseAuthoritySlashesKeepsNonSpecialSchemes(t *testing.T) {
+	require.Equal(t, "mailto:user@example.com", collapseAuthoritySlashes("mailto:user@example.com"))
+	require.Equal(t, "ssh:user@host", collapseAuthoritySlashes("ssh:user@host"))
+}
+
+// a browser reads a run of slashes as the authority marker and a repeated
+// scheme without "//" as a path on the page
+func TestDocumentURLReadsTheSlashesOfAReferenceLikeABrowser(t *testing.T) {
+	base, err := url.Parse("https://example.com/dir/page.html")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	tests := map[string]string{
+		"///cdn.example.com/app.js":       "https://cdn.example.com/app.js",
+		"////cdn.example.com/a":           "https://cdn.example.com/a",
+		"/\\/host/x":                      "https://host/x",
+		"\\\\\\host\\x":                   "https://host/x",
+		"https:/login":                    "https://example.com/login",
+		"https:login":                     "https://example.com/dir/login",
+		"https:\\\\login":                 "https://login/",
+		"https://other.test/x":            "https://other.test/x",
+		"https:///cdn.example.com/app.js": "https://cdn.example.com/app.js",
+		"http:/example.com/old":           "http://example.com/old",
+		"http:example.com/old":            "http://example.com/old",
+		"http:login":                      "http://login/",
+		"ftp:example.com/old":             "ftp://example.com/old",
+	}
+	for in, want := range tests {
+		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)
+	}
+}
