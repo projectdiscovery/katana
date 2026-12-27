@@ -105,8 +105,12 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// The read stops wherever the limit falls, which can be inside a character.
 	// A body shorter than the limit was read whole, so it is left as it is, and
 	// a body in another charset is left alone too: its last byte is a whole
-	// character there, and the decode below is what reads it.
-	if int64(len(data)) == int64(c.Options.Options.BodyReadSize) {
+	// character there, and the decode below is what reads it. A compressed body
+	// is not trimmed here at all: its bytes are the stream, and the cut falls
+	// inside the page only once it has been decoded.
+	encoded := resp.Header.Get("Content-Encoding")
+	plain := encoded == "" || strings.EqualFold(strings.TrimSpace(encoded), "identity")
+	if plain && int64(len(data)) == int64(c.Options.Options.BodyReadSize) {
 		data = utils.TrimCappedBody(data, resp.Header.Get("Content-Type"))
 	}
 
@@ -125,9 +129,15 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// read as gzip bytes parses into no links at all. The raw dump and the
 	// stored response keep the wire bytes either way.
 	textBytes := data
-	if decoded, ok, err := common.DecodeContentEncoding(data, resp.Header.Get("Content-Encoding"), c.Options.Options.BodyReadSize); ok {
+	if decoded, ok, err := common.DecodeContentEncoding(data, encoded, c.Options.Options.BodyReadSize); ok {
 		textBytes = decoded
-		text = string(decoded)
+		// the cut lands on the decoded page, so a decoded body that reaches the
+		// limit is trimmed on its own bytes: the last character is a character
+		// there, and the wire bytes above were never the page
+		if int64(len(textBytes)) == int64(c.Options.Options.BodyReadSize) {
+			textBytes = utils.TrimCappedBody(textBytes, resp.Header.Get("Content-Type"))
+		}
+		text = string(textBytes)
 	} else if err != nil {
 		gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), request.URL, err)
 	}

@@ -602,9 +602,24 @@ func TestCrawlFollowsARedirectWhoseLocationCarriesNonASCIIText(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	var (
-		mu    sync.Mutex
-		paths []string
+		mu     sync.Mutex
+		paths  []string
+		afters int
 	)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=windows-1252")
+			w.Header().Set("Location", "/after?q=\xc3\xa9")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write([]byte("<html><body>moved</body></html>"))
+			return
+		}
+		mu.Lock()
+		afters++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	})
 	crawler := newCharsetCrawler(t, func(r output.Result) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -614,11 +629,11 @@ func TestCrawlFollowsARedirectWhoseLocationCarriesNonASCIIText(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	after := 0
+	// the server is what knows how many requests it received: the followed
+	// redirect is not reported as a result of its own, so counting results hides
+	// a second request for it
+	require.Equal(t, 1, afters, "the followed redirect was requested again: %v", paths)
 	for _, u := range paths {
-		if strings.Contains(u, "/after") {
-			after++
-		}
+		require.NotContains(t, u, "q=%E9", "the queue asked for the redirect again in the body's charset")
 	}
-	require.Equal(t, 1, after, "the followed redirect was requested again: %v", paths)
 }

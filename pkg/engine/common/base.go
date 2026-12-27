@@ -956,12 +956,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		// the hop is parsed like any page, so its references are read in the
 		// charset it declares, as the main path reads them: a link written in
 		// another charset is a different URL if its bytes are taken as UTF-8
-		// the hop is parsed like any page, so its body is decoded to text and the
-		// charset it declares is recorded, as the main path does: a link written in
-		// another charset is a different URL if its bytes are taken as UTF-8
+		// the hop is parsed like any page, so its body is decoded to text and its
+		// references are read in the charset it declares. The charset is not
+		// recorded on the response: header URLs such as Location resolve through
+		// the document URL, and re-encoding that query would stop the crawl from
+		// recognising the redirect the client already followed with the bytes the
+		// server sent
 		contentType := resp.Header.Get("Content-Type")
-		wireText := string(body)
-		textBody := utils.DecodeTextBody(wireText, contentType)
+		textBody := utils.DecodeTextBody(string(body), contentType)
 		reader, _ := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
@@ -973,7 +975,6 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			RootHostname:  hostname,
 			Resp:          resp,
 			Body:          textBody,
-			Charset:       utils.TextBodyCharset(wireText, contentType),
 			Reader:        reader,
 			Technologies:  technologyKeys,
 			StatusCode:    resp.StatusCode,

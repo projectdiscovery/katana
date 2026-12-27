@@ -155,13 +155,14 @@ func TestDecodeContentEncoding(t *testing.T) {
 		require.Equal(t, page, string(decoded))
 	})
 
-	// the zstd decoder allocates the window the frame declares before it reads
-	// any output, so the crawl's read limit is the most a frame may ask for
-	t.Run("a zstd window past the read limit", func(t *testing.T) {
+	// the decoder allocates the window a frame declares before it reads any
+	// output, so the window is bounded by the decoder's own budget and not by the
+	// crawl's read limit: a page streamed with a wide window is ordinary
+	t.Run("a zstd window wider than the read limit", func(t *testing.T) {
 		// The window a frame declares is not the body: a page streamed with an
 		// 8 MiB window is read like any other and cut at the read limit, so it
 		// is decoded here rather than rejected. A frame past the decoder's own
-		// window budget is still refused; see TestZstdFrameBeyondTheWindowBudget.
+		// window budget is still refused; see TestZstdFrameBeyondTheWindowBudgetIsRejected.
 		wide := zstded(t, strings.Repeat("a", 8<<20), zstd.WithWindowSize(8<<20))
 		decoded, ok, err := DecodeContentEncoding(wide, "zstd", 1024)
 		require.NoError(t, err)
