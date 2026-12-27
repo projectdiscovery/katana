@@ -516,7 +516,11 @@ func (c *Crawler) pickSubmitControlWithin(candidates []submitControl, wait time.
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	return submitControl{}, false
+	// every candidate is still disabled: the first one in document order is
+	// still the control the form is submitted with, and the click path hovers
+	// it and waits for it to enable before it reports the failure, so it is
+	// returned instead of dropping the submission here
+	return candidates[0], true
 }
 
 // lateEnableWait bounds the wait for a field a page enables shortly after the
