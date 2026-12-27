@@ -112,6 +112,12 @@ func TestFormElementsReadEffectiveDisabledness(t *testing.T) {
 	for _, field := range form.Elements {
 		disabled[field.Attributes["name"]] = field.Disabled
 	}
+	// a missing key would satisfy require.False below, so the controls this test
+	// is about are asserted to be there first
+	require.Contains(t, disabled, "outside")
+	require.Contains(t, disabled, "in_legend")
+	require.Contains(t, disabled, "in_fieldset")
+	require.Contains(t, disabled, "select_in_fieldset")
 	require.False(t, disabled["outside"])
 	require.False(t, disabled["in_legend"], "a control in the first legend of a disabled fieldset stays enabled")
 	require.True(t, disabled["in_fieldset"])
