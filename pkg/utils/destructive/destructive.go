@@ -146,6 +146,7 @@ var (
 	// pathWords matches the path of a url.
 	pathWords = actionPattern
 	// diacriticPattern matches the words whose diacritic carries the meaning.
+	// They name a payment, so they judge a label the way labelPattern does.
 	diacriticPattern = wordsPattern(diacriticWords)
 	// wholeActionPattern matches a parameter name that is the action itself. A
 	// name that carries the word inside it, such as "send_date" or
@@ -300,15 +301,17 @@ func queryNamesAction(query string) bool {
 		if err != nil {
 			name = strings.ReplaceAll(name, "+", " ")
 		}
-		value, err = url.QueryUnescape(value)
-		if err != nil {
+		if decoded, decodeErr := url.QueryUnescape(value); decodeErr == nil {
+			value = decoded
+		} else {
+			// an undecodable value is still the value it was written as: an
+			// empty one would read as the action switched on
 			value = strings.ReplaceAll(value, "+", " ")
 		}
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if wholeActionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) ||
-			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
+		if wholeActionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -316,7 +319,8 @@ func queryNamesAction(query string) bool {
 		}
 		// a parameter named after a payment or a removal is a field of an
 		// ordinary listing until its value says the action is on
-		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) {
+		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
+			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
 			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
 				return true
 			}

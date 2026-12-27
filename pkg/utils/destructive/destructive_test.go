@@ -335,3 +335,25 @@ func TestAnEscapedActionWordInAUrlThatDoesNotParse(t *testing.T) {
 		t.Error("URL(\"/search?q=delete+account#%zz\") = true, want a search")
 	}
 }
+
+// The Turkish words for pay are payment names, so a parameter that carries one
+// is a listing field until its value turns the payment on.
+func TestTheDiacriticPaymentNameIsAListingField(t *testing.T) {
+	if URL("/x?öde=monthly") {
+		t.Error("URL(\"/x?öde=monthly\") = true, want a listing field")
+	}
+	if !URL("/x?öde=1") {
+		t.Error("URL(\"/x?öde=1\") = false, want the payment the value asks for")
+	}
+	if !Label("Ödeme yap") {
+		t.Error("Label(\"Ödeme yap\") = false, want the payment control")
+	}
+}
+
+// A value that cannot be decoded is still the value it was written as: it does
+// not become the empty value that switches a listing field on.
+func TestAnUndecodableValueIsNotTheEmptyValue(t *testing.T) {
+	if URL("/shop?购买=monthly%zz") {
+		t.Error("URL(\"/shop?购买=monthly%zz\") = true, want a listing field")
+	}
+}
