@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -344,6 +345,21 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			return false
 		}
 	}
+	// a rule can name the port the url leaves out, and the request goes to that
+	// port: the host is asked about with the scheme's default port too
+	if u.Port() == "" {
+		if port := defaultPort(u.Scheme); port != "" {
+			withPort := net.JoinHostPort(hostname, port)
+			if !np.Validate(withPort) {
+				return false
+			}
+			for _, rx := range np.DenyRules {
+				if rx.MatchString(withPort) {
+					return false
+				}
+			}
+		}
+	}
 	return true
 }
 
@@ -354,7 +370,32 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 		return false
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
-	return err == nil && scopeValidated
+	if err == nil && scopeValidated {
+		return true
+	}
+	// an in-scope rule can name the port the url leaves out, and the request
+	// goes to that port: the url is asked about with the default port written
+	// out as well
+	if parsed.Port() == "" {
+		if port := defaultPort(parsed.Scheme); port != "" {
+			withPort := *parsed.URL
+			withPort.Host = net.JoinHostPort(parsed.Hostname(), port)
+			scopeValidated, err = s.Options.ScopeManager.Validate(&withPort, root)
+			return err == nil && scopeValidated
+		}
+	}
+	return false
+}
+
+// defaultPort returns the port a scheme uses when the url writes none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	}
+	return ""
 }
 
 // Output writes a crawl result to the configured output writer.
@@ -855,15 +896,6 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
-// NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
-// It performs the following initialization steps:
-//  1. Parses the target URL and extracts the hostname
-//  2. Initializes the request queue with the configured strategy
-//  3. Enqueues the initial URL and any known files for the target
-//  4. Creates a context with optional timeout based on CrawlDuration setting
-//  5. Sets up the HTTP client with response parsing callbacks
-//
-// Returns the initialized CrawlSession or an error if initialization fails.
 // canonicalSeedURL returns raw with the canonical spelling of its host, and raw
 // itself when the host is already written that way or the URL cannot be read.
 // The path, the query and the fragment are left exactly as the user wrote them.
@@ -884,6 +916,15 @@ func canonicalSeedURL(raw string) string {
 	return parsed.String()
 }
 
+// NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
+// It performs the following initialization steps:
+//  1. Parses the target URL and extracts the hostname
+//  2. Initializes the request queue with the configured strategy
+//  3. Enqueues the initial URL and any known files for the target
+//  4. Creates a context with optional timeout based on CrawlDuration setting
+//  5. Sets up the HTTP client with response parsing callbacks
+//
+// Returns the initialized CrawlSession or an error if initialization fails.
 func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	parentCtx := s.Options.Options.Context
 	if parentCtx == nil {
@@ -897,7 +938,10 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	// the seed is requested in the canonical form of its host: net/http decides
 	// which headers a redirect carries by comparing the first request's host
 	// with the destination as text, and every hop this client resolves is
-	// written in that canonical form, so the seed has to carry it too
+	// written in that canonical form, so the seed has to carry it too. The
+	// session is still tracked under the spelling the caller passed, which is
+	// the one its checkpoint and in-flight bookkeeping use.
+	seed := URL
 	URL = canonicalSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
@@ -909,8 +953,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.trackSession(URL, queue)
-	resumeState := s.takeResumeState(URL)
+	s.trackSession(seed, queue)
+	resumeState := s.takeResumeState(seed)
 	if resumeState != nil {
 		s.setSessionResumed(queue, resumeState)
 		s.restoreSeed(queue, resumeState)

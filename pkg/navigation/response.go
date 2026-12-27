@@ -163,6 +163,9 @@ func ResolveReference(base *url.URL, reference string) string {
 		// and a reference written with the page's own scheme and no "//" is a
 		// path on the page, not an authority: "https:/login" is /login
 		reference = dropRepeatedScheme(base.Scheme, reference)
+		// a scheme that is followed by a run of slashes names a host however
+		// many slashes there are: https:///cdn.example.com/a is that host
+		reference = collapseAuthoritySlashes(reference)
 	}
 	resolved, err := base.Parse(reference)
 	if err != nil {
@@ -184,6 +187,28 @@ func trimExtraSlashes(reference string) string {
 	}
 	trimmed := strings.TrimLeft(reference, "/")
 	return "//" + trimmed
+}
+
+// collapseAuthoritySlashes reads a run of slashes after a scheme as the two
+// that name a host: a reference written with three of them, or with a scheme
+// other than the page's and one, names a host a browser loads from.
+func collapseAuthoritySlashes(reference string) string {
+	scheme := explicitScheme(reference)
+	if scheme == "" {
+		return reference
+	}
+	rest := reference[len(scheme)+1:]
+	if !strings.HasPrefix(rest, "/") {
+		return reference
+	}
+	slashes := 0
+	for slashes < len(rest) && rest[slashes] == '/' {
+		slashes++
+	}
+	if slashes == 2 {
+		return reference
+	}
+	return reference[:len(scheme)+1] + "//" + rest[slashes:]
 }
 
 // dropRepeatedScheme drops a scheme the page already uses when the reference
