@@ -83,6 +83,10 @@ func scanGrams(s string) (block, repeated bool) {
 	// period is the distance of the block being followed and run the bytes in a
 	// row that equal the byte one period back
 	period, run := 0, 0
+	// the query starts once in a url, and the block rule asks about it for every
+	// window past the threshold: searching the whole url there would make the
+	// scan quadratic
+	query := strings.IndexByte(s, '?')
 	for i := cycleGramLength; i < len(s); i++ {
 		hash = (hash-uint64(s[i-cycleGramLength])*highPower)*cycleGramBase + uint64(s[i])
 		start := i - cycleGramLength + 1
@@ -122,7 +126,7 @@ func scanGrams(s string) (block, repeated bool) {
 		} else {
 			seen = gramCount{count: 1, end: i}
 		}
-		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) && !repeatedParameter(s, i-(run+period)+1, i+1, period) {
+		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) && !repeatedParameter(s, query, i-(run+period)+1, i+1, period) {
 			// the block is found, but the scan goes on: the windows after this
 			// point are still counted, and the repeated-gram answer is the one
 			// that count gives, not the block result
@@ -141,15 +145,37 @@ func scanGrams(s string) (block, repeated bool) {
 // start is one name=value pair of the query, repeated: a cart or a filter
 // writes the same parameter many times with the same value, and that url is one
 // the crawl walked into on purpose, not a loop it is following.
-func repeatedParameter(s string, start, end, period int) bool {
-	query := strings.IndexByte(s, '?')
+func repeatedParameter(s string, query, start, end, period int) bool {
 	if query < 0 || start <= query || start >= end {
 		return false
 	}
-	if start+period > end {
-		period = end - start
+	// the run can begin in the middle of a pair, so it is widened to the
+	// boundaries of the pairs it covers before it is read
+	if amp := strings.LastIndexByte(s[:start], '&'); amp > query {
+		start = amp + 1
+	} else {
+		start = query + 1
 	}
-	return strings.Contains(s[start:start+period], "=")
+	if amp := strings.IndexByte(s[end:], '&'); amp >= 0 {
+		end += amp
+	}
+	pairs := strings.Split(s[start:end], "&")
+	if end < len(s) && len(pairs) > 1 {
+		// the last pair is cut by the end of the run
+		pairs = pairs[:len(pairs)-1]
+	}
+	if len(pairs) < 3 {
+		return false
+	}
+	// the first pair is the one before the list, so the list starts at the
+	// second: one pair repeated is a list of the same line, while a run holding
+	// two different pairs, or two values of one name, is a loop
+	for _, pair := range pairs[2:] {
+		if pair != pairs[1] {
+			return false
+		}
+	}
+	return strings.Contains(pairs[1], "=")
 }
 
 // paddingWindow reports whether the bytes in s[start:end] are one byte

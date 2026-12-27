@@ -425,3 +425,14 @@ func TestIsCycleKeepsARepeatedQueryParameter(t *testing.T) {
 	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&qty[]=1", 14)
 	require.False(t, filter.IsCycle(url))
 }
+
+// a query that alternates the values of one name is a loop, not a list of the
+// same line, and is still called a cycle however long the url is
+func TestIsCycleDetectsAnAlternatingQueryValue(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&a=1&a=2", 400)
+	require.True(t, filter.IsCycle(url))
+}
