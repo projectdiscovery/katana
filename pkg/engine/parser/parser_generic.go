@@ -84,7 +84,7 @@ func scriptJSFileJsluiceParser(resp *navigation.Response) (navigationRequests []
 		return
 	}
 	contentType := resp.Resp.Header.Get("Content-Type")
-	if !strings.HasSuffix(path, ".js") && !strings.Contains(strings.ToLower(contentType), "/javascript") {
+	if !strings.HasSuffix(path, ".js") && !isJavaScriptContentType(contentType) {
 		return
 	}
 	// Skip common js libraries

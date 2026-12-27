@@ -101,10 +101,18 @@ func NewResponseParser() *Parser {
 
 // parseResponse runs the response parsers on the navigation response
 func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []*navigation.Request) {
+	return p.parseResponse(resp, 0)
+}
+
+// parseResponse parses one document, and the inline documents its iframes carry
+// in srcdoc, which nest up to maxSrcDocNesting deep.
+func (p *Parser) parseResponse(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
 	resp = withDocumentBase(resp)
 	for _, parser := range *p {
 		switch {
-		case parser.parserType == headerParser && resp.Resp != nil:
+		// the header parsers describe the response itself, and an inline
+		// document has no response of its own: it is carried by the page's
+		case parser.parserType == headerParser && resp.Resp != nil && srcDocDepth == 0:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		case parser.parserType == bodyParser && resp.Reader != nil:
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
@@ -112,6 +120,52 @@ func (p *Parser) ParseResponse(resp *navigation.Response) (navigationRequests []
 			navigationRequests = appendFiltered(navigationRequests, parser.parserFunc(resp))
 		}
 	}
+	return append(navigationRequests, p.parseSrcDocFrames(resp, srcDocDepth)...)
+}
+
+// maxSrcDocNesting bounds how deep the inline documents of iframes are read.
+// An srcdoc attribute holds a whole HTML document, which can hold an iframe
+// with an srcdoc of its own; the limit stops a page that nests them.
+const maxSrcDocNesting = 5
+
+// parseSrcDocFrames reads the links of the inline documents that iframes carry
+// in their srcdoc attribute. The attribute is a document, not a reference: it
+// used to be handed to the endpoint expressions as if it were a script, so a
+// link such as <a href="/admin"> or an image at logo.png was missed, and a path
+// with a dot in its last segment came back cut at the dot.
+func (p *Parser) parseSrcDocFrames(resp *navigation.Response, srcDocDepth int) (navigationRequests []*navigation.Request) {
+	if srcDocDepth >= maxSrcDocNesting || resp == nil || resp.Reader == nil || resp.Resp == nil || resp.Resp.Request == nil {
+		return nil
+	}
+	resp.Reader.Find("iframe[srcdoc]").Each(func(i int, item *goquery.Selection) {
+		srcDoc, ok := item.Attr("srcdoc")
+		if !ok || strings.TrimSpace(srcDoc) == "" {
+			return
+		}
+		reader, err := goquery.NewDocumentFromReader(strings.NewReader(srcDoc))
+		if err != nil {
+			return
+		}
+		// an inline document has no url of its own: its references resolve
+		// against the page that carries it, exactly as they do in a browser, and
+		// a <base> of its own resolves against that page's base
+		inline := *resp
+		inline.Reader = reader
+		inline.Body = srcDoc
+		if base := srcDocBase(resp, reader); base != nil {
+			ctx := context.WithValue(inline.Resp.Request.Context(), documentBaseKey{}, base)
+			httpResp := *inline.Resp
+			httpResp.Request = inline.Resp.Request.WithContext(ctx)
+			inline.Resp = &httpResp
+		}
+		// custom fields describe the page, whose body and headers the top-level
+		// parse already matched: a carrier from the inline copy repeats it
+		for _, request := range p.parseResponse(&inline, srcDocDepth+1) {
+			if len(request.CustomFields) == 0 {
+				navigationRequests = append(navigationRequests, request)
+			}
+		}
+	})
 	return
 }
 
@@ -150,12 +204,93 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	if resp == nil || resp.Resp == nil || resp.Resp.Request == nil || resp.Reader == nil {
 		return resp
 	}
+	// a document read inside another one, such as the srcdoc of an iframe, has
+	// no base of its own: it resolves against the base of the page that carries
+	// it, which is already in the context
+	if _, ok := resp.Resp.Request.Context().Value(documentBaseKey{}).(*url.URL); ok {
+		return resp
+	}
 	ctx := context.WithValue(resp.Resp.Request.Context(), documentBaseKey{}, findDocumentBase(resp))
 	httpResp := *resp.Resp
 	httpResp.Request = resp.Resp.Request.WithContext(ctx)
 	parsed := *resp
 	parsed.Resp = &httpResp
+	// the bytes of a script or stylesheet are not an HTML document
+	if !isScriptOrStyleResponse(resp) {
+		parsed.Reader = withNoscriptContent(resp.Reader)
+	}
 	return &parsed
+}
+
+// withNoscriptContent returns doc with the markup of each <noscript> parsed
+// into elements. An HTML parser with scripting on, as browsers and
+// x/net/html are, keeps that markup as text, so the links a site offers
+// browsers without JavaScript are not elements the tag parsers can find.
+// The document is copied only when it has such markup.
+func withNoscriptContent(doc *goquery.Document) *goquery.Document {
+	withMarkup := doc.Find("noscript").FilterFunction(func(_ int, s *goquery.Selection) bool {
+		return noscriptHasMarkup(s)
+	})
+	if withMarkup.Length() == 0 {
+		return doc
+	}
+	expanded := goquery.CloneDocument(doc)
+	expanded.Find("noscript").Each(func(_ int, s *goquery.Selection) {
+		node := s.Get(0)
+		if node.Parent == nil || node.Parent.Type != html.ElementNode || !noscriptHasMarkup(s) {
+			return
+		}
+		context := node.Parent
+		if context.DataAtom == atom.Head {
+			// a head context drops body elements such as <img> and <a>
+			context = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+		}
+		// goquery's ReplaceWithHtml panics on markup the parser rejects, such
+		// as nesting past its depth limit; that markup stays text instead
+		nodes, err := html.ParseFragment(strings.NewReader(s.Text()), context)
+		if err != nil {
+			return
+		}
+		for _, n := range nodes {
+			markNoscriptNode(n)
+			node.Parent.InsertBefore(n, node)
+		}
+		node.Parent.RemoveChild(node)
+	})
+	return expanded
+}
+
+// noscriptAttr marks the elements read out of a <noscript>, which a browser
+// with scripting on never builds
+const noscriptAttr = "data-katana-noscript"
+
+// markNoscriptNode marks n and the elements below it as read out of a noscript
+func markNoscriptNode(n *html.Node) {
+	if n.Type == html.ElementNode {
+		n.Attr = append(n.Attr, html.Attribute{Key: noscriptAttr})
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		markNoscriptNode(c)
+	}
+}
+
+// fromNoscriptOfOtherForm reports whether a form control was read out of a
+// noscript and does not belong to a form read out of one as well. It is not
+// part of the form around the noscript: a browser with scripting on never
+// builds it, so it changes neither the data set, the submitter nor the method.
+func fromNoscriptOfOtherForm(item *goquery.Selection) bool {
+	if _, ok := item.Attr(noscriptAttr); !ok {
+		return false
+	}
+	_, inForm := item.Closest("form").Attr(noscriptAttr)
+	return !inForm
+}
+
+// noscriptHasMarkup reports whether the parser kept the content of a
+// <noscript> as text. Inside <svg> or <math> its children are already
+// elements and are left as they are.
+func noscriptHasMarkup(s *goquery.Selection) bool {
+	return s.Children().Length() == 0 && strings.TrimSpace(s.Text()) != ""
 }
 
 // documentBase returns the URL that references in the HTML of resp resolve
@@ -190,6 +325,32 @@ func findDocumentBase(resp *navigation.Response) *url.URL {
 	return requestURL
 }
 
+// srcDocBase returns the base the references of an inline document resolve
+// against: its own <base> resolved against the base of the page that carries it,
+// or that page's base when it has none.
+func srcDocBase(parent *navigation.Response, reader *goquery.Document) *url.URL {
+	inherited := documentBase(parent)
+	if reader == nil {
+		return inherited
+	}
+	for _, node := range reader.Nodes {
+		href, ok := firstBaseHref(node)
+		if !ok {
+			continue
+		}
+		reference, err := url.Parse(href)
+		if err != nil {
+			return inherited
+		}
+		base := inherited.ResolveReference(reference)
+		if base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") {
+			return inherited
+		}
+		return base
+	}
+	return inherited
+}
+
 // firstBaseHref returns the href of the first HTML <base> element with one,
 // in tree order, skipping template contents.
 func firstBaseHref(node *html.Node) (string, bool) {
@@ -217,7 +378,7 @@ func firstBaseHref(node *html.Node) (string, bool) {
 func isScriptOrStyleResponse(resp *navigation.Response) bool {
 	contentType := strings.ToLower(resp.Resp.Header.Get("Content-Type"))
 	return stringsutil.HasSuffixAny(strings.ToLower(resp.Resp.Request.URL.Path), ".js", ".css") ||
-		strings.Contains(contentType, "/javascript") || strings.Contains(contentType, "text/css")
+		isJavaScriptContentType(contentType) || strings.Contains(contentType, "text/css")
 }
 
 // documentResponse returns resp with its request URL replaced by the document
@@ -368,32 +529,44 @@ func bodyImportMapParser(resp *navigation.Response) (navigationRequests []*navig
 		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "importmap") {
 			return
 		}
+		// read loosely: a browser skips an entry of the wrong type and keeps
+		// its siblings, so one bad entry must not hide the rest
 		var importMap struct {
-			Imports   map[string]string            `json:"imports"`
-			Scopes    map[string]map[string]string `json:"scopes"`
-			Integrity map[string]string            `json:"integrity"`
+			Imports   map[string]any `json:"imports"`
+			Scopes    map[string]any `json:"scopes"`
+			Integrity map[string]any `json:"integrity"`
 		}
-		if json.Unmarshal([]byte(item.Text()), &importMap) != nil {
+		if decodeLoosely(item.Text(), &importMap) != nil {
 			return
 		}
-		specifiers := []map[string]string{importMap.Imports}
+		specifiers := []any{importMap.Imports}
 		for _, scope := range importMap.Scopes {
 			specifiers = append(specifiers, scope)
 		}
 		for _, mapping := range specifiers {
+			mapping, _ := mapping.(map[string]any)
 			for _, target := range mapping {
-				if target != "" {
+				if target, ok := target.(string); ok && target != "" {
 					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 				}
 			}
 		}
-		for target := range importMap.Integrity {
-			if target != "" {
+		for target, hash := range importMap.Integrity {
+			if _, ok := hash.(string); ok && target != "" {
 				navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "importmap", resp))
 			}
 		}
 	})
 	return
+}
+
+// decodeLoosely decodes JSON into v, keeping numbers as text: a number no
+// float64 holds, such as 1e400, would otherwise fail the whole document over a
+// field that is never read.
+func decodeLoosely(text string, v any) error {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	return decoder.Decode(v)
 }
 
 // bodySpeculationRulesParser reads the URLs a page asks the browser to
@@ -405,22 +578,20 @@ func bodySpeculationRulesParser(resp *navigation.Response) (navigationRequests [
 		if !strings.EqualFold(strings.Trim(scriptType, " \t\n\f\r"), "speculationrules") {
 			return
 		}
-		type rule struct {
-			URLs []string `json:"urls"`
-		}
+		// read loosely, as a browser keeps the valid rules next to a bad one
 		var rules struct {
-			Prefetch  []rule `json:"prefetch"`
-			Prerender []rule `json:"prerender"`
+			Prefetch  []any `json:"prefetch"`
+			Prerender []any `json:"prerender"`
 		}
-		if json.Unmarshal([]byte(item.Text()), &rules) != nil {
+		if decodeLoosely(item.Text(), &rules) != nil {
 			return
 		}
-		for _, action := range [][]rule{rules.Prefetch, rules.Prerender} {
-			for _, rule := range action {
-				for _, target := range rule.URLs {
-					if target != "" {
-						navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
-					}
+		for _, rule := range append(rules.Prefetch, rules.Prerender...) {
+			rule, _ := rule.(map[string]any)
+			urls, _ := rule["urls"].([]any)
+			for _, target := range urls {
+				if target, ok := target.(string); ok && target != "" {
+					navigationRequests = append(navigationRequests, newScriptRequest(target, "script", "speculationrules", resp))
 				}
 			}
 		}
@@ -456,13 +627,6 @@ func bodyIframeTagParser(resp *navigation.Response) (navigationRequests []*navig
 		src, ok := item.Attr("src")
 		if ok && src != "" {
 			navigationRequests = append(navigationRequests, newDocumentRequest(src, "iframe", "src", resp))
-		}
-		srcDoc, ok := item.Attr("srcdoc")
-		if ok && srcDoc != "" {
-			endpoints := utils.ExtractRelativeEndpoints(srcDoc)
-			for _, item := range endpoints {
-				navigationRequests = append(navigationRequests, newDocumentRequest(item, "iframe", "srcdoc", resp))
-			}
 		}
 	})
 	return
@@ -890,7 +1054,7 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
 	add := func(item *goquery.Selection) {
-		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
 		}
 		// submit/button/image/reset controls are only successful when
@@ -924,6 +1088,9 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 // form owner at all, reported as nil.
 func formOwner(doc, item *goquery.Selection) *goquery.Selection {
 	var form *goquery.Selection
+	if fromNoscriptOfOtherForm(item) {
+		return nil
+	}
 	if id, ok := item.Attr("form"); ok {
 		if id != "" {
 			doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
@@ -1104,7 +1271,15 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						// a GET submission replaces the action URL's query with
 						// the form data set instead of merging them
 						parsed.Params = body.values
-						req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+						// the form's fields are part of what is submitted, and a
+						// hidden field can carry the action the formaction does
+						// not name: the gate reads the URL that goes out
+						submitted := parsed.String()
+						if !allowDestructive && destructive.Target(submitted) {
+							navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
+							return
+						}
+						req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 					}
 				case http.MethodPost:
 					bodyString, contentType := body.encode()
@@ -1243,8 +1418,20 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// refuses is not submitted here either: the headless engine already
 		// refuses to fill and submit that form, and every engine parses its
 		// forms through this function
-		if !allowDestructive && destructive.Target(actionURL) {
-			return
+		if !allowDestructive {
+			// a GET submission replaces the action's query with the form's
+			// fields, so the action's own query is not what is requested and
+			// says nothing about the submission; a POST keeps it
+			gate := actionURL
+			if method == http.MethodGet {
+				if u, err := url.Parse(actionURL); err == nil {
+					u.RawQuery = ""
+					gate = u.String()
+				}
+			}
+			if destructive.Target(gate) {
+				return
+			}
 		}
 
 		parsed, err := urlutil.Parse(actionURL)
@@ -1289,7 +1476,16 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = body.values
-			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
+			// the action can be carried by a field rather than by the action
+			// attribute, and a GET submission puts it in the query, so the URL
+			// that is submitted is the one the gate has to read. It is read
+			// before the charset conversion: the detector reads UTF-8, and a
+			// legacy-charset page would hand it bytes it cannot decode.
+			submitted := parsed.String()
+			if !allowDestructive && destructive.Target(submitted) {
+				return
+			}
+			req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString
@@ -1393,8 +1589,9 @@ func scriptContentRegexParser(resp *navigation.Response) (navigationRequests []*
 func scriptJSFileRegexParser(resp *navigation.Response) (navigationRequests []*navigation.Request) {
 	// Only process javascript file based on path or content type
 	// CSS, JS are supported for relative endpoint extraction.
+	path := strings.ToLower(resp.Resp.Request.URL.Path)
 	contentType := resp.Resp.Header.Get("Content-Type")
-	if !stringsutil.HasSuffixAny(resp.Resp.Request.URL.Path, ".js", ".css") && !strings.Contains(contentType, "/javascript") {
+	if !stringsutil.HasSuffixAny(path, ".js", ".css") && !isJavaScriptContentType(contentType) {
 		return
 	}
 
@@ -1428,19 +1625,23 @@ func nextBuildManifestParser(resp *navigation.Response) (navigationRequests []*n
 	assetRoot := root + manifestPrefix
 	routeRoot := root + utils.NextBuildManifestRouteBasePath(resp.Body, manifestPrefix)
 	source := manifestURL.String()
-	routes, assets := utils.ParseNextBuildManifest(resp.Body)
+	routes, rewrites, assets := utils.ParseNextBuildManifest(resp.Body)
 	// a manifest on another host, such as an assetPrefix CDN, does not tell
 	// which origin serves the pages, so only its chunks are queued; the www
 	// host a seed redirects to is the same app
 	appHost := func(host string) string { return strings.TrimPrefix(strings.ToLower(host), "www.") }
 	if resp.RootHostname == "" || appHost(manifestURL.Hostname()) == appHost(resp.RootHostname) {
-		for _, route := range routes {
-			routeURL := routeRoot + route
-			if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
-				routeURL = route
+		queue := func(base string, paths []string) {
+			for _, path := range paths {
+				target := base + path
+				if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+					target = path
+				}
+				navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(target, source, "js", "next-build-manifest", resp))
 			}
-			navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(routeURL, source, "js", "next-build-manifest", resp))
 		}
+		queue(routeRoot, routes)
+		queue(root, rewrites)
 	}
 	for _, asset := range assets {
 		navigationRequests = append(navigationRequests, navigation.NewScriptNavigationRequestURL(assetRoot+"/_next/"+asset, source, "js", "next-build-manifest", resp))
@@ -1743,13 +1944,15 @@ func isJavaScriptContentType(contentType string) bool {
 	if err != nil {
 		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
 	}
-	switch strings.ToLower(mediaType) {
+	mediaType = strings.ToLower(mediaType)
+	switch mediaType {
 	case "application/javascript", "text/javascript",
 		"application/x-javascript", "text/x-javascript",
 		"application/ecmascript", "text/ecmascript":
 		return true
 	}
-	return false
+	// old types with a version, such as text/javascript1.5
+	return stringsutil.HasPrefixAny(mediaType, "text/javascript1", "application/javascript1")
 }
 
 // isTextualResponse reports whether resp's body should be regex-scraped for

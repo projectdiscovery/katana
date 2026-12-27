@@ -2,10 +2,16 @@ package files
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,4 +86,68 @@ func TestTextSitemapKeepsFinalURLEndingExactlyAtTheCap(t *testing.T) {
 	// one more byte means the last line is only part of a URL
 	locs = textSitemapLocs(t, []byte(body+"x"))
 	require.Equal(t, "http://a.test/page", locs[len(locs)-1])
+}
+
+// The crawler reads one byte past the cap too, so a URL line the cap cut is
+// dropped instead of being kept as a shorter URL.
+func TestTextSitemapCrawlerDropsLineCutByTheSizeCap(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sitemap.xml" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+
+	good := server.URL + "/good\n"
+	tail := server.URL + "/cut"
+	fillerLen := maxSitemapSize - len(good) - len(tail)
+	require.Positive(t, fillerLen)
+	body = good + strings.Repeat("#", fillerLen) + "\n" + tail
+	require.Equal(t, maxSitemapSize+1, len(body))
+	truncated := tail[:len(tail)-1]
+
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.RetryMax = 0
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, opts)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), server.URL)
+	require.NoError(t, err)
+
+	var urls []string
+	for _, request := range requests {
+		urls = append(urls, request.URL)
+	}
+	require.Contains(t, urls, server.URL+"/good")
+	require.NotContains(t, urls, truncated, "a URL cut by the size cap was kept")
+}
+
+// A body that fails partway still yields the URLs that ended before the cut,
+// and not the unfinished last line.
+func TestTextSitemapCrawlerKeepsCompletedURLsAfterReadFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sitemap.xml" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(buffered, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\nConnection: close\r\n\r\n")
+		_, _ = fmt.Fprint(buffered, "http://a.test/one\nhttp://a.test/thr")
+		_ = buffered.Flush()
+	}))
+	defer server.Close()
+
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.RetryMax = 0
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, opts)
+	requests, err := New(client, "sitemapxml").RequestWithContext(context.Background(), server.URL)
+	require.NoError(t, err)
+	require.Len(t, requests, 1)
+	require.Equal(t, "http://a.test/one", requests[0].URL)
 }

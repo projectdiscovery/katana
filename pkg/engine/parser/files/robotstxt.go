@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -26,6 +25,8 @@ type robotsTxtCrawler struct {
 	scope       ScopeValidator
 	limit       *requestLimit
 	maxBodySize int
+	hooks       *requestHooks
+	cache       *bodyCache
 }
 
 // Visit visits the provided URL with file crawlers
@@ -41,30 +42,37 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		})
 	}
 	requestURL := fmt.Sprintf("%s/robots.txt", URL)
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	sizeLimit := r.robotsSizeLimit()
+	// one robots.txt per origin serves every seed on that host, and the cache
+	// waits for the crawl's request limits only when it has to fetch
+	file, err := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, sizeLimit+1)
 	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not create request")
-	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
-
-	resp, err := r.httpclient.Do(req)
-	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			gologger.Error().Msgf("Error closing response body: %v\n", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-	}()
-
+		// a connection dropped mid-read still leaves the bytes before it, and
+		// they carry the directives that came before the drop: only a fetch
+		// that produced nothing at all fails the file
+		if file == nil {
+			return nil, errkit.Wrap(err, "robotscrawler: could not do request")
+		}
+	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well, before a non-2xx cached answer returns early
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	// the body of an error or redirect response is not a robots.txt
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if file == nil || !file.ok() {
 		return nil, nil
 	}
-	sizeLimit := r.robotsSizeLimit()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(sizeLimit)+1))
-	if err != nil {
-		return nil, errkit.Wrap(err, "robotscrawler: could not read response")
+	resp := file.response()
+	body := file.body
+	// a body that was cut mid-read can end in half a directive, and half a
+	// directive is not one: the unfinished last line is dropped with the bytes
+	// that never arrived
+	if file.truncated {
+		body = dropPartialLine(body)
 	}
 	// cut on the raw bytes: normalizing first can shrink an over-cap body
 	// below the cap and keep a partial last line
@@ -76,7 +84,7 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 
 	// robots.txt can declare sitemap locations via "Sitemap:" directives;
 	// fetch and parse them so their URLs are discovered as well.
-	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit}
+	sitemapCrawler := &sitemapXmlCrawler{httpclient: r.httpclient, scope: r.scope, limit: r.limit, hooks: r.hooks, cache: r.cache}
 	ctx = withFetchedSitemaps(ctx)
 	root := rootHostname(URL)
 	for _, sitemapURL := range parseSitemapDirectives(body) {
@@ -111,6 +119,15 @@ func normalizeRobotsText(body []byte) []byte {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 	return bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
+}
+
+// dropPartialLine removes the unfinished last line of a body that was cut
+// mid-read: half a directive is not a directive.
+func dropPartialLine(body []byte) []byte {
+	if i := bytes.LastIndexAny(body, "\r\n"); i >= 0 {
+		return body[:i+1]
+	}
+	return nil
 }
 
 // dropCutLine trims a body that was cut by the size cap (it is read one byte

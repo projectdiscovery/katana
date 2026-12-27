@@ -1,6 +1,8 @@
 package standard
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"math"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -534,4 +537,116 @@ func TestCrawlHonoursTheFormAcceptCharset(t *testing.T) {
 		"a form that names UTF-8 submits UTF-8, whatever the page declares")
 	require.Contains(t, urls, strings.ToLower(srv.URL+"/page?q=%D6%D0%CE%C4"),
 		"a form that names no charset submits the charset of the page")
+}
+
+// A redirect hop is parsed like any page, so the references it carries are read
+// in the charset it declares. The crawl asks for gzip itself, so the transport
+// leaves the hop compressed and the callback is what decodes it: without that
+// decode the hop is parsed as gzip bytes and its link is never read.
+func TestCrawlReadsTheReferencesOfARedirectHopWithItsCharset(t *testing.T) {
+	// large and repetitive, so gzip does not store the link verbatim
+	hopPage := `<html><body>` + strings.Repeat("<p>filler for the hop body</p>", 200) +
+		`<a href="/` + "\xd6\xd0\xce\xc4" + `">next</a></body></html>`
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/" {
+			var compressed bytes.Buffer
+			zw := gzip.NewWriter(&compressed)
+			_, _ = zw.Write([]byte(hopPage))
+			_ = zw.Close()
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Location", "/after")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write(compressed.Bytes())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	options, err := types.NewCrawlerOptions(&types.Options{
+		MaxDepth:      2,
+		FieldScope:    "rdn",
+		BodyReadSize:  math.MaxInt,
+		Timeout:       5,
+		Concurrency:   1,
+		Parallelism:   1,
+		Strategy:      "breadth-first",
+		Silent:        true,
+		CustomHeaders: goflags.StringSlice{"Accept-Encoding: gzip"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = options.Close() })
+	crawler, err := New(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = crawler.Close() })
+
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	// what the server received is the signal: the hop's link written in GBK is the
+	// path 中文, and reading the bytes as UTF-8 would ask for the GBK bytes instead
+	require.Contains(t, paths, "/中文", "the hop's link was not read in the hop's charset")
+	for _, p := range paths {
+		require.NotEqual(t, "/\xd6\xd0\xce\xc4", p, "the GBK bytes of the hop's link were requested as a URL")
+	}
+}
+
+// A redirect's Location is a header, not page text: it is resolved against the
+// bytes the server sent, which is what the HTTP client followed, so recording the
+// body charset on the hop must not re-encode the query and leave the crawl with a
+// second request for the same redirect.
+func TestCrawlFollowsARedirectWhoseLocationCarriesNonASCIIText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=windows-1252")
+			// the header carries é as UTF-8, which is what a Go server writes, while
+			// the body declares windows-1252: the client follows the header bytes
+			w.Header().Set("Location", "/after?q=\xc3\xa9")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write([]byte("<html><body>moved</body></html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu     sync.Mutex
+		paths  []string
+		afters int
+	)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=windows-1252")
+			w.Header().Set("Location", "/after?q=\xc3\xa9")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write([]byte("<html><body>moved</body></html>"))
+			return
+		}
+		mu.Lock()
+		afters++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	})
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		paths = append(paths, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	// the server is what knows how many requests it received: the followed
+	// redirect is not reported as a result of its own, so counting results hides
+	// a second request for it
+	require.Equal(t, 1, afters, "the followed redirect was requested again: %v", paths)
+	for _, u := range paths {
+		require.NotContains(t, u, "q=%E9", "the queue asked for the redirect again in the body's charset")
+	}
 }
