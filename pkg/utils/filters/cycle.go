@@ -83,6 +83,9 @@ func scanGrams(s string) (block, repeated bool) {
 	// period is the distance of the block being followed and run the bytes in a
 	// row that equal the byte one period back
 	period, run := 0, 0
+	// the exemption of the current run is decided once: reading the whole run
+	// again at every byte would make one long url cost more than the crawl
+	runChecked, runExempt := false, false
 	// the query starts once in a url, and the block rule asks about it for every
 	// window past the threshold: searching the whole url there would make the
 	// scan quadratic
@@ -94,6 +97,7 @@ func scanGrams(s string) (block, repeated bool) {
 			run++
 		} else {
 			period, run = 0, 0
+			runChecked, runExempt = false, false
 		}
 
 		seen, known := counts[hash]
@@ -126,11 +130,16 @@ func scanGrams(s string) (block, repeated bool) {
 		} else {
 			seen = gramCount{count: 1, end: i}
 		}
-		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) && !repeatedParameter(s, query, i-(run+period)+1, i+1, period) {
+		if !block && period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
+			if !runChecked {
+				runChecked = true
+				runExempt = oneQueryValue(s, query, i-(run+period)+1, i+1) ||
+					repeatedParameter(s, query, i-(run+period)+1, i+1, period)
+			}
 			// the block is found, but the scan goes on: the windows after this
 			// point are still counted, and the repeated-gram answer is the one
 			// that count gives, not the block result
-			block = true
+			block = !runExempt
 		}
 		if !known && len(counts) >= maxCycleWindows {
 			continue
@@ -139,6 +148,25 @@ func scanGrams(s string) (block, repeated bool) {
 		counts[hash] = seen
 	}
 	return block, repeated
+}
+
+// oneQueryValue reports whether the run at s[start:end] lies inside one value of
+// the query: a chart's data, a padded token. A value repeats a short unit all
+// the time and the crawl was sent to the page on purpose, so it is not a loop.
+func oneQueryValue(s string, query, start, end int) bool {
+	if query < 0 || start <= query || start >= end {
+		return false
+	}
+	if strings.ContainsAny(s[start:end], "&/?") {
+		return false
+	}
+	// the run is inside the value that follows the last "=" before it, with no
+	// other pair in between
+	eq := strings.LastIndexByte(s[query:start], '=')
+	if eq < 0 {
+		return false
+	}
+	return strings.IndexByte(s[query+eq:start], '&') < 0
 }
 
 // repeatedParameter reports whether the block that ends at end and starts at
@@ -160,9 +188,12 @@ func repeatedParameter(s string, query, start, end, period int) bool {
 		end += amp
 	}
 	pairs := strings.Split(s[start:end], "&")
-	if end < len(s) && len(pairs) > 1 {
-		// the last pair is cut by the end of the run
-		pairs = pairs[:len(pairs)-1]
+	if len(pairs) > 1 {
+		// the last pair can be cut by the end of the url or by the end of the
+		// run: an empty one, or one that is the start of the pair above it
+		if last := pairs[len(pairs)-1]; last == "" || (len(last) < len(pairs[len(pairs)-2]) && strings.HasPrefix(pairs[len(pairs)-2], last)) {
+			pairs = pairs[:len(pairs)-1]
+		}
 	}
 	if len(pairs) < 3 {
 		return false

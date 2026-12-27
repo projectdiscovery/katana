@@ -436,3 +436,26 @@ func TestIsCycleDetectsAnAlternatingQueryValue(t *testing.T) {
 	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&a=1&a=2", 400)
 	require.True(t, filter.IsCycle(url))
 }
+
+// a value that repeats a short unit is data the crawl was sent to, not a loop,
+// and a list that ends with a trailing separator is still a list
+func TestIsCycleKeepsValuesAndLists(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	require.False(t, filter.IsCycle("https://example.com/chart?d="+strings.Repeat("0,", 60)))
+	require.False(t, filter.IsCycle("https://example.com/?q="+strings.Repeat("%C2%A0", 19)))
+	require.False(t, filter.IsCycle("https://shop.example.com/cart?"+strings.Repeat("qty[]=1&", 14)))
+}
+
+// a long query of repeated pairs is decided once, so one url cannot hold a
+// crawl worker while the scan re-reads the run at every byte
+func TestIsCycleStopsReadingTheRunOnceTheBlockIsFound(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := "https://target/?" + strings.Repeat("a=1&", 50000)
+	require.False(t, filter.IsCycle(url))
+}
