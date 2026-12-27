@@ -90,6 +90,30 @@ func TestResponseRetryAfter(t *testing.T) {
 	require.Zero(t, ResponseRetryAfter(&navigation.Response{}))
 }
 
+// A throttled page the content filters dropped, or whose body could not be
+// read, reaches the crawl with its status and flattened headers and no Resp.
+// The wait it asked for is still read.
+func TestResponseRetryAfterOfAPageWithoutResp(t *testing.T) {
+	resp := &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Retry-After": "5"}}
+	require.Equal(t, 5*time.Second, ResponseRetryAfter(resp))
+
+	resp = &navigation.Response{StatusCode: http.StatusServiceUnavailable, Headers: map[string]string{"retry-after": "6"}}
+	require.Equal(t, 6*time.Second, ResponseRetryAfter(resp), "the header name may come in any case")
+
+	resp = &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Retry-After": "3600"}}
+	require.Equal(t, retryAfterCap, ResponseRetryAfter(resp), "a wait past the cap is capped")
+
+	resp = &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Content-Type": "text/html"}}
+	require.Zero(t, ResponseRetryAfter(resp), "no Retry-After asks for no wait")
+
+	// the response the client returned is what is read when there is one
+	resp = &navigation.Response{
+		Resp:    &http.Response{Header: http.Header{"Retry-After": {"2"}}},
+		Headers: map[string]string{"Retry-After": "9"},
+	}
+	require.Equal(t, 2*time.Second, ResponseRetryAfter(resp))
+}
+
 // The header a host sends may arrive with any case in its name, and a response
 // read through the browser carries lower-case names throughout.
 func TestRetryAfterIsReadWhateverTheHeaderCase(t *testing.T) {

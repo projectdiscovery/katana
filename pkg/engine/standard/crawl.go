@@ -102,6 +102,10 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	limitReader := io.LimitReader(resp.Body, int64(c.Options.Options.BodyReadSize))
 	data, err := io.ReadAll(limitReader)
 	if err != nil {
+		// a throttled page is a throttle whether its body arrived or not: a
+		// client that gave up waiting out its Retry-After hands the response
+		// back with the body already closed
+		keepThrottle(response, resp)
 		return response, err
 	}
 	// The read stops wherever the limit falls, which can be inside a character.
@@ -193,12 +197,12 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 			content = append(content, location...)
 		}
 		if !c.Options.UniqueFilter.UniqueContent(content) {
-			return &navigation.Response{}, nil
+			return keepThrottle(&navigation.Response{}, resp), nil
 		}
 	}
 	// the similarity of redirect bodies says nothing about their targets
 	if !isRedirect && !isSOAPService && c.Options.ContentSimilarity != nil && !c.Options.ContentSimilarity.Accept(body) {
-		return &navigation.Response{}, nil
+		return keepThrottle(&navigation.Response{}, resp), nil
 	}
 
 	if c.Options.Wappalyzer != nil {
@@ -243,4 +247,18 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	response.Raw = string(rawResponseBytes)
 
 	return response, nil
+}
+
+// keepThrottle puts the status and headers of a throttled answer on a response
+// that otherwise carries no page, so the crawl records the throttle and the
+// wait the host asked for. A rate limiter sends the same short body every
+// time, and the copy the content filters drop is a throttle all the same. Resp
+// and Body stay empty, which is what keeps a dropped page out of the output
+// and unparsed; any other status is left as it was.
+func keepThrottle(response *navigation.Response, resp *http.Response) *navigation.Response {
+	if common.IsThrottled(resp.StatusCode) {
+		response.StatusCode = resp.StatusCode
+		response.Headers = utils.FlattenHeaders(resp.Header)
+	}
+	return response
 }
