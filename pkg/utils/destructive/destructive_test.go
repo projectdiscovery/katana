@@ -463,6 +463,17 @@ func TestAStatusLabelIsNotAControl(t *testing.T) {
 			t.Errorf("Label(%q) = true, want a status tab", label)
 		}
 	}
+	// a marker that does not touch the word is not a status
+	for _, label := range []string{"删除已选", "删除未读", "未使用を削除"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the control", label)
+		}
+	}
+	for _, label := range []string{"未删除", "削除済み"} {
+		if Label(label) {
+			t.Errorf("Label(%q) = true, want a status tab", label)
+		}
+	}
 	// the same words without the marker are the controls they are
 	for _, label := range []string{"删除", "取消", "削除"} {
 		if !Label(label) {

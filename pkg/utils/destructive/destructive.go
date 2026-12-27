@@ -226,7 +226,30 @@ func Label(s string) bool {
 	// a status label says what happened to a thing, not what a control does:
 	// 已删除 is "deleted", 未删除 is "not deleted", 削除済み is "already deleted"
 	if hasJoinedWord(s, joinedActionWords, joinedLabelWords) {
-		return !strings.ContainsAny(s, "已未済")
+		return hasUnmarkedWord(s, joinedActionWords, joinedLabelWords)
+	}
+	return false
+}
+
+// hasUnmarkedWord reports whether a word of the groups stands in s without a
+// status marker touching it: 已 or 未 right before it, 済 right after it.
+// 删除已选 is still a delete, the marker is not beside the word.
+func hasUnmarkedWord(s string, groups ...[]string) bool {
+	for _, group := range groups {
+		for _, word := range group {
+			for i := 0; i < len(s); {
+				j := strings.Index(s[i:], word)
+				if j < 0 {
+					break
+				}
+				start, end := i+j, i+j+len(word)
+				before, after := s[:start], s[end:]
+				if !strings.HasSuffix(before, "已") && !strings.HasSuffix(before, "未") && !strings.HasPrefix(after, "済") {
+					return true
+				}
+				i = end
+			}
+		}
 	}
 	return false
 }
