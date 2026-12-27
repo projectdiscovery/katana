@@ -59,6 +59,23 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // hop after net/http has made that decision.
 var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
 
+// chainLostCredentials reports whether a hop of the chain is missing a
+// credential the first request carried, which is how net/http says it stopped
+// forwarding that credential.
+func chainLostCredentials(via []*http.Request) bool {
+	if len(via) < 2 {
+		return false
+	}
+	for _, hop := range via[1:] {
+		for _, name := range redirectCredentials {
+			if via[0].Header.Get(name) != "" && hop.Header.Get(name) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sameChainHostname reports whether every hop of the chain names the same host
 // as u.
 func sameChainHostname(via []*http.Request, u *url.URL) bool {
@@ -161,7 +178,16 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							// there.
 							resolvedURL := req.URL
 							req.URL = parsed
-							if sameChainHostname(via, parsed) {
+							if chainLostCredentials(via) {
+								// net/http re-derives the headers of every hop from
+								// the first request, so a hop whose host it reads
+								// as the initial one carries the credentials again
+								// although an earlier hop of the chain lost them.
+								// Once the chain lost them, it stays without them.
+								for _, name := range redirectCredentials {
+									req.Header.Del(name)
+								}
+							} else if sameChainHostname(via, parsed) {
 								// net/http reads a Location without a host as a
 								// different host and drops the credentials, and the
 								// hop is then written back to the host that sent the

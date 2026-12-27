@@ -352,3 +352,35 @@ func TestRedirectRestoresCredentialsWhenTheChainStayedOnOneHost(t *testing.T) {
 	require.Equal(t, "Bearer secret", next.Header.Get("Authorization"))
 	require.Equal(t, "session=1", next.Header.Get("Cookie"))
 }
+
+// once a chain has lost its credentials it does not get them back: net/http
+// re-derives each hop's headers from the first request, so a hop on a host it
+// reads as the initial one would carry them again although the first hop lost
+// them on the way to another host
+func TestRedirectDoesNotRestoreCredentialsTheChainLost(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	via := []*http.Request{
+		{URL: mustParseURL(t, "https://example.test/start"), Header: http.Header{}},
+		{URL: mustParseURL(t, "https://sub.example.test/one"), Header: http.Header{}},
+	}
+	via[0].Header.Set("Authorization", "Bearer secret")
+	via[0].Header.Set("Cookie", "session=1")
+
+	req := &http.Request{
+		URL:    mustParseURL(t, "https://sub.example.test/two"),
+		Header: http.Header{},
+		Response: &http.Response{Header: http.Header{
+			"Location": []string{"https://sub.example.test/two"},
+		}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Empty(t, req.Header.Get("Authorization"), "a credential the chain lost was put back")
+	require.Empty(t, req.Header.Get("Cookie"), "a cookie the chain lost was put back")
+}
