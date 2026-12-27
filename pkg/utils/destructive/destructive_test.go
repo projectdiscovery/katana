@@ -313,3 +313,30 @@ func TestAJoinedScriptPaymentParameterName(t *testing.T) {
 		t.Error("URL(\"/shop?购买=monthly\") = true, want a listing field")
 	}
 }
+
+// A short verb names the action as a whole path segment and as a parameter,
+// and stays prose inside a compound path: /users/sil/42 deletes, /iptal-politikasi
+// is a policy page.
+func TestAShortVerbAsASegmentAndAsProse(t *testing.T) {
+	for _, target := range []string{"/users/sil/42", "/users/cikis/42", "/users?sil=42", "/users?iptal=42", "/app#/users/sil"} {
+		if !URL(target) {
+			t.Errorf("URL(%q) = false, want the action", target)
+		}
+	}
+	if URL("/iptal-politikasi") {
+		t.Error("URL(\"/iptal-politikasi\") = true, want a policy page")
+	}
+}
+
+// A label that names the purchase as part of a document about it is prose: a
+// buying guide is not a buy button, while a plain or an urgent one is.
+func TestAPurchaseGuideIsNotABuyButton(t *testing.T) {
+	if Label("购买指南") {
+		t.Error("Label(\"购买指南\") = true, want a guide")
+	}
+	for _, label := range []string{"购买", "立即购买", "取消订阅", "取消订单"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the control", label)
+		}
+	}
+}

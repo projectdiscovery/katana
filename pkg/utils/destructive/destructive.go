@@ -56,7 +56,7 @@ var translatedActionWords = []string{
 	// Polish
 	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
 	// Turkish
-	`kaldir`,
+	`kaldir`, `iptal`, `cikis`, `sil`,
 	// Russian
 	`удалить`, `стереть`, `отменить`, `выйти`, `отписаться`,
 }
@@ -73,7 +73,19 @@ var translatedLabelWords = []string{
 	`kupic`, `zaplacic`,
 	`satin al`,
 	`купить`, `оплатить`,
+}
+
+// shortActionWords are the action words a page also writes as prose: a Turkish
+// policy page carries "iptal" in a compound, so the word names the action only
+// where a path segment is the word itself.
+var shortActionWords = []string{
 	`iptal`, `cikis`, `sil`,
+}
+
+// proseSuffixes are the words that turn a joined-script label into a document
+// about the action rather than the action: 购买指南 is a buying guide.
+var proseSuffixes = []string{
+	`指南`, `说明`, `説明`, `政策`, `条款`, `規約`,
 }
 
 // diacriticWords are the words whose diacritic carries their meaning, so they
@@ -144,8 +156,10 @@ var (
 	labelPattern = wordsPattern(labelWords, translatedLabelWords)
 	// words matches labels, ids and names.
 	words = wordsPattern(actionWords, translatedActionWords, labelWords, translatedLabelWords)
-	// pathWords matches the path of a url.
-	pathWords = actionPattern
+	// pathWords matches the path of a url. The short words are left out: a path
+	// carries prose, and they name the action only where a segment is the word
+	// itself, which hasShortActionSegment reads.
+	pathWords = wordsPattern(actionWords, withoutShortActionWords(translatedActionWords))
 	// diacriticPattern matches the words whose diacritic carries the meaning.
 	diacriticPattern = wordsPattern(diacriticWords)
 )
@@ -195,7 +209,15 @@ func Label(s string) bool {
 	if diacriticPattern.MatchString(normalizeUnfolded(s, false)) {
 		return true
 	}
-	return words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
+	if words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords) {
+		return true
+	}
+	// a label that names the action as part of a document about it is prose:
+	// 购买指南 is a buying guide, 取消订单 is the order the button cancels
+	if hasJoinedWord(s, joinedLabelWords) {
+		return !hasProseSuffix(s)
+	}
+	return false
 }
 
 // Identifier reports whether an identifier, such as an id, a name or a url
@@ -226,7 +248,8 @@ func URL(raw string) bool {
 		// an encoded "&" in a search value is not a parameter separator
 		fragment = u.EscapedFragment()
 	}
-	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) {
+	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) ||
+		hasShortActionSegment(path) {
 		return true
 	}
 	return queryNamesAction(query) || fragmentNamesAction(fragment)
@@ -356,12 +379,56 @@ func fragmentNamesAction(fragment string) bool {
 	if route != "" && !strings.HasPrefix(route, "/") {
 		return false
 	}
-	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
+	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords) ||
+		hasShortActionSegment(route)
 }
 
 // hasJoinedWord reports whether s carries one of the words of a script that is
 // written without spaces between them. A boundary rule cannot find them, so
 // they are matched as substrings.
+// withoutShortActionWords returns the words that are not the short ones a page
+// also writes as prose.
+func withoutShortActionWords(words []string) []string {
+	kept := make([]string, 0, len(words))
+	for _, word := range words {
+		short := false
+		for _, skip := range shortActionWords {
+			if word == skip {
+				short = true
+				break
+			}
+		}
+		if !short {
+			kept = append(kept, word)
+		}
+	}
+	return kept
+}
+
+// hasShortActionSegment reports whether one segment of a path is a short action
+// word: /users/sil/42 deletes a user, /iptal-politikasi is a policy page.
+func hasShortActionSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		for _, word := range shortActionWords {
+			if strings.EqualFold(segment, word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasProseSuffix reports whether a joined-script label ends in a word that makes
+// it a document about the action rather than the action.
+func hasProseSuffix(s string) bool {
+	for _, suffix := range proseSuffixes {
+		if strings.HasSuffix(s, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasJoinedWord(s string, groups ...[]string) bool {
 	for _, group := range groups {
 		for _, word := range group {
