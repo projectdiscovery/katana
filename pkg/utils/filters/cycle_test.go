@@ -492,3 +492,20 @@ func TestIsCycleKeepsAListFollowedByAnotherPair(t *testing.T) {
 	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&qty[]=1", 13) + "&qty[]=2&coupon=x"
 	require.False(t, filter.IsCycle(url))
 }
+
+// a url whose first part is all distinct fills the table, and a repeat that
+// starts after that still has to be counted: a page can link a long unique
+// query and then follow the same directory
+func TestIsCycleSeesARepeatPastTheTable(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("https://example.com/")
+	for i := 0; b.Len() < 80*1024; i++ {
+		fmt.Fprintf(&b, "%06x/", i)
+	}
+	b.WriteString(strings.Repeat("abcdefghijk/", MaxSequenceCount+2))
+
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+	require.True(t, filter.IsCycle(b.String()), "a repeat that starts past the window table was not seen")
+}

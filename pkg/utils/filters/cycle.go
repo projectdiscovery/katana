@@ -101,6 +101,20 @@ func scanGrams(s string) (block, repeated bool) {
 		}
 
 		seen, known := counts[hash]
+		// the table is keyed by a hash, so a bucket is read as a repeat of its
+		// window only when the bytes are the same: crafted windows can share one
+		// hash, and counting them together would report a cycle the url does not
+		// have.
+		if known && s[seen.end-cycleGramLength+1:seen.end+1] != s[start:i+1] {
+			known = false
+		}
+		if !known && len(counts) >= maxCycleWindows {
+			// the table is full and this window is new to it: counting it in a
+			// fresh table keeps a repeat that begins past the bound detectable,
+			// while the table stays bounded. A loop that repeats from the start
+			// was decided before the table filled.
+			counts = make(map[uint64]gramCount, maxCycleWindows)
+		}
 		if known {
 			if period == 0 {
 				distance := start - seen.last
@@ -140,9 +154,6 @@ func scanGrams(s string) (block, repeated bool) {
 			// point are still counted, and the repeated-gram answer is the one
 			// that count gives, not the block result
 			block = !runExempt
-		}
-		if !known && len(counts) >= maxCycleWindows {
-			continue
 		}
 		seen.last = start
 		counts[hash] = seen
