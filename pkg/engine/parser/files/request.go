@@ -225,10 +225,19 @@ func (k *KnownFiles) RequestWithContext(ctx context.Context, URL string) (naviga
 	// one set for the whole run, so robots.txt and sitemap.xml do not fetch
 	// the same sitemap twice
 	ctx = withFetchedSitemaps(ctx)
+	ctx = withThrottleRun(ctx)
 	for _, visitor := range k.parsers {
+		// a host that kept throttling after its own wait: the rest of the
+		// files are left for the crawl, which paces itself by the host's wait
+		if throttledRun(ctx) {
+			return navigationRequests, nil
+		}
 		navRequests, err := visitor(ctx, URL)
 		navigationRequests = append(navigationRequests, navRequests...)
 		if err != nil {
+			if throttledRun(ctx) {
+				return navigationRequests, nil
+			}
 			return navigationRequests, err
 		}
 	}

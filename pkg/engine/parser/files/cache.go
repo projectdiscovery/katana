@@ -2,10 +2,12 @@ package files
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/retryablehttp-go"
 )
@@ -176,6 +178,9 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 }
 
 func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client, hooks *requestHooks, limit *requestLimit, rawURL string, sizeLimit int) (*knownFile, error) {
+	if throttledRun(ctx) {
+		return nil, errKnownFilesThrottled
+	}
 	if err := limit.wait(ctx, rawURL); err != nil {
 		return nil, err
 	}
@@ -185,6 +190,9 @@ func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client,
 	}
 	resp, err := client.Do(req)
 	hooks.saw(resp)
+	if resp != nil {
+		noteThrottle(ctx, resp.StatusCode)
+	}
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
@@ -247,4 +255,38 @@ func (f *knownFile) response() *http.Response {
 // ok reports whether the file was served.
 func (f *knownFile) ok() bool {
 	return f.status >= 200 && f.status <= 299
+}
+
+// errKnownFilesThrottled ends the known files of a seed whose host kept
+// throttling them after the wait it asked for.
+var errKnownFilesThrottled = errors.New("known files skipped: the host is still throttling them")
+
+type throttleRunKey struct{}
+
+// throttleRun counts the throttled answers a seed's known files got.
+type throttleRun struct{ count atomic.Int32 }
+
+func withThrottleRun(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(throttleRunKey{}).(*throttleRun); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, throttleRunKey{}, &throttleRun{})
+}
+
+// noteThrottle counts a 429 or 503. The first one only tells the crawl what to
+// wait: every fetch after it waits that out in the request limiter, so a second
+// one means the host throttles after its own wait, and the rest of the seed's
+// known files would each wait again before the crawl duration starts.
+func noteThrottle(ctx context.Context, status int) {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return
+	}
+	if run, ok := ctx.Value(throttleRunKey{}).(*throttleRun); ok {
+		run.count.Add(1)
+	}
+}
+
+func throttledRun(ctx context.Context) bool {
+	run, ok := ctx.Value(throttleRunKey{}).(*throttleRun)
+	return ok && run.count.Load() >= 2
 }

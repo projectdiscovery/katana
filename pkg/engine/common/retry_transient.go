@@ -93,6 +93,22 @@ func requestRedirected(ctx context.Context) bool {
 	return state != nil && state.redirected.Load()
 }
 
+// dialError marks an error returned by the crawl's dialer. The dialer wraps
+// what it gets without keeping the *net.OpError, so a failed dial or handshake
+// can only be told from a failure after the request was sent by this mark.
+type dialError struct{ err error }
+
+func (e *dialError) Error() string { return e.err.Error() }
+func (e *dialError) Unwrap() error { return e.err }
+
+// markDialError marks err as a failure to connect.
+func markDialError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &dialError{err: err}
+}
+
 // requestNotSent reports whether an error happened before the request could
 // have reached the server: the connection was never made, the name did not
 // resolve, or the handshake failed. Anything else, a reset, an end of file, a
@@ -101,6 +117,10 @@ func requestRedirected(ctx context.Context) bool {
 func requestNotSent(err error) bool {
 	if err == nil {
 		return false
+	}
+	var dialErr *dialError
+	if errors.As(err, &dialErr) {
+		return true
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {

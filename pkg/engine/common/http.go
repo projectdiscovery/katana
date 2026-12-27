@@ -124,12 +124,17 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 		retryablehttpOptions.Timeout = time.Duration(options.Timeout) * time.Second
 	}
 	transport := &http.Transport{
-		DialContext: dialer.Dial,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialer.Dial(ctx, network, addr)
+			return conn, markDialError(err)
+		},
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if options.TlsImpersonate {
-				return dialer.DialTLSWithConfigImpersonate(ctx, network, addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, impersonate.Random, nil)
+				conn, err := dialer.DialTLSWithConfigImpersonate(ctx, network, addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, impersonate.Random, nil)
+				return conn, markDialError(err)
 			}
-			return dialer.DialTLS(ctx, network, addr)
+			conn, err := dialer.DialTLS(ctx, network, addr)
+			return conn, markDialError(err)
 		},
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 10,

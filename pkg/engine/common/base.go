@@ -115,6 +115,12 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		shared.KnownFiles.SetRequestLimiter(shared.waitKnownFilesSlot)
 		shared.KnownFiles.SetRequestDecorator(func(req *retryablehttp.Request) {
 			for name, value := range shared.Headers {
+				// a known file is read as text: with Accept-Encoding set here,
+				// net/http would stop decoding the body and the cache would
+				// keep compressed bytes
+				if strings.EqualFold(name, "Accept-Encoding") {
+					continue
+				}
 				req.Header.Set(name, value)
 				if strings.EqualFold(name, "Host") {
 					req.Host = value
