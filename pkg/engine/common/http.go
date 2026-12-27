@@ -124,17 +124,12 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 		retryablehttpOptions.Timeout = time.Duration(options.Timeout) * time.Second
 	}
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.Dial(ctx, network, addr)
-			return conn, markDialError(err)
-		},
+		DialContext: dialer.Dial,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if options.TlsImpersonate {
-				conn, err := dialer.DialTLSWithConfigImpersonate(ctx, network, addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, impersonate.Random, nil)
-				return conn, markDialError(err)
+				return dialer.DialTLSWithConfigImpersonate(ctx, network, addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, impersonate.Random, nil)
 			}
-			conn, err := dialer.DialTLS(ctx, network, addr)
-			return conn, markDialError(err)
+			return dialer.DialTLS(ctx, network, addr)
 		},
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 10,
@@ -144,6 +139,18 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			InsecureSkipVerify: true,
 		},
 		DisableKeepAlives: false,
+	}
+
+	// a dial or TLS handshake error means the request was never sent: the
+	// dialer drops the *net.OpError that says so, so the error is marked here
+	dial, dialTLS := transport.DialContext, transport.DialTLSContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		return conn, markDialError(err)
+	}
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialTLS(ctx, network, addr)
+		return conn, markDialError(err)
 	}
 
 	// Attempts to overwrite the dial function with the socks proxied version
