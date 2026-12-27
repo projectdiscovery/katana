@@ -171,6 +171,46 @@ func TestResumeRefusesANewerFormat(t *testing.T) {
 	require.Contains(t, err.Error(), "newer katana")
 }
 
+// A checkpoint written before POST dedupe keys carried their method (format
+// 2) holds bare "url:body" visited keys, which cannot be told apart from a
+// GET URL with a colon in its path. Resuming one drops the visited keys, so
+// no unfinished request is skipped on a guess, and keeps the pending
+// requests, which record their method. A current-format checkpoint keeps its
+// visited keys.
+func TestResumeDropsVisitedKeysFromBeforeThePostKeyPrefix(t *testing.T) {
+	legacy := &RunnerState{
+		Version:      2,
+		Engine:       "standard",
+		Checkpointed: true,
+		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
+		Visited:      []string{"https://example.com/search:q=katana"},
+		Seeds: map[string]*common.SeedState{
+			"https://example.com": {
+				Visited: []string{"https://example.com/search:q=katana", "https://example.com/"},
+				Pending: []common.RequestState{{Method: "POST", URL: "https://example.com/search", Body: "q=katana"}},
+			},
+		},
+	}
+	require.NoError(t, validateResumeState(legacy, "standard", "/tmp/resume.cfg", nil))
+	require.Empty(t, legacy.Visited)
+	require.Empty(t, legacy.Seeds["https://example.com"].Visited)
+	require.Len(t, legacy.Seeds["https://example.com"].Pending, 1, "the pending POST records its method and is kept")
+
+	current := &RunnerState{
+		Version:      resumeStateVersion,
+		Engine:       "standard",
+		Checkpointed: true,
+		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
+		Visited:      []string{"POST https://example.com/search:q=katana"},
+		Seeds: map[string]*common.SeedState{
+			"https://example.com": {Visited: []string{"POST https://example.com/search:q=katana"}},
+		},
+	}
+	require.NoError(t, validateResumeState(current, "standard", "/tmp/resume.cfg", nil))
+	require.Equal(t, []string{"POST https://example.com/search:q=katana"}, current.Visited)
+	require.Equal(t, []string{"POST https://example.com/search:q=katana"}, current.Seeds["https://example.com"].Visited)
+}
+
 // A file that a save killed mid-write left truncated is named with its size, so
 // the user can tell a damaged checkpoint from a missing one.
 func TestResumeNamesATruncatedCheckpoint(t *testing.T) {
