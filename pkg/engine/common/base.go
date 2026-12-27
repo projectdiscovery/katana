@@ -883,6 +883,22 @@ func closeIdleConnections(client *retryablehttp.Client) {
 //  5. Sets up the HTTP client with response parsing callbacks
 //
 // Returns the initialized CrawlSession or an error if initialization fails.
+// asciiSeedURL returns raw with an internationalized host written in the ASCII
+// form the crawl requests, and raw itself when the host is already ASCII or the
+// URL cannot be read.
+func asciiSeedURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	ascii := navigation.AsciiHostPort(parsed.Host)
+	if ascii == parsed.Host {
+		return raw
+	}
+	parsed.Host = ascii
+	return parsed.String()
+}
+
 func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	parentCtx := s.Options.Options.Context
 	if parentCtx == nil {
@@ -893,6 +909,11 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel context.CancelFunc
 	)
 
+	// a seed can be written in a host's own script, and the crawl requests that
+	// host in its ASCII form: the seed is enqueued in that form too, so a script
+	// the page loads from the ASCII host is the same host and a link back to the
+	// seed is the seed
+	URL = asciiSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not parse root URL")
