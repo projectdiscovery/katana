@@ -169,3 +169,22 @@ func TestDecodeContentEncoding(t *testing.T) {
 		require.Len(t, decoded, 1024)
 	})
 }
+
+// A raw deflate stream can begin with bytes that are also a valid zlib header: a
+// stored block starting 0x08 0x1d passes the wrapper's header check and fails on
+// the read. The raw stream is what the server sent, so it is decoded.
+func TestDecodeContentEncodingRetriesRawDeflateWhenTheZlibReadFails(t *testing.T) {
+	// a stored block carries its length, and its low byte makes the second header
+	// byte 0x1d, so the two together are a valid zlib header
+	payload := []byte("12345678901234567890123456789")
+	n := uint16(len(payload))
+	body := []byte{0x08, byte(n), byte(n >> 8), byte(^n), byte(^n >> 8)}
+	body = append(body, payload...)
+	// a final empty stored block ends the stream
+	body = append(body, 0x01, 0x00, 0x00, 0xff, 0xff)
+
+	decoded, ok, err := DecodeContentEncoding(body, "deflate", 0)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, string(payload), string(decoded))
+}

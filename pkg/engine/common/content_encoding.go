@@ -46,6 +46,7 @@ func DecodeContentEncoding(body []byte, contentEncoding string, maxBodySize int)
 	}
 
 	var reader io.Reader
+	var rawDeflateRetry bool
 	switch encoding {
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(bytes.NewReader(body))
@@ -78,6 +79,11 @@ func DecodeContentEncoding(body []byte, contentEncoding string, maxBodySize int)
 		if zr, err := zlib.NewReader(bytes.NewReader(body)); err == nil {
 			defer func() { _ = zr.Close() }()
 			reader = zr
+			// a raw stream can begin with bytes that are also a valid zlib
+			// header, as a stored block starting 0x08 0x1d does: the wrapper
+			// accepts it and the read fails, so a failed read is retried without
+			// the wrapper
+			rawDeflateRetry = true
 		} else {
 			reader = flate.NewReader(bytes.NewReader(body))
 		}
@@ -85,16 +91,23 @@ func DecodeContentEncoding(body []byte, contentEncoding string, maxBodySize int)
 		return body, false, nil
 	}
 
-	if maxBodySize > 0 {
-		// one byte past the limit tells a body that ends inside it from one the
-		// limit cut, without reading the whole of a body that would expand
-		limit := int64(maxBodySize)
-		if maxBodySize < math.MaxInt {
-			limit++
+	read := func(source io.Reader) ([]byte, error) {
+		if maxBodySize > 0 {
+			// one byte past the limit tells a body that ends inside it from one the
+			// limit cut, without reading the whole of a body that would expand
+			limit := int64(maxBodySize)
+			if maxBodySize < math.MaxInt {
+				limit++
+			}
+			source = io.LimitReader(source, limit)
 		}
-		reader = io.LimitReader(reader, limit)
+		return io.ReadAll(source)
 	}
-	decoded, err := io.ReadAll(reader)
+	decoded, err := read(reader)
+	if err != nil && rawDeflateRetry {
+		// the same output limit applies to the retry
+		decoded, err = read(flate.NewReader(bytes.NewReader(body)))
+	}
 	if err != nil {
 		// a stream cut short is not the page: the caller keeps what it read off
 		// the wire rather than a partial decode
