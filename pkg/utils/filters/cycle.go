@@ -123,7 +123,7 @@ func scanGrams(s string) (block, repeated bool) {
 				// A window of one repeated byte is a padded value - base64 of a
 				// zero-filled buffer, a long filler run - not a loop the crawl
 				// walked into, so it does not count as a repeated sequence.
-				if seen.count >= MaxSequenceCount && !paddingWindow(s, start, start+cycleGramLength) {
+				if !repeated && seen.count >= MaxSequenceCount && !paddingWindow(s, start, start+cycleGramLength) {
 					repeated = true
 				}
 			}
@@ -160,6 +160,11 @@ func oneQueryValue(s string, query, start, end int) bool {
 	if strings.ContainsAny(s[start:end], "&/?") {
 		return false
 	}
+	// a separator written as an escape is still a separator: a directory loop
+	// that encodes its slashes is a loop
+	if strings.Contains(strings.ToLower(s[start:end]), "%2f") {
+		return false
+	}
 	// the run is inside the value that follows the last "=" before it, with no
 	// other pair in between
 	eq := strings.LastIndexByte(s[query:start], '=')
@@ -184,14 +189,15 @@ func repeatedParameter(s string, query, start, end, period int) bool {
 	} else {
 		start = query + 1
 	}
-	if amp := strings.IndexByte(s[end:], '&'); amp >= 0 {
-		end += amp
-	}
 	pairs := strings.Split(s[start:end], "&")
 	if len(pairs) > 1 {
-		// the last pair can be cut by the end of the url or by the end of the
-		// run: an empty one, or one that is the start of the pair above it
-		if last := pairs[len(pairs)-1]; last == "" || (len(last) < len(pairs[len(pairs)-2]) && strings.HasPrefix(pairs[len(pairs)-2], last)) {
+		// only the pairs that lie wholly inside the run are compared: the run
+		// ends in the middle of the next pair, or at an empty one, and neither
+		// is part of the list
+		last := pairs[len(pairs)-1]
+		if last == "" ||
+			(end < len(s) && s[end] != '&') ||
+			(len(last) < len(pairs[len(pairs)-2]) && strings.HasPrefix(pairs[len(pairs)-2], last)) {
 			pairs = pairs[:len(pairs)-1]
 		}
 	}
@@ -214,16 +220,13 @@ func repeatedParameter(s string, query, start, end, period int) bool {
 // that starts inside "%2F" begins with a hex digit, which would otherwise read
 // as a second byte and hide the run.
 func paddingWindow(s string, start, end int) bool {
-	for start > 0 && start < end {
-		if s[start-1] == '%' {
-			start--
-			continue
-		}
-		if start >= 2 && s[start-2] == '%' {
-			start--
-			continue
-		}
-		break
+	// the window is widened by at most one escape: a window that starts inside
+	// "%2F" begins with a hex digit, which would read as a second byte and hide
+	// the run. Walking back over a long run of raw "%" made the scan quadratic.
+	if start > 0 && start < end && s[start-1] == '%' {
+		start--
+	} else if start >= 2 && start < end && s[start-2] == '%' {
+		start -= 2
 	}
 	return singleByteRun(s[start:end])
 }

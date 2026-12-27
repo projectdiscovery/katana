@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"time"
 
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	"github.com/stretchr/testify/require"
@@ -457,5 +458,37 @@ func TestIsCycleStopsReadingTheRunOnceTheBlockIsFound(t *testing.T) {
 	t.Cleanup(filter.Close)
 
 	url := "https://target/?" + strings.Repeat("a=1&", 50000)
+	require.False(t, filter.IsCycle(url))
+}
+
+// a long run of raw '%' is scanned once: widening the window walked back over
+// the whole run at every byte, which took a minute for one link
+func TestIsCycleStaysLinearOnALongRunOfPercents(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := "https://example.com/?q=" + strings.Repeat("%", 1<<20)
+	start := time.Now()
+	_ = filter.IsCycle(url)
+	require.Less(t, time.Since(start), 2*time.Second, "a run of percents took longer than a linear scan")
+}
+
+// a directory loop that encodes its slashes is still a loop
+func TestIsCycleDetectsAnEncodedDirectoryLoop(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	require.True(t, filter.IsCycle("https://example.com/index.php?dir="+strings.Repeat("subfolder%2F", 20)))
+}
+
+// a list of identical pairs followed by a different pair is still a list
+func TestIsCycleKeepsAListFollowedByAnotherPair(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+
+	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&qty[]=1", 13) + "&qty[]=2&coupon=x"
 	require.False(t, filter.IsCycle(url))
 }
