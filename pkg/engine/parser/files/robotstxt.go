@@ -50,7 +50,12 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, errkit.Wrap(err, "robotscrawler: could not do request")
+		// a connection dropped mid-read still leaves the bytes before it, and
+		// they carry the directives that came before the drop: only a fetch
+		// that produced nothing at all fails the file
+		if file == nil {
+			return nil, errkit.Wrap(err, "robotscrawler: could not do request")
+		}
 	}
 	// the body of an error or redirect response is not a robots.txt
 	if file == nil || !file.ok() {

@@ -39,7 +39,9 @@ func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope Scop
 			return nil, ctxErr
 		}
 		gologger.Debug().Msgf("could not fetch %s: %v", URL+path, err)
-		return nil, nil
+		if file == nil {
+			return nil, nil
+		}
 	}
 	if file == nil || !file.ok() {
 		return nil, nil
