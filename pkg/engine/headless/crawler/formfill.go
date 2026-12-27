@@ -90,9 +90,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			submitCandidates = append(submitCandidates, submitControl{element: element, field: field})
 		}
 
-		// a disabled control is left out of the request, so filling it only
-		// spends a suggestion
-		if field.Disabled && !isSubmitControl(field) {
+		if !formControlIsFillable(field) {
 			continue
 		}
 
@@ -100,10 +98,6 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 
 		switch field.TagName {
 		case "INPUT":
-			// a reset input sends nothing, and it is not a field to fill
-			if field.Type == "submit" || field.Type == "button" || field.Type == "reset" {
-				continue
-			}
 
 			formInput := convertHTMLElementToFormInput(field)
 			formFields = append(formFields, formInput)
@@ -459,4 +453,20 @@ func (c *Crawler) pickSubmitControl(candidates []submitControl) (submitControl, 
 		}
 	}
 	return submitControl{}, false
+}
+
+// formControlIsFillable reports whether the fill pass treats a control as a
+// field. A disabled control is left out of the request, so a suggestion spent on
+// it is wasted, and a submit, button or reset input sends nothing to fill.
+func formControlIsFillable(field *types.HTMLElement) bool {
+	if field.Disabled || isSubmitControl(field) {
+		return false
+	}
+	if field.TagName == "INPUT" {
+		switch field.Type {
+		case "submit", "button", "reset":
+			return false
+		}
+	}
+	return true
 }
