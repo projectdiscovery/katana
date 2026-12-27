@@ -580,3 +580,45 @@ func TestCrawlReadsTheReferencesOfARedirectHopWithItsCharset(t *testing.T) {
 		require.NotContains(t, u, "%D6%D0", "the GBK bytes of the hop's link are not a URL")
 	}
 }
+
+// A redirect's Location is a header, not page text: it is resolved against the
+// bytes the server sent, which is what the HTTP client followed, so recording the
+// body charset on the hop must not re-encode the query and leave the crawl with a
+// second request for the same redirect.
+func TestCrawlFollowsARedirectWhoseLocationCarriesNonASCIIText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=windows-1252")
+			// the header carries é as UTF-8, which is what a Go server writes, while
+			// the body declares windows-1252: the client follows the header bytes
+			w.Header().Set("Location", "/after?q=\xc3\xa9")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write([]byte("<html><body>moved</body></html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		paths = append(paths, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	after := 0
+	for _, u := range paths {
+		if strings.Contains(u, "/after") {
+			after++
+		}
+	}
+	require.Equal(t, 1, after, "the followed redirect was requested again: %v", paths)
+}
