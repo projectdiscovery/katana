@@ -128,7 +128,11 @@ func wordsPattern(groups ...[]string) *regexp.Regexp {
 	for _, group := range groups {
 		words = append(words, group...)
 	}
-	return regexp.MustCompile(`(?:^|[^\p{L}\p{N}_])(?:` + strings.Join(words, `|`) + `)(?:[^\p{L}\p{N}_]|$)`)
+	// a script written without spaces has no separator around a word of another
+	// script, so a change of script counts as a boundary too: "Delete账户" is the
+	// delete control of a page whose chrome is in Chinese
+	boundary := `[^\p{L}\p{N}_]|[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]|\x{30FC}`
+	return regexp.MustCompile(`(?:^|` + boundary + `)(?:` + strings.Join(words, `|`) + `)(?:` + boundary + `|$)`)
 }
 
 var (
@@ -217,7 +221,9 @@ func URL(raw string) bool {
 	if u, err := url.Parse(raw); err == nil {
 		path = u.Path
 		query = u.RawQuery
-		fragment = u.Fragment
+		// the fragment stays escaped until its route and its query are apart:
+		// an encoded "&" in a search value is not a parameter separator
+		fragment = u.EscapedFragment()
 	}
 	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) {
 		return true
@@ -332,6 +338,11 @@ func fragmentNamesAction(fragment string) bool {
 		return false
 	}
 	route, query, routed := strings.Cut(fragment, "?")
+	// the route is a path, so it is decoded the way a path is; the query is
+	// decoded by the parameter reader, one parameter at a time
+	if decoded, err := url.PathUnescape(route); err == nil {
+		route = decoded
+	}
 	if routed {
 		if queryNamesAction(query) {
 			return true

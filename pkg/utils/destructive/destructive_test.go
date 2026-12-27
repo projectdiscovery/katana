@@ -253,3 +253,24 @@ func TestABareWordFragmentIsAnAnchor(t *testing.T) {
 		t.Error("URL(\"/app#/account/delete\") = false, want the client-side route")
 	}
 }
+
+// The fragment is escaped until its route and its query are apart: an encoded
+// "&" in a search value is not a parameter separator.
+func TestAnEncodedFragmentQueryIsOneParameter(t *testing.T) {
+	if URL("/app#/search?q=%26action%3Ddelete") {
+		t.Error("URL(\"/app#/search?q=%26action%3Ddelete\") = true, want an ordinary search")
+	}
+	if !URL("/app#/users?action=delete") {
+		t.Error("URL(\"/app#/users?action=delete\") = false, want the client-side route")
+	}
+}
+
+// A script written without spaces beside a Latin word is a boundary, the way a
+// Chinese letter is: ユーザーDelete is a delete control.
+func TestAScriptWithoutSpacesBesideALatinWord(t *testing.T) {
+	for _, label := range []string{"ユーザーDelete", "Deleteบัญชี", "Delete账户"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the delete control", label)
+		}
+	}
+}
