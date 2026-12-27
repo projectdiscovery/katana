@@ -103,6 +103,11 @@ func TestResponseRetryAfterOfAPageWithoutResp(t *testing.T) {
 	resp = &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Retry-After": "3600"}}
 	require.Equal(t, retryAfterCap, ResponseRetryAfter(resp), "a wait past the cap is capped")
 
+	resp = &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Retry-After": "5;6"}}
+	require.Equal(t, 5*time.Second, ResponseRetryAfter(resp), "a repeated header keeps the first wait")
+	repeated := &navigation.Response{Resp: &http.Response{Header: http.Header{"Retry-After": {"5", "6"}}}}
+	require.Equal(t, ResponseRetryAfter(repeated), ResponseRetryAfter(resp), "both paths read the same first value")
+
 	resp = &navigation.Response{StatusCode: http.StatusTooManyRequests, Headers: map[string]string{"Content-Type": "text/html"}}
 	require.Zero(t, ResponseRetryAfter(resp), "no Retry-After asks for no wait")
 

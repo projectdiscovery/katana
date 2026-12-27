@@ -286,7 +286,10 @@ func ResponseRetryAfter(resp *navigation.Response) time.Duration {
 	}
 	for name, value := range resp.Headers {
 		if strings.EqualFold(name, "Retry-After") {
-			return RetryAfterWait(http.Header{"Retry-After": {value}})
+			// FlattenHeaders joins repeated values with a semicolon, and the
+			// first value is the one the response's own header map yields.
+			first, _, _ := strings.Cut(value, ";")
+			return RetryAfterWait(http.Header{"Retry-After": {first}})
 		}
 	}
 	return 0
