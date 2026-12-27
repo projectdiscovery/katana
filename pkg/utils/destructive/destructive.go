@@ -56,7 +56,7 @@ var translatedActionWords = []string{
 	// Polish
 	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
 	// Turkish
-	`kaldir`, `iptal`, `cikis`, `sil`,
+	`kaldir`,
 	// Russian
 	`удалить`, `стереть`, `отменить`, `выйти`, `отписаться`,
 }
@@ -73,6 +73,7 @@ var translatedLabelWords = []string{
 	`kupic`, `zaplacic`,
 	`satin al`,
 	`купить`, `оплатить`,
+	`iptal`, `cikis`, `sil`,
 }
 
 // diacriticWords are the words whose diacritic carries their meaning, so they
@@ -285,8 +286,7 @@ func queryNamesAction(query string) bool {
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if actionPattern.MatchString(foldedName) || diacriticPattern.MatchString(normalizeUnfolded(name, true)) ||
-			hasJoinedWord(name, joinedActionWords) {
+		if actionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -294,7 +294,8 @@ func queryNamesAction(query string) bool {
 		}
 		// a parameter named after a payment or a removal is a field of an
 		// ordinary listing until its value says the action is on
-		if labelPattern.MatchString(foldedName) {
+		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
+			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
 			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
 				return true
 			}

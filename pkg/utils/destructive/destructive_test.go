@@ -274,3 +274,42 @@ func TestAScriptWithoutSpacesBesideALatinWord(t *testing.T) {
 		}
 	}
 }
+
+// A short translated verb in a path is prose, the way bare "cancel" is in an
+// English path: /iptal-politikasi is a cancellation policy, not a cancellation.
+func TestAShortTranslatedVerbInAPath(t *testing.T) {
+	if URL("/iptal-politikasi") {
+		t.Error("URL(\"/iptal-politikasi\") = true, want an ordinary policy page")
+	}
+	// the same word on a control and in a parameter still names the action
+	for _, label := range []string{"İptal", "Sil", "Çıkış"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the control", label)
+		}
+	}
+	if !URL("/users?iptal=1") {
+		t.Error("URL(\"/users?iptal=1\") = false, want the cancel the parameter names")
+	}
+}
+
+// The Turkish words for pay are payment names, so a parameter that carries one
+// is a listing field until its value turns the payment on.
+func TestTheTurkishPaymentNameIsAListingField(t *testing.T) {
+	if URL("/plans?ödeme=monthly") {
+		t.Error("URL(\"/plans?ödeme=monthly\") = true, want a listing field")
+	}
+	if !URL("/plans?ödeme=1") {
+		t.Error("URL(\"/plans?ödeme=1\") = false, want the payment")
+	}
+}
+
+// A parameter named in a script without spaces names the payment, with the same
+// value rule as its Latin spelling.
+func TestAJoinedScriptPaymentParameterName(t *testing.T) {
+	if !URL("/shop?购买=1") {
+		t.Error("URL(\"/shop?购买=1\") = false, want the purchase")
+	}
+	if URL("/shop?购买=monthly") {
+		t.Error("URL(\"/shop?购买=monthly\") = true, want a listing field")
+	}
+}
