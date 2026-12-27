@@ -30,6 +30,16 @@ func TestParseCustomHeaders(t *testing.T) {
 			want:  map[string]string{"a": ""},
 		},
 		{
+			name:  "empty name",
+			input: ":b",
+			want:  map[string]string{},
+		},
+		{
+			name:  "blank name",
+			input: "  : b",
+			want:  map[string]string{},
+		},
+		{
 			name:  "double input",
 			input: "a:b,c:d",
 			want:  map[string]string{"a": "b", "c": "d"},
