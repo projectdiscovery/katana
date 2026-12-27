@@ -93,5 +93,6 @@ func TestValidateOptionsIsSilentForABodyReadSize(t *testing.T) {
 		Timeout:      5,
 	}
 	require.NoError(t, validateOptions(options))
+	require.Equal(t, 1024, options.BodyReadSize, "a size that reads a body is kept as it is")
 	require.NotContains(t, capture.all(), "max response size is not positive")
 }
