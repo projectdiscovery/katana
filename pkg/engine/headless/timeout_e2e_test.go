@@ -48,8 +48,10 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	options, err := types.NewCrawlerOptions(&types.Options{
 		Context:  ctx,
 		MaxDepth: 1,
-		// long enough for a cold browser to send the request before it runs out
-		Timeout:            3,
+		// a cold browser needs room to send the first request before the page
+		// timeout applies; the test waits for that request rather than assuming
+		// a fixed wait is enough
+		Timeout:            10,
 		BodyReadSize:       math.MaxInt,
 		ChromeWSUrl:        wsURL,
 		UseInstalledChrome: true,
@@ -68,12 +70,29 @@ func TestE2E_Crawl_RespectsTimeout(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	crawlErr := engine.Crawl(server.URL + "/")
+	started := time.Now()
+	crawlDone := make(chan error, 1)
+	go func() { crawlDone <- engine.Crawl(server.URL + "/") }()
+
+	// wait for the request instead of assuming the browser sends it inside a
+	// fixed wait: on a slow runner the first navigation of a cold browser takes
+	// seconds, and the page is only abandoned after that
+	require.Eventually(t, func() bool { return hits.Load() >= 1 }, 30*time.Second, 100*time.Millisecond,
+		"the delayed handler must have been hit")
+
+	var crawlErr error
+	select {
+	case crawlErr = <-crawlDone:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the crawl did not return")
+	}
 	done := time.Now()
 	if crawlErr != nil {
 		require.True(t, errors.Is(crawlErr, context.DeadlineExceeded), "unexpected crawl error: %v", crawlErr)
 	}
-	require.GreaterOrEqual(t, hits.Load(), int32(1), "the delayed handler must have been hit")
 	waited := done.Sub(time.Unix(0, firstHit.Load()))
-	require.Less(t, waited, 15*time.Second, "the crawl waited %s for a page -timeout 3 should have abandoned", waited)
+	require.Less(t, waited, 20*time.Second, "the crawl waited %s for a page -timeout 10 should have abandoned", waited)
+	// a page timeout the engine chose for itself, the 30s it used to hardcode,
+	// would keep the crawl here past this ceiling
+	require.Less(t, done.Sub(started), 25*time.Second, "the crawl ran for %s, longer than the timeout it was given", done.Sub(started))
 }
