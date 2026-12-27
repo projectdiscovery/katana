@@ -125,6 +125,9 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 			if pageBudget != nil && !pageBudget() {
 				return http.ErrUseLastResponse
 			}
+			// the original request was already sent, so a failure before this
+			// hop's request reaches the server must not replay a submission
+			markRequestRedirected(req.Context())
 			depth, ok := req.Context().Value(navigation.Depth{}).(int)
 			if !ok {
 				depth = 2

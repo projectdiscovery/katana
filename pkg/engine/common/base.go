@@ -128,22 +128,11 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 				}
 			}
 		})
-		// a throttle on a known file paces the host like one on a page does:
-		// otherwise the crawl fetches the rest of the known files from a host
-		// that just asked it to wait
-		shared.KnownFiles.SetResponseObserver(func(resp *http.Response) {
-			if resp == nil {
-				return
-			}
-			host := strings.ToLower(RespondingHost(resp, ""))
-			if IsThrottled(resp.StatusCode) {
-				shared.RecordThrottle(host, resp.StatusCode, RetryAfterWait(resp.Header))
-				return
-			}
-			// the host answered this one: the wait it asked for is over, and a
-			// throttle left standing would keep pacing a host that has recovered
-			shared.RecordSuccess(host)
-		})
+		// a response from a known file is a response from the host like any
+		// other: a throttle paces the request after it, and a success only
+		// lowers the host's backoff count, while the wait the host asked for
+		// runs out by itself
+		shared.KnownFiles.SetResponseObserver(shared.observeKnownFileResponse)
 	}
 
 	if options.Options.FilterSimilar {
@@ -804,14 +793,31 @@ func (s *Shared) RecordThrottle(host string, statusCode int, retryAfter time.Dur
 	gologger.Debug().Msgf("Host %s returned %d, backing off", host, statusCode)
 }
 
-// RecordSuccess decrements backoff state on a successful response.
+// observeKnownFileResponse reports a known-file response to the host's pacing:
+// a throttle records the wait it asked for, and any other response only lowers
+// the host's backoff count, while the wait the host asked for runs out by
+// itself.
+func (s *Shared) observeKnownFileResponse(resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	host := strings.ToLower(RespondingHost(resp, ""))
+	if IsThrottled(resp.StatusCode) {
+		s.RecordThrottle(host, resp.StatusCode, RetryAfterWait(resp.Header))
+		return
+	}
+	s.RecordSuccess(host)
+}
+
+// RecordSuccess decrements backoff state on a successful response. A wait the
+// host asked for is kept until it runs out: a success that arrives inside it
+// came from a request sent before or alongside the throttle, and says nothing
+// about whether the host is ready for the next one.
 func (s *Shared) RecordSuccess(host string) {
 	b := s.backoffFor(host)
 	if b.consecutive.Load() > 0 {
 		b.consecutive.Add(-1)
 	}
-	// the host answered: a wait it asked for earlier is over
-	b.notBefore.Store(0)
 }
 
 // IsThrottled returns true if the status code indicates rate limiting.

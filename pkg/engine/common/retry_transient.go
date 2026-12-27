@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -17,9 +18,9 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
-// retryAfterCap bounds how long a Retry-After can hold a request. A server that
-// asks for minutes is asking the crawl to stop, which is not a retry: past the
-// cap the request fails with the reason instead of waiting.
+// retryAfterCap bounds how long a Retry-After can hold a request or pace a
+// host. A server that asks for minutes is asking the crawl to stop, so a retry
+// stops past the cap and the host pacing waits the capped value.
 const (
 	retryAfterCap        = 30 * time.Second
 	maxRetryAfterSeconds = int64(math.MaxInt64 / time.Second)
@@ -38,7 +39,14 @@ func idempotentMethod(method string) bool {
 	return false
 }
 
-// requestMethodKey carries the method of the request a retry decision is about.
+// retryRequestState is the method of the request a retry decision is about, and
+// whether a redirect hop was attempted after the original request was sent.
+type retryRequestState struct {
+	method     string
+	redirected atomic.Bool
+}
+
+// requestMethodKey carries the state of the request a retry decision is about.
 // retryablehttp hands the policy the context and the response, and a transport
 // error arrives without a request, so the method travels in the context.
 type requestMethodKey struct{}
@@ -49,7 +57,7 @@ func WithRequestMethod(ctx context.Context, method string) context.Context {
 	if method == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, requestMethodKey{}, strings.ToUpper(method))
+	return context.WithValue(ctx, requestMethodKey{}, &retryRequestState{method: strings.ToUpper(method)})
 }
 
 // requestMethod returns the method recorded by WithRequestMethod.
@@ -57,8 +65,32 @@ func requestMethod(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	method, _ := ctx.Value(requestMethodKey{}).(string)
-	return method
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	if state == nil {
+		return ""
+	}
+	return state.method
+}
+
+// markRequestRedirected records that a redirect hop is about to be sent for
+// the request in ctx, so a failure before that hop could have been sent is not
+// taken for a failure of the original request.
+func markRequestRedirected(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	if state != nil {
+		state.redirected.Store(true)
+	}
+}
+
+func requestRedirected(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	return state != nil && state.redirected.Load()
 }
 
 // requestNotSent reports whether an error happened before the request could
@@ -177,7 +209,7 @@ func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
 		// sending it again is the same request, whether the retry would come
 		// from the transport error or from the status. For a form, a retry is a
 		// second submission.
-		if !idempotentMethod(method) && !requestNotSent(err) {
+		if !idempotentMethod(method) && (!requestNotSent(err) || requestRedirected(ctx)) {
 			return false, nil
 		}
 		if retry || resp == nil {
@@ -189,7 +221,7 @@ func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
 		if budgeted && resp.Request != nil && resp.Request.Response != nil {
 			return false, nil
 		}
-		if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay > retryAfterCap {
+		if delay, ok := parseRetryAfter(retryAfterHeader(resp.Header), time.Now()); ok && delay > retryAfterCap {
 			// the server is asking the crawl to stop for longer than a retry may
 			// wait: report the response as it came instead of stalling on it
 			return false, nil
@@ -214,16 +246,15 @@ func retryExhaustedHandler(resp *http.Response, err error, numTries int) (*http.
 // Retry-After, and the client's own exponential backoff otherwise.
 func retryAfterBackoff(min, max time.Duration, attemptNum int, resp *http.Response) time.Duration {
 	if resp != nil {
-		if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay <= retryAfterCap {
+		if delay, ok := parseRetryAfter(retryAfterHeader(resp.Header), time.Now()); ok && delay <= retryAfterCap {
 			return delay
 		}
 	}
 	return retryablehttp.DefaultBackoff()(min, max, attemptNum, resp)
 }
 
-// ResponseRetryAfter returns the wait a throttled response asked for, capped
-// the way a retry is: a host asking for longer than a retry may wait is asking
-// the crawl to stop, and the crawl's own backoff takes over.
+// ResponseRetryAfter returns the wait a throttled response asked for, capped at
+// retryAfterCap.
 func ResponseRetryAfter(resp *navigation.Response) time.Duration {
 	if resp == nil || resp.Resp == nil {
 		return 0
@@ -232,16 +263,18 @@ func ResponseRetryAfter(resp *navigation.Response) time.Duration {
 }
 
 // RetryAfterWait returns the wait a response's Retry-After asks for, or zero
-// when it asks for nothing the crawl can pace itself with: a header that is
-// absent or unreadable, or a wait past retryAfterCap, which is a host asking
-// the crawl to stop rather than to slow down.
+// when the header is absent or unreadable. A wait past retryAfterCap is capped:
+// the host still asked the crawl to slow down, for at least that long.
 func RetryAfterWait(header http.Header) time.Duration {
 	if header == nil {
 		return 0
 	}
 	delay, ok := parseRetryAfter(retryAfterHeader(header), time.Now())
-	if !ok || delay > retryAfterCap {
+	if !ok {
 		return 0
+	}
+	if delay > retryAfterCap {
+		return retryAfterCap
 	}
 	return delay
 }
