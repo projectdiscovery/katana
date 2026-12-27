@@ -79,6 +79,9 @@ func TestRunnerStateRoundTripKeepsFinishedVisited(t *testing.T) {
 func TestResumeTreatsEverySavedSeedVisitedAsSeen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "resume.cfg")
 	state := &RunnerState{
+		Version:      resumeStateVersion,
+		Engine:       "standard",
+		Checkpointed: true,
 		InFlightUrls: mapsutil.NewSyncLockMap[string, struct{}](),
 		Seeds: map[string]*common.SeedState{
 			"https://a.example": {Visited: []string{"https://a.example/from-a"}},

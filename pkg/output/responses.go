@@ -34,11 +34,15 @@ func (w *StandardWriter) formatResult(result *Result) ([]byte, error) {
 }
 
 func getResponseHost(URL string) (string, error) {
-	u, err := urlutil.Parse(URL)
+	u, err := urlutil.ParseAbsoluteURL(URL, false)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(strings.ReplaceAll(u.Host, ":", "_")), nil
+	host := strings.ReplaceAll(u.Host, ":", "_")
+	if host == "" || host == "." || host == ".." || strings.ContainsAny(host, `/\`+"\x00") || filepath.Base(host) != host {
+		return "", errkit.Newf("output: invalid response host %q", u.Host)
+	}
+	return host, nil
 }
 
 func createHostDir(storeResponseFolder, domain string) string {

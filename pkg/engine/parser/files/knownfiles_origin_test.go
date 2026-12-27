@@ -18,19 +18,20 @@ import (
 // under that path too.
 func TestKnownFilesAreRequestedAtTheOriginRoot(t *testing.T) {
 	cases := map[string][]string{
-		// robots.txt, .git/index, .DS_Store and the well-known files are only
-		// at the root; sitemap.xml is also tried under the seed path, without
-		// the query or fragment
+		// robots.txt, .git/index, .DS_Store, the well-known files and llms.txt are
+		// only at the root; sitemap.xml is also tried under the seed path,
+		// without the query or fragment
 		"/app/":          {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/sitemap.xml"},
 		"/app/page.html": {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/page.html/sitemap.xml"},
 		"/?a=1":          {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml"},
 		"":               {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml"},
 		"/app?x=1#top":   {"/robots.txt", "/.git/index", "/.DS_Store", "/sitemap.xml", "/app/sitemap.xml"},
 	}
-	for _, name := range wellKnownFiles {
-		for seedPath := range cases {
+	for seedPath := range cases {
+		for _, name := range wellKnownFiles {
 			cases[seedPath] = append(cases[seedPath], "/.well-known/"+name)
 		}
+		cases[seedPath] = append(cases[seedPath], "/llms.txt")
 	}
 	for seedPath, want := range cases {
 		var mu sync.Mutex

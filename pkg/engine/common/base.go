@@ -1,12 +1,12 @@
 package common
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -49,13 +49,6 @@ type hostBackoff struct {
 }
 
 const hostBackoffsCacheSize = 10000
-
-// maxCycleScanURLLength bounds the url handed to the cycle check. That check
-// looks for a repeating sequence in time quadratic in the url, which costs about
-// ten milliseconds at this length and about a minute at a quarter of a
-// megabyte, so a longer url is enqueued instead of scanned. It is still
-// deduplicated, and a url past MaxChromeURLLength is dropped without a scan.
-const maxCycleScanURLLength = 4096
 
 type Shared struct {
 	Headers           map[string]string
@@ -198,6 +191,11 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 				}
 				continue
 			}
+			// a request a resumed seed still has to make gets its real
+			// result when that seed runs, so it needs no beyond-depth line
+			if s.isPending(nr) {
+				continue
+			}
 			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
 				continue
 			}
@@ -230,24 +228,32 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A request a resumed seed still has to make is already queued
+		// there: a rediscovery must not queue it again, whatever key the
+		// similarity fingerprint computes for it now. This runs after the
+		// scope branch so an out-of-scope rediscovery is still reported
+		// with -display-out-scope. A custom-fields carrier still goes
+		// through, as it does for a seen URL, so the fields it carries
+		// are reported.
+		if len(nr.CustomFields) == 0 && s.isPending(nr) {
+			continue
+		}
+
 		// Ignore blank URL items and only work on unique items
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
 		// - URLs stuck in a loop
-		// a url past Chrome's own limit is a cycle, and that check is constant
-		// time, so it stays outside the bound on the scan below
+		// a url past Chrome's own limit is a cycle
 		if len(nr.URL) > filters.MaxChromeURLLength {
 			continue
 		}
-		// the cycle scan looks for a repeating sequence in time quadratic in
-		// the url: about ten milliseconds at four kilobytes and about a minute
-		// at a quarter of a megabyte, so it runs only on urls short enough to
-		// be a loop the crawl could follow. The body is not part of it, a long
-		// form body says nothing about a crawl loop, so a request with a long
-		// body still has its url checked.
-		if len(nr.URL) <= maxCycleScanURLLength && s.Options.UniqueFilter.IsCycle(nr.URL) {
+		// the check is linear in the url and keeps a bounded table, so every
+		// url is checked whatever its length. The body is not part of it, a
+		// long form body says nothing about a crawl loop, so a request with a
+		// long body still has its url checked.
+		if s.Options.UniqueFilter.IsCycle(nr.URL) {
 			continue
 		}
 
@@ -260,15 +266,31 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 // uniqueKey is the key a request is deduplicated by, after the query,
 // similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
-	reqUrl := nr.RequestURL()
-	if reqUrl == "" {
+	return s.dedupeKey(nr, true)
+}
+
+// stableKey is the dedupe key without the similarity fingerprint. The
+// fingerprint of a URL changes as the path trie promotes segments, so it
+// cannot identify a request across the whole run; the stable key can.
+func (s *Shared) stableKey(nr *navigation.Request) string {
+	return s.dedupeKey(nr, false)
+}
+
+func (s *Shared) dedupeKey(nr *navigation.Request, similar bool) string {
+	if nr.RequestURL() == "" || s.Options == nil {
 		return ""
 	}
+	// Normalize only the URL so query stripping and similarity fingerprinting
+	// never treat a non-GET request body as part of the URL.
+	reqUrl := nr.URL
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
-	if s.Options.Options.FilterSimilar {
+	if similar && s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
+	}
+	if nr.Method != http.MethodGet {
+		reqUrl += ":" + nr.Body
 	}
 	return nr.RequestKeyFor(reqUrl)
 }
@@ -280,6 +302,11 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 	}
 	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
 		if !utils.IsURL(extractedParentURL) {
+			continue
+		}
+
+		// a parent a resumed seed still has pending is fetched there
+		if s.isPending(&navigation.Request{Method: http.MethodGet, URL: extractedParentURL}) {
 			continue
 		}
 
@@ -339,6 +366,21 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			return false
 		}
 	}
+	// a rule can name the port the url leaves out, and the request goes to that
+	// port: the host is asked about with the scheme's default port too
+	if u.Port() == "" {
+		if port := defaultPort(u.Scheme); port != "" {
+			withPort := net.JoinHostPort(hostname, port)
+			if !np.Validate(withPort) {
+				return false
+			}
+			for _, rx := range np.DenyRules {
+				if rx.MatchString(withPort) {
+					return false
+				}
+			}
+		}
+	}
 	return true
 }
 
@@ -350,6 +392,19 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
 	return err == nil && scopeValidated
+}
+
+// defaultPort returns the port a scheme uses when the url writes none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http", "ws":
+		return "80"
+	case "https", "wss":
+		return "443"
+	case "ftp":
+		return "21"
+	}
+	return ""
 }
 
 // Output writes a crawl result to the configured output writer.
@@ -409,12 +464,34 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 		return
 	}
 	response := *result.Response
+	// A body in another charset is cut at the limit as it is, unless its own
+	// bytes are UTF-8 with a torn tail: its last byte is a whole character
+	// there, and backing off would drop it.
+	contentType := ""
+	if response.Resp != nil {
+		contentType = response.Resp.Header.Get("Content-Type")
+		// Hybrid keeps header names as the browser reports them, which is
+		// lower case over HTTP/2, so Get can miss a lower-case content-type.
+		if contentType == "" {
+			for name, values := range response.Resp.Header {
+				if strings.EqualFold(name, "Content-Type") && len(values) > 0 {
+					contentType = values[0]
+					break
+				}
+			}
+		}
+	}
 	changed := false
 	if len(response.Body) > maxBodySize {
-		response.Body = response.Body[:maxBodySize]
+		if response.BodyIsUTF8 {
+			// The serialized DOM is UTF-8 whatever the headers declare.
+			response.Body = utils.TrimToRuneBoundary(response.Body, maxBodySize)
+		} else {
+			response.Body = utils.TrimCappedBodyToLimit(response.Body, maxBodySize, contentType)
+		}
 		changed = true
 	}
-	if raw, cut := capRawBody(response.Raw, maxBodySize); cut {
+	if raw, cut := capRawBody(response.Raw, maxBodySize, contentType); cut {
 		response.Raw = raw
 		changed = true
 	}
@@ -426,7 +503,7 @@ func CapResponseBody(result *output.Result, maxBodySize int) {
 
 // capRawBody cuts the body part of a raw HTTP response dump to maxBodySize,
 // leaving the status line and headers whole.
-func capRawBody(raw string, maxBodySize int) (string, bool) {
+func capRawBody(raw string, maxBodySize int, contentType string) (string, bool) {
 	if raw == "" {
 		return raw, false
 	}
@@ -439,7 +516,7 @@ func capRawBody(raw string, maxBodySize int) (string, bool) {
 	if len(raw)-bodyStart <= maxBodySize {
 		return raw, false
 	}
-	return raw[:bodyStart+maxBodySize], true
+	return raw[:bodyStart] + utils.TrimCappedBodyToLimit(raw[bodyStart:], maxBodySize, contentType), true
 }
 
 // logoutURLPattern matches the words of a logout endpoint. The spaced, dashed
@@ -828,6 +905,39 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
+// canonicalSeedURL returns raw with the canonical spelling of its host, and raw
+// itself when the host is already written that way or the URL cannot be read.
+// The path, the query and the fragment are left exactly as the user wrote them.
+func canonicalSeedURL(raw string) string {
+	canonical := navigation.CanonicalURL(raw)
+	if canonical == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	canonicalParsed, err := url.Parse(canonical)
+	if err != nil || canonicalParsed.Host == "" || parsed.Host == canonicalParsed.Host {
+		return raw
+	}
+	parsed.Host = canonicalParsed.Host
+	return parsed.String()
+}
+
+// seedAllowed reports whether the network policy accepts a seed, which is the
+// only rule that decides whether its known files are read. The scope is not
+// consulted: the seed is the url the caller named, so it is crawled whether or
+// not -cs matches it, and reading its known files is part of crawling it. A
+// regex such as -cs login would otherwise lose robots.txt and every in-scope
+// entry it names, with nothing said about it.
+func (s *Shared) seedAllowed(seed *url.URL) bool {
+	if s.Options.NetworkPolicy == nil {
+		return true
+	}
+	return ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String())
+}
+
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
 //  1. Parses the target URL and extracts the hostname
@@ -847,6 +957,14 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel context.CancelFunc
 	)
 
+	// the seed is requested in the canonical form of its host: net/http decides
+	// which headers a redirect carries by comparing the first request's host
+	// with the destination as text, and every hop this client resolves is
+	// written in that canonical form, so the seed has to carry it too. The
+	// session is still tracked under the spelling the caller passed, which is
+	// the one its checkpoint and in-flight bookkeeping use.
+	seed := URL
+	URL = canonicalSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not parse root URL")
@@ -857,8 +975,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.trackSession(URL, queue)
-	resumeState := s.takeResumeState(URL)
+	s.trackSession(seed, queue)
+	resumeState := s.takeResumeState(seed)
 	if resumeState != nil {
 		s.setSessionResumed(queue, resumeState)
 		s.restoreSeed(queue, resumeState)
@@ -870,7 +988,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		s.markVisited(queue, s.uniqueKey(root))
 	}
 
-	if s.KnownFiles != nil && resumeState == nil {
+	// a seed the network policy denies is not asked for its known files: the
+	// probe is a request of the crawl's own making, and the seed is only here
+	// because a library caller named it, which the CLI would have filtered out.
+	// The scope is not part of this check: robots.txt and the entries it names
+	// belong to the seed whatever the crawl's scope is, so a crawl scoped to the
+	// login path still reads them
+	if s.KnownFiles != nil && resumeState == nil && s.seedAllowed(parsed.URL) {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
@@ -915,7 +1039,30 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(s.Options.Options.BodyReadSize)))
-		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		// the hop is parsed like any page, so a compression the crawl asked for
+		// and the client therefore left alone is undone here too
+		if decoded, ok, err := DecodeContentEncoding(body, resp.Header.Get("Content-Encoding"), s.Options.Options.BodyReadSize); ok {
+			body = decoded
+		} else if err != nil {
+			gologger.Debug().Msgf("could not decode the %s body of %s: %s", resp.Header.Get("Content-Encoding"), resp.Request.URL, err)
+		}
+		// only a body the limit cut can end inside a character, and a body in
+		// another charset is left alone: its last byte is a whole character there
+		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
+			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
+		}
+		// the hop is parsed like any page, so its references are read in the
+		// charset it declares, as the main path reads them: a link written in
+		// another charset is a different URL if its bytes are taken as UTF-8
+		// the hop is parsed like any page, so its body is decoded to text and its
+		// references are read in the charset it declares. The charset is not
+		// recorded on the response: header URLs such as Location resolve through
+		// the document URL, and re-encoding that query would stop the crawl from
+		// recognising the redirect the client already followed with the bytes the
+		// server sent
+		contentType := resp.Header.Get("Content-Type")
+		textBody := utils.DecodeTextBody(string(body), contentType)
+		reader, _ := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
 			technologies := s.Options.Wappalyzer.Fingerprint(resp.Header, body)
@@ -925,16 +1072,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Depth:         depth + 1,
 			RootHostname:  hostname,
 			Resp:          resp,
-			Body:          string(body),
+			Body:          textBody,
 			Reader:        reader,
 			Technologies:  technologyKeys,
 			StatusCode:    resp.StatusCode,
 			Headers:       utils.FlattenHeaders(resp.Header),
-			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
+			KnowledgeBase: s.Options.BuildKnowledgeBase(textBody, resp.Request, resp),
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
-		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
+		if s.redirectTargetIsNew(target) {
 			// reported with the response the client follows to, see Do
 			crawlSession.redirects.Store(key, target)
 			if target.Depth <= s.Options.Options.MaxDepth {
@@ -969,6 +1116,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	return crawlSession, nil
 }
 
+// redirectTargetIsNew reports whether a followed redirect target should be
+// recorded for reporting. A target a resumed seed still has pending is
+// reported by that seed's own fetch, so it is not recorded as a redirect too.
+func (s *Shared) redirectTargetIsNew(target *navigation.Request) bool {
+	if target == nil || s.isPending(target) {
+		return false
+	}
+	return s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target))
+}
+
 // splitFollowedRedirect separates the Location target of a redirect response
 // from the requests found in it, in the Location header or in the body link most
 // servers add, when the http client is about to follow it. The followed
@@ -980,17 +1137,30 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 	if location == "" || resp.Request == nil {
 		return found, nil, ""
 	}
-	next, err := resp.Request.URL.Parse(location)
+	resolved := navigation.ResolveReference(resp.Request.URL, location)
+	if resolved == "" {
+		return found, nil, ""
+	}
+	next, err := url.Parse(resolved)
 	if err != nil || (inScope != nil && !inScope(next)) {
 		return found, nil, ""
 	}
-	next.Fragment = ""
+	// the key is the URL the client asks for as it serializes it, which is what
+	// reportFollowedRedirects looks up: a host that is not ASCII is written
+	// escaped there, while the resolved form keeps the name as it was read
 	key = next.String()
 	for _, nr := range found {
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if nr.URL != key || len(nr.CustomFields) > 0 {
+		method := nr.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		// a request that is not the followed GET is a request of its own: a form
+		// the redirect body posts to the same URL is submitted, not suppressed
+		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) ||
+			len(nr.CustomFields) > 0 || !strings.EqualFold(method, http.MethodGet) {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr
@@ -1133,7 +1303,10 @@ func (s *Shared) Do(crawlSession *CrawlSession, doRequest DoRequestFunc) error {
 				return
 			case <-takeDone:
 			}
-			s.ApplyBackoff(reqHost)
+			if err := s.ApplyBackoffContext(crawlSession.Ctx, reqHost); err != nil {
+				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
+				return
+			}
 
 			if crawlSession.Ctx.Err() != nil {
 				s.markDropped(crawlSession.Queue, s.uniqueKey(req), req)
@@ -1232,7 +1405,7 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 }
 
 // depthIdentity keys the beyond-depth and out-of-scope report dedupe.
-// reqUrl already carries the HTTP method for PUT/PATCH/DELETE via uniqueKey,
+// reqUrl already carries the HTTP method for POST/PUT/PATCH/DELETE via uniqueKey,
 // and falls back to a method-aware identity when RequestURL is empty (for
 // example HEAD or OPTIONS).
 func depthIdentity(nr *navigation.Request, reqUrl string) string {

@@ -14,6 +14,14 @@ import (
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
+// formFillClickStability bounds the pre-dispatch stability phase of the form
+// submit click. rod's own Click waits unbounded for the element shape to
+// settle, which on perpetually animated pages ends with a context error and
+// drops the submission on exactly the pages that need it; the bound turns that
+// wait into a JS-click fallback (see processForm). The bound is generous
+// because a slow machine only delays the fallback, it never skips it.
+const formFillClickStability = 8 * time.Second
+
 func deriveName(e *types.HTMLElement) string {
 	if n, ok := e.Attributes["name"]; ok && n != "" {
 		return n
@@ -57,6 +65,20 @@ func convertHTMLElementToFormSelect(element *types.HTMLElement) utilsformfill.Fo
 		Attributes:    copyAttrs(element.Attributes, "name"),
 		SelectOptions: []utilsformfill.SelectOption{},
 	}
+}
+
+// submitTargetTurnedDestructive rechecks the submit target right before a
+// dispatch. The destructive guard ran before the form was filled, and the
+// page had the whole stability wait to move the target, so both dispatch paths
+// ask again here; a check the browser cannot answer keeps the gate closed.
+func (c *Crawler) submitTargetTurnedDestructive(submitButton *rod.Element, formXPath string) bool {
+	if c.options.AllowDestructiveActions || !isDestructiveSubmitTarget(submitButton) {
+		return false
+	}
+	c.logger.Debug("Skipping form whose submit target changed to a destructive one",
+		slog.String("xpath", formXPath),
+	)
+	return true
 }
 
 func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, form *types.HTMLForm) error {
@@ -207,9 +229,70 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	}
 
 	if submitButton != nil {
-		if err := submitButton.Click(proto.InputMouseButtonLeft, 1); err != nil {
+		// rod Click waits unbounded for the element shape to settle before it
+		// dispatches anything; a perpetually animated element ends that wait
+		// with a context error (covered elements end it too), so the wait
+		// would drop the submission on exactly the pages that need it. Run
+		// the stability phase under a bounded context of its own, and when it
+		// does not settle fall back to a JS-level click(): it synchronously
+		// dispatches the click event, which fires the form submit event and
+		// any page-side submit handler (fetch-based submissions included),
+		// with no hit-testing or stability requirement. Failures of the
+		// settled path's own steps are returned as is: they happen after the
+		// shape proved stable, and dispatching a second click would submit
+		// the form twice.
+		stabilityCtx, cancel := context.WithTimeout(ctx, formFillClickStability)
+		pt, stabilityErr := submitButton.Context(stabilityCtx).WaitInteractable()
+		cancel()
+		// the parent context ended the wait: the crawl is stopping, so the
+		// form is not submitted into it
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if stabilityErr != nil {
+			// one JS click, never a retry: a CDP error cannot tell a dispatch
+			// that never ran from one whose response was lost after the click
+			// already landed, so a second attempt could submit the form twice.
+			// The stability error stays in the chain as the reason the
+			// fallback ran.
+			if c.submitTargetTurnedDestructive(submitButton, form.XPath) {
+				return nil
+			}
+			if _, jsErr := submitButton.Eval(`() => this.click()`); jsErr != nil {
+				return fmt.Errorf("submit click stability wait: %w; js click fallback: %w", stabilityErr, jsErr)
+			}
+			return nil
+		}
+		// the control settled: hover before the enablement wait, like rod's
+		// own Click, so a control a page script enables on mouseover is
+		// enabled by the time the wait runs. The enablement wait runs under
+		// its own cancelable context: a control that settles right at the
+		// deadline leaves the stability context nearly spent, and an
+		// enablement wait that shared it would report an enabled control as
+		// never enabled and lose the submission. Rod's page sleeper bounds
+		// the retries, so the wait cannot hang.
+		if err := page.Mouse.MoveTo(*pt); err != nil {
 			return err
 		}
+		enabledCtx, cancelEnabled := context.WithCancel(ctx)
+		enablementErr := submitButton.Context(enabledCtx).WaitEnabled()
+		cancelEnabled()
+		// the parent context ended the wait: the crawl is stopping, so the
+		// form is not submitted into it; a cancellation must not read as a
+		// control that never enabled
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if enablementErr != nil {
+			// a disabled control dispatches nothing, so neither dispatch
+			// path can submit the form here; surface the failure like the
+			// queued path does instead of reporting success
+			return fmt.Errorf("submit control never became enabled: %w", enablementErr)
+		}
+		if c.submitTargetTurnedDestructive(submitButton, form.XPath) {
+			return nil
+		}
+		return page.Mouse.Click(proto.InputMouseButtonLeft, 1)
 	}
 
 	return nil
@@ -284,6 +367,16 @@ func (c *Crawler) repairInvalidFields(submitButton *rod.Element) {
 	if n := remaining.Value.Int(); n > 0 {
 		c.logger.Debug("Form still has invalid fields, the browser may not submit it", slog.Int("fields", n))
 	}
+}
+
+// replaceText types value in place of the text a field already holds. Typing
+// alone inserts at the caret, after a preset value, so "Paris" became
+// "ParisParis".
+func replaceText(element *rod.Element, value string) error {
+	if err := element.SelectAllText(); err != nil {
+		return err
+	}
+	return element.Input(value)
 }
 
 func (c *Crawler) getFieldName(field *types.HTMLElement) string {
@@ -386,7 +479,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 					)
 				}
 			default:
-				if err := element.Input(value); err != nil {
+				if err := replaceText(element, value); err != nil {
 					c.logger.Debug("Failed to fill input field",
 						slog.String("field", fieldName),
 						slog.String("value", value),
@@ -396,7 +489,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 			}
 
 		case "TEXTAREA":
-			if err := element.Input(value); err != nil {
+			if err := replaceText(element, value); err != nil {
 				c.logger.Debug("Failed to fill textarea",
 					slog.String("field", fieldName),
 					slog.String("value", value),
