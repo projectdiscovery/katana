@@ -1,0 +1,94 @@
+package crawler
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A browser never sends a disabled control, so filling one spends a
+// suggestion on a field that is not in the request.
+func TestFormFillSkipsDisabledControls(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city">
+			<input type="text" name="disabled_field" disabled>
+			<textarea name="disabled_area" disabled></textarea>
+			<select name="disabled_select" disabled><option value="a" selected>a</option></select>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the enabled input is filled")
+	require.False(t, values.Has("disabled_field"), "a disabled input is never submitted")
+	require.False(t, values.Has("disabled_area"), "a disabled textarea is never submitted")
+	require.False(t, values.Has("disabled_select"), "a disabled select is never submitted")
+}
+
+// A click on a disabled submit button does nothing, so a form whose first
+// submit control is disabled is never submitted at all.
+func TestFormFillUsesAnEnabledSubmitButton(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city">
+			<button type="submit" disabled>Go</button>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the form is submitted through the enabled button")
+}
+
+// A multiple select sends every option it has selected, so a single suggested
+// value must not replace the ones the page already had selected.
+func TestFormFillKeepsEverySelectedOptionOfMultipleSelect(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<select name="tags" multiple>
+				<option value="a" selected>a</option>
+				<option value="b" selected>b</option>
+				<option value="c">c</option>
+			</select>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.ElementsMatch(t, []string{"a", "b"}, values["tags"], "both selected options are submitted")
+}
+
+// Template contents are inert until script clones them out, so a form never
+// sends a control that only exists inside a template.
+func TestFormFillSkipsTemplateContent(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city">
+			<template>
+				<input type="text" name="inert_field">
+				<select name="inert_select"><option value="a" selected>a</option></select>
+			</template>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the real input is filled")
+	require.False(t, values.Has("inert_field"), "a control inside a template is never submitted")
+	require.False(t, values.Has("inert_select"), "a select inside a template is never submitted")
+}

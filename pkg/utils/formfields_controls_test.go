@@ -1,0 +1,95 @@
+package utils
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/stretchr/testify/require"
+)
+
+func parseFormFields(t *testing.T, html string) []string {
+	t.Helper()
+
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	require.NoError(t, err, "could not read document")
+	document.Url, _ = url.Parse("https://example.com/path")
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1, "expected one form")
+	return forms[0].Parameters
+}
+
+func TestParseFormFieldsSkipsDisabledControls(t *testing.T) {
+	parameters := parseFormFields(t, `<html><body>
+	<form action="/submit">
+		<input type="text" name="enabled">
+		<input type="text" name="disabled_input" disabled>
+		<input type="text" name="disabled_off" disabled="false">
+		<textarea name="disabled_textarea" disabled></textarea>
+		<select name="disabled_select" disabled><option>a</option></select>
+		<input type="submit" name="send" disabled>
+	</form>
+</body></html>`)
+
+	require.Equal(t, []string{"enabled"}, parameters)
+}
+
+func TestParseFormFieldsSkipsControlsInDisabledFieldset(t *testing.T) {
+	parameters := parseFormFields(t, `<html><body>
+	<form action="/submit">
+		<input type="text" name="outside">
+		<fieldset disabled>
+			<legend><input type="text" name="in_legend"></legend>
+			<input type="text" name="in_fieldset">
+			<textarea name="textarea_in_fieldset"></textarea>
+		</fieldset>
+		<fieldset>
+			<input type="text" name="in_enabled_fieldset">
+		</fieldset>
+	</form>
+</body></html>`)
+
+	require.Equal(t, []string{"outside", "in_legend", "in_enabled_fieldset"}, parameters)
+}
+
+func TestParseFormFieldsSkipsTemplateContent(t *testing.T) {
+	parameters := parseFormFields(t, `<html><body>
+	<form action="/submit">
+		<input type="text" name="real">
+		<template>
+			<input type="text" name="in_template">
+			<select name="select_in_template"><option>a</option></select>
+		</template>
+	</form>
+</body></html>`)
+
+	require.Equal(t, []string{"real"}, parameters)
+}
+
+func TestParseFormFieldsSkipsFormInTemplate(t *testing.T) {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body>
+	<form action="/real"><input type="text" name="real"></form>
+	<template><form action="/inert"><input type="text" name="inert"></form></template>
+</body></html>`))
+	require.NoError(t, err, "could not read document")
+	document.Url, _ = url.Parse("https://example.com/path")
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1, "a form inside a template is never submitted")
+	require.Equal(t, []string{"real"}, forms[0].Parameters)
+}
+
+func TestParseFormFieldsSkipsButtonlessInputTypes(t *testing.T) {
+	parameters := parseFormFields(t, `<html><body>
+	<form action="/submit">
+		<input type="text" name="text">
+		<input type="submit" name="submit">
+		<input type="button" name="button">
+		<input type="reset" name="reset">
+	</form>
+</body></html>`)
+
+	require.Equal(t, []string{"text", "submit"}, parameters)
+}

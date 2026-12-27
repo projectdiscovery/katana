@@ -40,11 +40,54 @@ func formActionBase(document *goquery.Document) (*url.URL, bool) {
 	return base, true
 }
 
+// controlIsDisabled reports whether a form control is disabled, either by its
+// own attribute or by a disabled fieldset it sits in. A control inside the
+// first <legend> of a disabled fieldset stays enabled, as it does in a browser.
+func controlIsDisabled(control *goquery.Selection) bool {
+	if _, ok := control.Attr("disabled"); ok {
+		return true
+	}
+	disabled := false
+	control.ParentsFiltered("fieldset[disabled]").EachWithBreak(func(_ int, fieldset *goquery.Selection) bool {
+		legend := fieldset.ChildrenFiltered("legend").First()
+		if legend.Length() > 0 && control.Parents().FilterSelection(legend).Length() > 0 {
+			return true
+		}
+		disabled = true
+		return false
+	})
+	return disabled
+}
+
+// controlIsSubmittable reports whether a form sends a control on submit. A
+// disabled control and a control inside <template> contents are never sent,
+// and neither is a button or reset input, which submit nothing on their own.
+func controlIsSubmittable(control *goquery.Selection) bool {
+	if control.ParentsFiltered("template").Length() > 0 {
+		return false
+	}
+	if controlIsDisabled(control) {
+		return false
+	}
+	if control.Get(0).Data == "input" {
+		switch strings.ToLower(strings.TrimSpace(control.AttrOr("type", "text"))) {
+		case "button", "reset":
+			return false
+		}
+	}
+	return true
+}
+
 // parses form, input, textarea & select elements
 func ParseFormFields(document *goquery.Document) []navigation.Form {
 	var forms []navigation.Form
 
 	document.Find("form").Each(func(i int, formElem *goquery.Selection) {
+		// a form inside a template is inert until script clones it out
+		if formElem.ParentsFiltered("template").Length() > 0 {
+			return
+		}
+
 		form := navigation.Form{}
 
 		action, _ := formElem.Attr("action")
@@ -106,7 +149,7 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 
 		formElem.Find("input, textarea, select").Each(func(i int, inputElem *goquery.Selection) {
 			name, ok := inputElem.Attr("name")
-			if !ok {
+			if !ok || !controlIsSubmittable(inputElem) {
 				return
 			}
 

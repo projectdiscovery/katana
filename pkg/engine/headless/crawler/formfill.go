@@ -72,7 +72,10 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	choiceMap := make(map[string][]formChoice)
 
 	for _, field := range form.Elements {
-		if field.XPath == "" {
+		// a disabled control is left out of the request, so filling it only
+		// spends a suggestion, and a click on a disabled submit button does
+		// nothing at all
+		if field.XPath == "" || field.Disabled {
 			continue
 		}
 

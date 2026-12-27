@@ -80,7 +80,7 @@ func firstSubmitControl(form *types.HTMLForm) *types.HTMLElement {
 		return nil
 	}
 	for _, field := range form.Elements {
-		if field == nil || field.XPath == "" || field.Type != "submit" {
+		if field == nil || field.XPath == "" || field.Disabled || field.Type != "submit" {
 			continue
 		}
 		if field.TagName == "INPUT" || field.TagName == "BUTTON" {
