@@ -356,6 +356,11 @@ func TestAnUndecodableValueIsNotTheEmptyValue(t *testing.T) {
 	if URL("/shop?购买=monthly%zz") {
 		t.Error("URL(\"/shop?购买=monthly%zz\") = true, want a listing field")
 	}
+	// the same fallback keeps the value that names the action: a value dropped
+	// to empty would read as switched on here and off in the listing above
+	if !URL("/admin?action=delete%zz") {
+		t.Error("URL(\"/admin?action=delete%zz\") = false, want the delete the value names")
+	}
 }
 
 // A fragment that names a section of the page is an anchor, not a route: only
@@ -398,6 +403,44 @@ func TestAScriptWithoutSpacesBesideALatinWord(t *testing.T) {
 	for _, label := range []string{"ユーザーDelete", "Deleteบัญชี", "Delete账户"} {
 		if !Label(label) {
 			t.Errorf("Label(%q) = false, want the delete control", label)
+		}
+	}
+}
+
+// A fold that changes a word's language is not a match: Turkish "şair" (poet)
+// folds to Portuguese "sair" (log out), and Polish "sił" (forces) folds to
+// Turkish "sil" (delete), so those words are read as written.
+func TestAFoldThatChangesTheLanguage(t *testing.T) {
+	for _, s := range []string{"Şair", "Mapa sił", "/şair/nazim-hikmet"} {
+		if s[0] == '/' {
+			if URL(s) {
+				t.Errorf("URL(%q) = true, want an ordinary page", s)
+			}
+			continue
+		}
+		if Label(s) {
+			t.Errorf("Label(%q) = true, want ordinary text", s)
+		}
+	}
+	// the words themselves are still the actions they are
+	for _, s := range []string{"Sair", "Sil"} {
+		if !Label(s) {
+			t.Errorf("Label(%q) = false, want the control", s)
+		}
+	}
+}
+
+// A payment or removal word carried inside a longer parameter name is what the
+// parameter filters on, the same way an action word inside one is.
+func TestAPaymentWordInsideALongerParameterName(t *testing.T) {
+	for _, target := range []string{"/transactions?transfer_type=1", "/plans?pay=monthly", "/reports?send_date=1"} {
+		if URL(target) {
+			t.Errorf("URL(%q) = true, want a listing filter", target)
+		}
+	}
+	for _, target := range []string{"/plans?pay=1", "/plans?transfer=1"} {
+		if !URL(target) {
+			t.Errorf("URL(%q) = false, want the payment", target)
 		}
 	}
 }

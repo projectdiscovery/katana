@@ -1289,13 +1289,16 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			// a GET submission replaces the action URL's query with
 			// the form data set instead of merging them
 			parsed.Params = body.values
-			req.URL = navigation.EncodeFormURLInCharset(parsed.String(), body.charset)
 			// the action can be carried by a field rather than by the action
 			// attribute, and a GET submission puts it in the query, so the URL
-			// that is submitted is the one the gate has to read
-			if !allowDestructive && destructive.Target(req.URL) {
+			// that is submitted is the one the gate has to read. It is read
+			// before the charset conversion: the detector reads UTF-8, and a
+			// legacy-charset page would hand it bytes it cannot decode.
+			submitted := parsed.String()
+			if !allowDestructive && destructive.Target(submitted) {
 				return
 			}
+			req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 		case "POST":
 			bodyString, contentType := body.encode()
 			req.Body = bodyString

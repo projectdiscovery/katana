@@ -48,7 +48,7 @@ var translatedActionWords = []string{
 	// Spanish
 	`eliminar`, `borrar`, `cancelar`, `anular`, `cerrar sesion`, `salir`,
 	// Portuguese
-	`excluir`, `apagar`, `encerrar sessao`, `sair`,
+	`excluir`, `apagar`, `encerrar sessao`,
 	// Italian
 	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
 	// Dutch
@@ -56,7 +56,7 @@ var translatedActionWords = []string{
 	// Polish
 	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
 	// Turkish
-	`kaldir`, `iptal`, `cikis`, `sil`,
+	`kaldir`, `iptal`, `cikis`,
 	// Russian
 	`удалить`, `стереть`, `отменить`, `выйти`, `отписаться`,
 }
@@ -80,6 +80,14 @@ var translatedLabelWords = []string{
 // "ode", and folding one onto the other would skip every "Ode to Joy" control.
 var diacriticWords = []string{
 	`öde`, `ödeme`,
+}
+
+// unfoldedActionWords are short action words whose folded form is a word of
+// another language, so they are matched on the text as written: Turkish "şair"
+// (poet) folds to Portuguese "sair" (log out), and Polish "sił" (forces) folds
+// to Turkish "sil" (delete).
+var unfoldedActionWords = []string{
+	`sair`, `sil`,
 }
 
 // joinedActionWords are the words of an irreversible action in a script
@@ -149,6 +157,12 @@ var (
 	// diacriticPattern matches the words whose diacritic carries the meaning.
 	// They name a payment, so they judge a label the way labelPattern does.
 	diacriticPattern = wordsPattern(diacriticWords)
+	// unfoldedActionPattern matches the action words that are only the action
+	// as written, before the folding.
+	unfoldedActionPattern = wordsPattern(unfoldedActionWords)
+	// wholeLabelPattern matches a parameter name that is the payment or removal
+	// it names, so a name that only carries the word inside it stays a filter.
+	wholeLabelPattern = regexp.MustCompile(`^(?:` + strings.Join(append(append(append([]string{}, labelWords...), translatedLabelWords...), diacriticWords...), `|`) + `)$`)
 	// wholeActionPattern matches a parameter name that is the action itself. A
 	// name that carries the word inside it, such as "send_date" or
 	// "post_logout_redirect_uri", is what the parameter filters on, the same
@@ -201,9 +215,11 @@ func Label(s string) bool {
 	if isASCII(s) {
 		// nothing to compose, fold or join: one lower-casing pass is the whole
 		// of what normalize does to an ASCII label
-		return words.MatchString(normalizeASCII(s, false))
+		ascii := normalizeASCII(s, false)
+		return words.MatchString(ascii) || unfoldedActionPattern.MatchString(ascii)
 	}
-	if diacriticPattern.MatchString(normalizeUnfolded(s, false)) {
+	unfolded := normalizeUnfolded(s, false)
+	if diacriticPattern.MatchString(unfolded) || unfoldedActionPattern.MatchString(unfolded) {
 		return true
 	}
 	return words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
@@ -216,9 +232,11 @@ func Identifier(s string) bool {
 		return false
 	}
 	if isASCII(s) {
-		return words.MatchString(normalizeASCII(s, true))
+		ascii := normalizeASCII(s, true)
+		return words.MatchString(ascii) || unfoldedActionPattern.MatchString(ascii)
 	}
-	if diacriticPattern.MatchString(normalizeUnfolded(s, true)) {
+	unfolded := normalizeUnfolded(s, true)
+	if diacriticPattern.MatchString(unfolded) || unfoldedActionPattern.MatchString(unfolded) {
 		return true
 	}
 	return words.MatchString(normalize(s, true)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
@@ -256,7 +274,8 @@ func URL(raw string) bool {
 		return false
 	}
 	path, query, fragment := splitTarget(raw)
-	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) {
+	if pathWords.MatchString(normalize(path, true)) || unfoldedActionPattern.MatchString(normalizeUnfolded(path, true)) ||
+		hasJoinedWord(path, joinedActionWords) {
 		return true
 	}
 	return queryNamesAction(query) || fragmentNamesAction(fragment)
@@ -312,7 +331,8 @@ func queryNamesAction(query string) bool {
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if wholeActionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) {
+		if wholeActionPattern.MatchString(foldedName) || unfoldedActionPattern.MatchString(normalizeUnfolded(name, true)) ||
+			hasJoinedWord(name, joinedActionWords) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -320,8 +340,8 @@ func queryNamesAction(query string) bool {
 		}
 		// a parameter named after a payment or a removal is a field of an
 		// ordinary listing until its value says the action is on
-		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
-			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
+		if wholeLabelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
+			wholeLabelPattern.MatchString(normalizeUnfolded(name, true)) {
 			// "?pay" names the payment, and "?checkout=" is the empty filter of
 			// a search form: a value that is there and empty is not the action
 			trimmed := strings.ToLower(strings.TrimSpace(value))

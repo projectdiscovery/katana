@@ -2156,3 +2156,24 @@ func TestFormSubmissionCharset(t *testing.T) {
 		require.Equal(t, "q=\xD6\xD0\xCE\xC4\r\n", req.Body, "a text/plain body carries the value in the charset of the page")
 	})
 }
+
+// The destructive gate reads the URL that is submitted before the page's
+// charset is applied to it: the detector reads UTF-8, and a legacy-charset page
+// would hand it bytes it cannot decode, so a hidden action=削除 would pass.
+func TestAGetFormOnALegacyCharsetPageKeepsItsDestructiveGate(t *testing.T) {
+	page := `<html><body>
+	<form action="/account" method="GET"><input type="hidden" name="action" value="削除"></form>
+	</body></html>`
+
+	reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	resp := &navigation.Response{
+		Depth:        1,
+		RootHostname: "example.com",
+		Reader:       reader,
+		Charset:      "shift_jis",
+		Resp:         &http.Response{Request: &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/"}}},
+	}
+
+	require.Empty(t, bodyFormTagParser(nil, false)(resp), "the delete form was submitted on a shift_jis page")
+}
