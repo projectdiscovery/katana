@@ -190,3 +190,25 @@ func TestClassifierTemplateSetIsBounded(t *testing.T) {
 	c.mu.Unlock()
 	require.Equal(t, 2, hosts)
 }
+
+// A body that is not a document is not classified: a JSON payload that happens
+// to carry a marker word is a payload, not a challenge page.
+func TestClassifyIgnoresABodyThatIsNotADocument(t *testing.T) {
+	c := New(Options{})
+
+	verdict := c.Classify(Input{
+		URL:         "https://example.com/api/items",
+		StatusCode:  http.StatusOK,
+		ContentType: "application/json",
+		Body:        `{"note":"just a moment","ddos-guard":"1"}`,
+	})
+	require.Equal(t, KindPage, verdict.Kind, "a JSON body must not be read as a challenge")
+
+	html := c.Classify(Input{
+		URL:         "https://example.com/",
+		StatusCode:  http.StatusOK,
+		ContentType: "text/html; charset=utf-8",
+		Body:        `<html><head><title>Just a moment</title></head><body><script>window._cf_chl_opt={}</script></body></html>`,
+	})
+	require.Equal(t, KindChallenge, html.Kind, "an HTML interstitial is still a challenge")
+}

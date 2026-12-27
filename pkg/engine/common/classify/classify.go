@@ -6,6 +6,7 @@
 package classify
 
 import (
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -147,6 +148,24 @@ func New(opts Options) *Classifier {
 	}
 }
 
+// isDocument reports whether a Content-Type is one a page is served with. An
+// empty header is treated as a document: the classifier then reads the body,
+// which is what a caller that did not say gets.
+func isDocument(contentType string) bool {
+	if contentType == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	}
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "text/plain":
+		return true
+	}
+	return false
+}
+
 // Classify returns what in is. The evidence is read in the order that is
 // cheapest to trust: a bot-protection marker, then the status, then the body.
 func (c *Classifier) Classify(in Input) Verdict {
@@ -155,6 +174,13 @@ func (c *Classifier) Classify(in Input) Verdict {
 		body = body[:c.opts.ScanLimit]
 	}
 	host := hostOf(in.URL)
+
+	// A body that is not a document is not a challenge or an error page: a
+	// script or a JSON payload has no title and no heading, and reading one
+	// for markers only produces verdicts about text that is not a page.
+	if !isDocument(in.ContentType) {
+		return Verdict{Kind: KindPage, Reason: "not a document"}
+	}
 
 	if protection := challengeProtection(in, body); protection != "" {
 		return Verdict{Kind: KindChallenge, Reason: protection}
