@@ -1267,7 +1267,7 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 }
 
 // depthIdentity keys the beyond-depth and out-of-scope report dedupe.
-// reqUrl already carries the HTTP method for PUT/PATCH/DELETE via uniqueKey,
+// reqUrl already carries the HTTP method for POST/PUT/PATCH/DELETE via uniqueKey,
 // and falls back to a method-aware identity when RequestURL is empty (for
 // example HEAD or OPTIONS).
 func depthIdentity(nr *navigation.Request, reqUrl string) string {

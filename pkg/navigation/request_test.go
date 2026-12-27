@@ -52,11 +52,28 @@ func TestRequestKeySeparatesMethodsWithTheSameBody(t *testing.T) {
 	require.Equal(t, http.MethodPut+" "+url+":b", put.RequestKey())
 	require.Equal(t, http.MethodPut+" "+url, put.RequestKeyFor(url))
 
-	// the two key shapes the crawler already relies on are unchanged
+	// a get keeps the bare url as its key, a post carries its method like
+	// the other body-carrying methods do
 	get := &Request{Method: http.MethodGet, URL: url}
 	require.Equal(t, url, get.RequestURL())
 	require.Equal(t, url, get.RequestKey())
 	post := &Request{Method: http.MethodPost, URL: url, Body: "b"}
 	require.Equal(t, url+":b", post.RequestURL())
-	require.Equal(t, url+":b", post.RequestKey())
+	require.Equal(t, http.MethodPost+" "+url+":b", post.RequestKey())
+	require.Equal(t, http.MethodPost+" "+url, post.RequestKeyFor(url))
+}
+
+// A colon is legal in a path segment, so the bare "url:body" shape a post
+// used to key on is also a plain get url: a form posting q=katana to
+// /search and a link to /search:q=katana are different requests, and the
+// dedupe key must not treat the second one found as a duplicate.
+func TestRequestKeySeparatesPostFromGetWithColonInPath(t *testing.T) {
+	post := &Request{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana"}
+	get := &Request{Method: http.MethodGet, URL: "https://example.com/search:q=katana"}
+	require.NotEqual(t, get.RequestKey(), post.RequestKey())
+
+	// an empty body collides the same way with a url that ends in a colon
+	emptyPost := &Request{Method: http.MethodPost, URL: "https://example.com/search"}
+	colonGet := &Request{Method: http.MethodGet, URL: "https://example.com/search:"}
+	require.NotEqual(t, colonGet.RequestKey(), emptyPost.RequestKey())
 }
