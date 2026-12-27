@@ -408,7 +408,13 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 		}
 		// the token is classified without its surrounding spaces, which goflags
 		// keeps when a list is written with a space after a comma
-		if name := strings.TrimSpace(v); isHeadlessFlagToken(name) {
+		name := strings.TrimSpace(v)
+		if name == "" && pending != "" {
+			// a whitespace-only item says nothing about the switch before it, so
+			// it is not the value that would drop the pair
+			continue
+		}
+		if isHeadlessFlagToken(name) {
 			flush()
 			pending = name
 			lastKey = ""
@@ -444,7 +450,12 @@ func (options *Options) HeadlessSwitchesWithSeparatedValues() []string {
 			pending = ""
 			continue
 		}
-		if name := strings.TrimSpace(v); isHeadlessFlagToken(name) {
+		name := strings.TrimSpace(v)
+		if name == "" {
+			// a whitespace-only item says nothing about the switch before it
+			continue
+		}
+		if isHeadlessFlagToken(name) {
 			pending = name
 			continue
 		}

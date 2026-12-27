@@ -225,6 +225,50 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 	}
 }
 
+// TestHeadlessOptionalArgumentsIgnoresAWhitespaceOnlyItem guards the item after a
+// bare switch: a whitespace-only entry is not a value, so it neither drops the
+// switch nor makes the validation warn about a separated value, while a
+// whitespace-only segment of a valued switch still reaches its value.
+func TestHeadlessOptionalArgumentsIgnoresAWhitespaceOnlyItem(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   []string
+		want    map[string]string
+		reportd []string
+	}{
+		{
+			name:  "whitespace after a bare switch",
+			input: []string{"-no-sandbox", " "},
+			want:  map[string]string{"-no-sandbox": ""},
+		},
+		{
+			name:  "whitespace inside a valued switch",
+			input: []string{"--user-agent=Agent", " ", "x"},
+			want:  map[string]string{"--user-agent": "Agent, ,x"},
+		},
+		{
+			name:    "a value after a bare switch still drops the pair",
+			input:   []string{"-window-size", "1920"},
+			want:    map[string]string{},
+			reportd: []string{"-window-size"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strsl := goflags.StringSlice{}
+			for _, v := range tt.input {
+				//nolint
+				strsl.Set(v)
+			}
+			// the parser has to see the items as written, whitespace included
+			require.Equal(t, tt.input, []string(strsl))
+			opt := Options{HeadlessOptionalArguments: strsl}
+			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
+			require.Equal(t, tt.reportd, opt.HeadlessSwitchesWithSeparatedValues())
+		})
+	}
+}
+
 // TestHeadlessSwitchesWithSeparatedValues reports the switches written with
 // their value as a separate item, which the parser drops: the user is told to
 // write "-switch=value" instead of losing the value without a message.
