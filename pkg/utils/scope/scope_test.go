@@ -447,3 +447,24 @@ func TestScopeReadsTheKeywordAndTheRootDot(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, in, "a seed with a trailing dot was out of scope for itself")
 }
+
+// a host that carries an encoded delimiter is a name under another host, not a
+// path on the target's host, so a rule anchored to the target's host must not
+// accept it
+func TestScopeDoesNotReadAnEncodedDelimiterAsAPath(t *testing.T) {
+	manager, err := NewManager([]string{`^https://example\.com/`}, nil, "", false)
+	require.NoError(t, err)
+
+	parsed, err := url.Parse("https://example.com%252F.evil.com/x")
+	require.NoError(t, err)
+	in, err := manager.Validate(parsed, "example.com")
+	require.NoError(t, err)
+	require.False(t, in, "an encoded delimiter in the host was read as a path on the target's host")
+
+	// the same link keeps the keyword in the name, which is what it is scoped by
+	keyword, err := NewManager(nil, nil, "dn", false)
+	require.NoError(t, err)
+	in, err = keyword.Validate(parsed, "example.com")
+	require.NoError(t, err)
+	require.True(t, in, "a host carrying an encoded delimiter is still a name under its keyword")
+}

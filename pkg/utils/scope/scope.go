@@ -130,10 +130,11 @@ func (m *Manager) validateURL(u *url.URL) (bool, error) {
 func urlSpellings(u *url.URL) []string {
 	written := u.String()
 	spellings := []string{written}
+	// the host is read as url.Parse left it: that is the host the request goes
+	// to, already decoded once. Unescaping it again would turn an encoded
+	// delimiter in the host into a real one, and a rule anchored to the target's
+	// host would then accept a name under another host as a path on the target.
 	host := u.Hostname()
-	if unescaped, err := url.PathUnescape(host); err == nil {
-		host = unescaped
-	}
 	others := []string{host}
 	for _, other := range []string{unicodeHostname(host), asciiHostname(host)} {
 		if other != host {
