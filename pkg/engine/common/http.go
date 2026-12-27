@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -59,8 +60,20 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
 
 // sameHostname reports whether two URLs name the same host, whatever the case.
+// sameHostname reports whether two URLs name the same host. An address is
+// compared as an address: net/http resolves a hop against the host as it was
+// written, and the canonical form of an IPv6 literal is compressed, so the two
+// spellings of one address are one host.
 func sameHostname(a, b *url.URL) bool {
-	return a != nil && b != nil && strings.EqualFold(a.Hostname(), b.Hostname())
+	if a == nil || b == nil {
+		return false
+	}
+	left, right := a.Hostname(), b.Hostname()
+	if addr, err := netip.ParseAddr(left); err == nil {
+		other, otherErr := netip.ParseAddr(right)
+		return otherErr == nil && addr == other
+	}
+	return strings.EqualFold(left, right)
 }
 
 type ScopeValidator func(u *url.URL) bool

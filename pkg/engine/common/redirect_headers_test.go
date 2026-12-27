@@ -292,3 +292,25 @@ func TestRedirectKeepsCredentialsOnAnApexToWwwRedirect(t *testing.T) {
 	require.Equal(t, "Bearer X", gotAuth, "the apex-to-www hop lost its Authorization header")
 	require.Equal(t, "session=abc", gotCookie, "the apex-to-www hop lost its Cookie header")
 }
+
+// the same address written in two forms is one host: an uncompressed IPv6 seed
+// keeps its credentials on a hop the canonical form compresses
+func TestRedirectKeepsCredentialsAcrossAnIPv6Spelling(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	via := []*http.Request{{URL: mustParseURL(t, "http://[2001:db8:0:0:0:0:0:1]:8080/")}}
+	req := &http.Request{
+		URL:      mustParseURL(t, "http://[2001:db8:0:0:0:0:0:1]:8080/home"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"/home"}}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+}
