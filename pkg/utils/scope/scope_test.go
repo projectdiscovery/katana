@@ -400,10 +400,13 @@ func TestScopeSpellingsKeepTheRestOfTheURL(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, in, "an exclusion in the host's own script did not match the url written that way")
 
+	// the url is written in the host's own script, and each rule names the ASCII
+	// spelling of the host plus the part of the url it keeps, so only the
+	// converted spelling can satisfy it
 	cases := map[string]string{
-		"https://alice@xn--fsqu00a.xn--fiqs8s/x":      `^https://[^/@]+@[^/]+/x$`,
-		"https://xn--fsqu00a.xn--fiqs8s/x?":           `/x\?$`,
-		"https://xn--fsqu00a.xn--fiqs8s/x#%2Fprivate": `#%2Fprivate$`,
+		"https://alice@例子.中国/x":      `^https://[^/@]+@xn--fsqu00a\.xn--fiqs8s/x$`,
+		"https://例子.中国/x?":           `^https://xn--fsqu00a\.xn--fiqs8s/x\?$`,
+		"https://例子.中国/x#%2Fprivate": `^https://xn--fsqu00a\.xn--fiqs8s/x#%2Fprivate$`,
 	}
 	for raw, rule := range cases {
 		manager, err := NewManager([]string{rule}, nil, "", false)
@@ -446,6 +449,12 @@ func TestScopeReadsTheKeywordAndTheRootDot(t *testing.T) {
 	in, err = dotted.Validate(same, "例子.中国.")
 	require.NoError(t, err)
 	require.True(t, in, "a seed with a trailing dot was out of scope for itself")
+
+	// the root dot can be written in the name's own script: the conversion turns
+	// it into an ASCII dot after the host was read, so the root is trimmed again
+	in, err = dotted.Validate(same, "例子.中国。")
+	require.NoError(t, err)
+	require.True(t, in, "a seed whose root dot is its own script's full stop was out of scope for itself")
 }
 
 // a host that carries an encoded delimiter is a name under another host, not a
@@ -467,4 +476,23 @@ func TestScopeDoesNotReadAnEncodedDelimiterAsAPath(t *testing.T) {
 	in, err = keyword.Validate(parsed, "example.com")
 	require.NoError(t, err)
 	require.True(t, in, "a host carrying an encoded delimiter is still a name under its keyword")
+}
+
+// a rule written against an IPv6 target sees a url, so the other spellings of
+// the host keep the brackets a literal needs
+func TestScopeKeepsTheBracketsOfAnIPv6Host(t *testing.T) {
+	manager, err := NewManager([]string{`^https://\[::1\]/`}, nil, "", false)
+	require.NoError(t, err)
+
+	parsed, err := url.Parse("https://[::1]/x")
+	require.NoError(t, err)
+	in, err := manager.Validate(parsed, "::1")
+	require.NoError(t, err)
+	require.True(t, in, "a rule on an IPv6 target did not match it")
+
+	excluded, err := NewManager(nil, []string{`^https://::1/`}, "", false)
+	require.NoError(t, err)
+	in, err = excluded.Validate(parsed, "::1")
+	require.NoError(t, err)
+	require.True(t, in, "a rule on a bare IPv6 address matched a url that is not one")
 }

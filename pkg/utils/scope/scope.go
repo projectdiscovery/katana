@@ -153,7 +153,14 @@ func urlSpellings(u *url.URL) []string {
 		if port := u.Port(); port != "" {
 			candidate.WriteString(net.JoinHostPort(other, port))
 		} else {
-			candidate.WriteString(other)
+			// an IPv6 literal is written in brackets, and Hostname returns it
+			// without them: a candidate built from the bare address would not be
+			// a url at all
+			if strings.Contains(other, ":") {
+				candidate.WriteString("[" + other + "]")
+			} else {
+				candidate.WriteString(other)
+			}
 			// an explicit empty port is part of the url as written
 			if strings.HasSuffix(u.Host, ":") {
 				candidate.WriteString(":")
