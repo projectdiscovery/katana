@@ -307,3 +307,14 @@ func TestCacheRecordCreatesTheMissingDirectory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "zip", a.Choice)
 }
+
+func TestOpenAIRejectsNullAndMissingValues(t *testing.T) {
+	for _, payload := range []string{`{"value":null}`, `{}`, `{"value": null}`} {
+		for _, kind := range []Kind{Bool, Choice, Score} {
+			t.Run(string(kind)+"/"+payload, func(t *testing.T) {
+				_, err := parseAnswer(kind, payload)
+				require.ErrorContains(t, err, "malformed answer")
+			})
+		}
+	}
+}

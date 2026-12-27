@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/cartography"
@@ -64,8 +65,12 @@ func hasPersistentProfile(options *Options) bool {
 	if options.ChromeWSUrl != "" || options.ChromeDataDir != "" {
 		return true
 	}
-	_, ok := options.ParseHeadlessOptionalArguments()["user-data-dir"]
-	return ok
+	for k := range options.ParseHeadlessOptionalArguments() {
+		if strings.TrimLeft(k, "-") == "user-data-dir" {
+			return true
+		}
+	}
+	return false
 }
 
 func flagExplicit(explicit map[string]bool, names ...string) bool {

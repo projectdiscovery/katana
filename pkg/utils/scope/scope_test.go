@@ -292,3 +292,44 @@ func TestValidateCustomFieldScopeNoFallthrough(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateScopedIPv6AndCanonicalIPv6(t *testing.T) {
+	tests := []struct {
+		name       string
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"rdn blocks loopback ipv6 with root domain zone", "rdn", "http://[::1%25.example.com]/admin", "example.com", false},
+		{"rdn blocks link-local ipv6 with root domain zone", "rdn", "http://[fe80::1%25.example.com]/admin", "example.com", false},
+		{"dn blocks loopback ipv6 with root keyword zone", "dn", "http://[::1%25example]/admin", "example.com", false},
+		{"dn blocks link-local ipv6 with root keyword zone", "dn", "http://[fe80::1%25example]/admin", "example.com", false},
+		{"fqdn blocks scoped ipv6 against domain root", "fqdn", "http://[::1%25example.com]/admin", "example.com", false},
+		{"scoped ipv6 root blocks domain target", "rdn", "https://example.com/", "fe80::1%eth0", false},
+		{"scoped ipv6 different zones rejected", "rdn", "http://[fe80::1%25eth0]/", "fe80::1%eth1", false},
+		{"scoped ipv6 same zone accepted", "rdn", "http://[fe80::1%25eth0]/", "fe80::1%eth0", true},
+		{"canonical ipv6 matches expanded form in rdn", "rdn", "http://[2001:0db8:0000:0000:0000:0000:0000:0001]/api", "2001:db8::1", true},
+		{"canonical ipv6 matches expanded form in fqdn", "fqdn", "http://[0:0:0:0:0:0:0:1]/api", "::1", true},
+		{"different ipv6 rejected", "rdn", "http://[2001:db8::2]/api", "2001:db8::1", false},
+		{"ipv4-mapped ipv6 matches ipv4 root", "rdn", "http://[::ffff:127.0.0.1]/", "127.0.0.1", true},
+		{"ipv4-mapped ipv6 matches ipv4 root in fqdn", "fqdn", "http://[::ffff:127.0.0.1]/", "127.0.0.1", true},
+		{"custom regex blocks zoned ipv6 spoofing domain", `^(.+\.)?example\.com$`, "http://[::1%25.example.com]/admin", "example.com", false},
+		{"custom regex matches uppercase zoned ipv6 as written", "^FE80:", "http://[FE80::1%25eth0]/", "example.com", true},
+		{"custom regex matches zoned ipv6 without zone", "^::1$", "http://[::1%25eth0]/", "example.com", true},
+		{"custom regex matches expanded zoned ipv6 as written", "^0:0:0:0:0:0:0:1$", "http://[0:0:0:0:0:0:0:1%25eth0]/", "example.com", true},
+		{"custom regex preserves trailing dot when stripping zone", `^FE80::1\.$`, "http://[FE80::1%25eth0.]/", "example.com", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, err := url.Parse(tt.target)
+			require.NoError(t, err)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}

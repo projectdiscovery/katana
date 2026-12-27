@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/internal/testutils/browserlimit"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/crawler"
 	"github.com/stretchr/testify/require"
 )
@@ -62,6 +63,7 @@ func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			browserlimit.Acquire(t)
 			var mu sync.Mutex
 			hits := map[string]int{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
