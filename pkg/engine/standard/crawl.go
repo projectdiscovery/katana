@@ -259,6 +259,9 @@ func keepThrottle(response *navigation.Response, resp *http.Response) *navigatio
 	if common.IsThrottled(resp.StatusCode) {
 		response.StatusCode = resp.StatusCode
 		response.Headers = utils.FlattenHeaders(resp.Header)
+		if resp.Request != nil && resp.Request.URL != nil {
+			response.FinalHost = resp.Request.URL.Hostname()
+		}
 	}
 	return response
 }

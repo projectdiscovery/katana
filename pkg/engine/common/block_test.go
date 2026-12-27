@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -38,6 +39,14 @@ func TestRespondingHost(t *testing.T) {
 	require.Equal(t, "a.example.com", RespondingHost(resp, "https://example.com/"))
 	require.Equal(t, "example.com", RespondingHost(&http.Response{}, "https://example.com/path"))
 	require.Equal(t, "raw", RespondingHost(nil, "raw"))
+}
+
+func TestResponseHostPrefersFinalHost(t *testing.T) {
+	resp := &navigation.Response{FinalHost: "B.Example"}
+	require.Equal(t, "b.example", ResponseHost(resp, "a.example"))
+	resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: mustURL(t, "https://c.example/")}}}
+	require.Equal(t, "c.example", ResponseHost(resp, "a.example"))
+	require.Equal(t, "a.example", ResponseHost(&navigation.Response{}, "A.Example"))
 }
 
 func TestBlockHint(t *testing.T) {

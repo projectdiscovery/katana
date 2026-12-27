@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -155,6 +157,21 @@ func TestAThrottleWhoseBodyCannotBeReadIsAThrottle(t *testing.T) {
 	require.True(t, stillBackingOff(t, crawler, host), "a throttle whose body could not be read was not counted as a throttle")
 	crawler.RecordSuccess(host)
 	require.False(t, stillBackingOff(t, crawler, host), "one throttled page was counted more than once")
+}
+
+// A throttled page dropped after a redirect still records its throttle against
+// the host that answered, not the host the crawl requested.
+func TestKeepThrottleKeepsFinalHostAfterRedirect(t *testing.T) {
+	final := httptest.NewRequest(http.MethodGet, "https://b.example/limit", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Retry-After": {"5"}},
+		Request:    final,
+	}
+	response := keepThrottle(&navigation.Response{}, resp)
+	require.Equal(t, http.StatusTooManyRequests, response.StatusCode)
+	require.Empty(t, response.Resp, "the dropped page keeps no response")
+	require.Equal(t, "b.example", common.ResponseHost(response, "a.example"))
 }
 
 func writeShortThrottle(buf *bufio.ReadWriter) {
