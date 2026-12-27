@@ -24,10 +24,30 @@ func (s *Shared) PageVerdict(req *navigation.Request, resp *navigation.Response)
 	return s.pageClassifier.Classify(classify.Input{
 		URL:         url,
 		StatusCode:  resp.StatusCode,
-		ContentType: resp.Headers["content-type"],
+		ContentType: contentType(resp),
 		Header:      responseHeader(resp),
 		Body:        resp.Body,
 	})
+}
+
+// contentType is the Content-Type of resp under whatever spelling its engine
+// stored the header with: the standard engine keeps net/http's canonical
+// names, the hybrid engine the lower-case ones of the protocol. The lower-case
+// spelling is read first, then the canonical one, then any other spelling, so
+// a response carrying both keeps the value the lower-case lookup gave.
+func contentType(resp *navigation.Response) string {
+	if value, ok := resp.Headers["content-type"]; ok {
+		return value
+	}
+	if value, ok := resp.Headers["Content-Type"]; ok {
+		return value
+	}
+	for name, value := range resp.Headers {
+		if strings.EqualFold(name, "Content-Type") {
+			return value
+		}
+	}
+	return ""
 }
 
 // SkipPageParse reports whether the body of resp is an error document or a
