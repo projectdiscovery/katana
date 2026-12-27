@@ -386,6 +386,7 @@ type BrowserPage struct {
 	pageMu         sync.RWMutex
 	closeOnce      sync.Once
 	events         sync.WaitGroup
+	ordered        orderedRunner
 	Browser        *rod.Browser
 	cancel         context.CancelFunc
 	userDataDir    string
@@ -494,7 +495,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 		_ = chained.WaitLoad()
 
 		// 2. Capture the current URL so we can detect route changes.
-		urlVal, _ := b.Eval("() => window.location.href")
+		urlVal, _ := chained.Eval("() => window.location.href")
 		startURL := ""
 		if urlVal != nil {
 			startURL = urlVal.Value.Str()
@@ -506,7 +507,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 			pollCount := int(opts.URLPollTimeout / opts.URLPollInterval)
 			for i := 0; i < pollCount; i++ {
 				time.Sleep(opts.URLPollInterval)
-				cur, err := b.Eval("() => window.location.href")
+				cur, err := chained.Eval("() => window.location.href")
 				if err == nil && cur != nil && cur.Value.Str() != startURL {
 					urlChanged = true
 					break
@@ -839,59 +840,32 @@ func (b *BrowserPage) handlePageDialogBoxes() error {
 			}
 
 			if e.ResponseStatusCode == nil || e.ResponseErrorReason != "" || (*e.ResponseStatusCode >= 301 && *e.ResponseStatusCode <= 308) {
-				b.observeWithoutBody(e)
 				if err := fetchContinueRequest(page, e); err != nil {
 					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
+				b.runOrdered(func() func() {
+					return func() { b.observeWithoutBody(e) }
+				})
 				return
 			}
-			body, err := fetchGetResponseBody(page, e)
-			if err != nil {
-				b.observeWithoutBody(e)
-				// Continue the request even if we can't get the body
+			// Fetching a body can wait on the browser for a long time (a
+			// response replaced by a new navigation, an endless stream), so it
+			// runs off the event loop: later paused requests are not held up,
+			// and the callbacks still run one at a time in pause order.
+			b.runOrdered(func() func() {
+				body, err := fetchGetResponseBody(page.Timeout(b.waitTimeout(15*time.Second)), e)
+				if err != nil {
+					// Continue the request even if we can't get the body
+					if err := fetchContinueRequest(page, e); err != nil {
+						slog.Warn("fetchContinueRequest failed", "error", err)
+					}
+					return func() { b.observeWithoutBody(e) }
+				}
 				if err := fetchContinueRequest(page, e); err != nil {
 					slog.Warn("fetchContinueRequest failed", "error", err)
 				}
-				return
-			}
-			if err := fetchContinueRequest(page, e); err != nil {
-				slog.Warn("fetchContinueRequest failed", "error", err)
-			}
-
-			httpreq, err := netHTTPRequestFromProto(e.Request)
-			if err != nil {
-				return
-			}
-
-			rawBytesRequest, _ := httputil.DumpRequestOut(httpreq, true)
-
-			req := navigation.Request{
-				Method:  httpreq.Method,
-				URL:     httpreq.URL.String(),
-				Body:    e.Request.PostData,
-				Headers: utils.FlattenHeaders(httpreq.Header),
-				Raw:     string(rawBytesRequest),
-			}
-
-			httpresp := netHTTPResponseFromProto(e, body)
-			httpresp.Request = httpreq
-
-			doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
-			if err != nil {
-				slog.Warn("could not parse response body", "error", err)
-			}
-			resp := b.newNavigationResponse(httpresp, body, doc)
-			result := &output.Result{
-				Timestamp: time.Now(),
-				Request:   &req,
-				Response:  resp,
-			}
-			if b.launcher.opts.TrafficCallback != nil {
-				b.launcher.opts.TrafficCallback(result)
-			}
-			if b.launcher.opts.RequestCallback != nil {
-				b.launcher.opts.RequestCallback(result)
-			}
+				return func() { b.reportBody(e, body) }
+			})
 		},
 	)
 	b.events.Add(1)
@@ -1024,6 +998,60 @@ func (b *BrowserPage) newNavigationResponse(httpresp *http.Response, body []byte
 		Resp:          httpresp,
 		Reader:        doc,
 		RootHostname:  b.launcher.opts.RootHostname,
+	}
+}
+
+// runOrdered runs prepare on its own goroutine, then the function it returns
+// in pause order, one at a time (see orderedRunner). The goroutine counts
+// toward WaitEvents.
+func (b *BrowserPage) runOrdered(prepare func() func()) {
+	b.events.Add(1)
+	if b.launcher != nil {
+		b.launcher.events.Add(1)
+	}
+	b.ordered.submit(prepare, runEventLoop, func() {
+		b.events.Done()
+		if b.launcher != nil {
+			b.launcher.events.Done()
+		}
+	})
+}
+
+// reportBody hands a response whose body was captured to the callbacks.
+func (b *BrowserPage) reportBody(e *proto.FetchRequestPaused, body []byte) {
+	httpreq, err := netHTTPRequestFromProto(e.Request)
+	if err != nil {
+		return
+	}
+
+	rawBytesRequest, _ := httputil.DumpRequestOut(httpreq, true)
+
+	req := navigation.Request{
+		Method:  httpreq.Method,
+		URL:     httpreq.URL.String(),
+		Body:    e.Request.PostData,
+		Headers: utils.FlattenHeaders(httpreq.Header),
+		Raw:     string(rawBytesRequest),
+	}
+
+	httpresp := netHTTPResponseFromProto(e, body)
+	httpresp.Request = httpreq
+
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	if err != nil {
+		slog.Warn("could not parse response body", "error", err)
+	}
+	resp := b.newNavigationResponse(httpresp, body, doc)
+	result := &output.Result{
+		Timestamp: time.Now(),
+		Request:   &req,
+		Response:  resp,
+	}
+	if b.launcher.opts.TrafficCallback != nil {
+		b.launcher.opts.TrafficCallback(result)
+	}
+	if b.launcher.opts.RequestCallback != nil {
+		b.launcher.opts.RequestCallback(result)
 	}
 }
 
