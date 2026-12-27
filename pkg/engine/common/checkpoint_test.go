@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
+	"github.com/projectdiscovery/katana/pkg/utils/scope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -264,4 +265,38 @@ func TestPendingRequestSurvivesSimilarityKeyDrift(t *testing.T) {
 	shared.restoreSeed(q, saved)
 	pending, _ := q.Snapshot()
 	require.Len(t, pending, 2, "the pending requests are still restored")
+}
+
+// The pending check must not hide out-of-scope reporting: a pending URL of
+// seed B rediscovered from seed A, where it is out of scope, is still
+// reported with -display-out-scope, while an in-scope rediscovery is not
+// queued again and a beyond-depth one gets no max-depth line.
+func TestPendingRequestStillReportedOutOfScope(t *testing.T) {
+	shared, writer := newTestShared(1, func(o *types.Options) { o.DisplayOutScope = true })
+	sm, err := scope.NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+	shared.Options.ScopeManager = sm
+	shared.EnableCheckpoint()
+	shared.SetResumeState(map[string]*SeedState{
+		"https://b.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://b.example/x", Depth: 1},
+		}},
+	})
+
+	q := newTestQueue(t)
+	// out of scope for seed A: reported, not queued
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://b.example/x", Depth: 1, RootHostname: "a.example"})
+	require.Equal(t, 0, q.Len())
+	require.Len(t, writer.results, 1, "pending URL rediscovered out of scope is still reported")
+	require.Equal(t, ErrOutOfScope.Error(), writer.results[0].Error)
+
+	// in scope for seed B: not queued a second time, nothing reported
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://b.example/x", Depth: 1, RootHostname: "b.example"})
+	require.Equal(t, 0, q.Len(), "pending URL is not queued again in scope")
+	require.Len(t, writer.results, 1)
+
+	// beyond max depth in scope: no max-depth line for pending work
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://b.example/x", Depth: 2, RootHostname: "b.example"})
+	require.Equal(t, 0, q.Len())
+	require.Len(t, writer.results, 1, "pending URL gets no beyond-depth report")
 }

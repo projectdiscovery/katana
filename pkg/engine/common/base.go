@@ -161,15 +161,6 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		// a request a resumed seed still has to make is already queued
-		// there: a rediscovery must not queue it again, whatever key the
-		// similarity fingerprint computes for it now. A custom-fields
-		// carrier still goes through, as it does for a seen URL, so the
-		// fields it carries are reported.
-		if len(nr.CustomFields) == 0 && s.isPending(nr) {
-			continue
-		}
-
 		reqUrl := s.uniqueKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
@@ -196,6 +187,11 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// needs no beyond-depth line; the unique filter is consumed only
 			// on acceptance, making it the one dedupe path for visited URLs
 			if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
+				continue
+			}
+			// a request a resumed seed still has to make gets its real
+			// result when that seed runs, so it needs no beyond-depth line
+			if s.isPending(nr) {
 				continue
 			}
 			// out of scope URLs are not reported, unless asked for
@@ -236,6 +232,17 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 					s.Output(nr, nil, ErrOutOfScope)
 				}
 			}
+			continue
+		}
+
+		// A request a resumed seed still has to make is already queued
+		// there: a rediscovery must not queue it again, whatever key the
+		// similarity fingerprint computes for it now. This runs after the
+		// scope branch so an out-of-scope rediscovery is still reported
+		// with -display-out-scope. A custom-fields carrier still goes
+		// through, as it does for a seen URL, so the fields it carries
+		// are reported.
+		if len(nr.CustomFields) == 0 && s.isPending(nr) {
 			continue
 		}
 
