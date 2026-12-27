@@ -347,14 +347,24 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 	return result, nil
 }
 
+// isElementDisabledInteractive reports whether a control is disabled: the
+// collected flag covers a control inside a disabled fieldset as well as one
+// with its own attribute, and aria-disabled accepts the values a page writes.
 func isElementDisabledInteractive(item *types.HTMLElement) bool {
+	if item.Disabled {
+		return true
+	}
 	if item.Attributes == nil {
 		return false
 	}
 	if _, ok := item.Attributes["disabled"]; ok {
 		return true
 	}
-	return item.Attributes["aria-disabled"] == "true"
+	switch strings.ToLower(item.Attributes["aria-disabled"]) {
+	case "true", "1":
+		return true
+	}
+	return false
 }
 
 // destructive reports whether clicking item now looks irreversible and the
@@ -399,7 +409,8 @@ func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 		const el = document.evaluate(` + strconv.Quote(item.XPath) + `, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
 		if (!el) return {error: 'element disappeared'};
 		if (el.tagName !== ` + strconv.Quote(item.TagName) + ` || (` + strconv.Quote(item.ID) + ` && el.id !== ` + strconv.Quote(item.ID) + `)) return {error: 'element identity changed'};
-		if (el.disabled || el.getAttribute('aria-disabled') === 'true') return {error: 'element is disabled'};
+		// :disabled covers a control inside a disabled fieldset, which el.disabled does not
+		if (el.matches(':disabled') || ['true', '1'].includes((el.getAttribute('aria-disabled') || '').toLowerCase())) return {error: 'element is disabled'};
 		el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
 		const style = getComputedStyle(el);
 		const rect = el.getBoundingClientRect();
