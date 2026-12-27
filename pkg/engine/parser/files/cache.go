@@ -206,8 +206,21 @@ func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client,
 			return file, readErr
 		}
 	}
-	c.put(rawURL, file)
+	if !transientKnownFileStatus(file.status) {
+		c.put(rawURL, file)
+	}
 	return file, nil
+}
+
+// transientKnownFileStatus reports whether a status is a host saying it cannot
+// answer right now rather than what the file is. Such an answer is not kept, so
+// a later seed of the origin reads the file again once the host recovers.
+func transientKnownFileStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
 }
 
 // response rebuilds the response a cached file was read from, for the crawl

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -106,6 +107,37 @@ func TestAMissingKnownFileIsNotAskedForAgain(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, 1, requests)
+}
+
+// A host that is throttling or briefly down when the first seed reads its
+// robots.txt has said nothing about the file: a later seed reads it again, and
+// gets its directives once the host answers.
+func TestAThrottledKnownFileIsReadAgainByTheNextSeed(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					w.WriteHeader(status)
+					return
+				}
+				_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /private/\n")
+			}))
+			t.Cleanup(srv.Close)
+
+			options := retryablehttp.DefaultOptionsSingle
+			options.RetryMax = 0
+			knownFiles := New(retryablehttp.NewClient(options), "robotstxt")
+			first, err := knownFiles.RequestWithContext(context.Background(), srv.URL+"/seed-0")
+			require.NoError(t, err)
+			require.Empty(t, first)
+
+			second, err := knownFiles.RequestWithContext(context.Background(), srv.URL+"/seed-1")
+			require.NoError(t, err)
+			require.EqualValues(t, 2, requests.Load(), "the throttled robots.txt was served from the cache")
+			require.NotEmpty(t, second, "the next seed lost robots.txt after the host recovered")
+		})
+	}
 }
 
 // The cache is bounded: past its byte budget a file is read for the seed that
