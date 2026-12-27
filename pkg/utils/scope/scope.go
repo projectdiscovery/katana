@@ -153,6 +153,10 @@ func urlSpellings(u *url.URL) []string {
 			candidate.WriteString(net.JoinHostPort(other, port))
 		} else {
 			candidate.WriteString(other)
+			// an explicit empty port is part of the url as written
+			if strings.HasSuffix(u.Host, ":") {
+				candidate.WriteString(":")
+			}
 		}
 		candidate.WriteString(u.EscapedPath())
 		// an explicitly empty query is part of the url as written
@@ -231,8 +235,8 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	// an internationalized name and its ASCII form are one host, and only the
 	// ASCII form is looked up: a seed and a link to it can be written either way,
 	// so the two spellings have to be in scope for each other
-	hostname = asciiHostname(hostname)
-	rootHostname = asciiHostname(rootHostname)
+	hostname = strings.TrimSuffix(asciiHostname(hostname), ".")
+	rootHostname = strings.TrimSuffix(asciiHostname(rootHostname), ".")
 	// netip parses zoned IPv6 literals, which net.ParseIP rejects, so the host
 	// of http://[::1%25.example.com]/ is the address ::1, not a name under
 	// example.com. An IP has no domain name: an IP host or root matches only
@@ -279,7 +283,9 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 		// dn is a domain-name keyword scope (see the -field-scope docs): any host
 		// whose name contains the keyword is in scope. DNS is case-insensitive, so
 		// compare without regard to case (the fqdn path above already uses EqualFold).
-		return strings.Contains(strings.ToLower(hostname), strings.ToLower(dn)), nil
+		// the keyword is read in the name's own script: bücher.de contains bücher,
+		// while its ASCII form xn--bcher-kva.de does not
+		return strings.Contains(strings.ToLower(unicodeHostname(hostname)), strings.ToLower(unicodeHostname(dn))), nil
 	case rdnDnsScopeField:
 		// Match the registrable domain itself or any of its subdomains. A label
 		// boundary is required so look-alike domains that merely share the root as

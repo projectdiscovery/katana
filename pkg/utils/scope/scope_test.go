@@ -427,3 +427,23 @@ func TestScopeMatchesAMixedHostInASCII(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, in, "an ASCII rule did not match a mixed underscore and internationalized host")
 }
+
+// the dn keyword is read in the name's own script, and a seed with a trailing
+// dot is still the same host once its ASCII form is written
+func TestScopeReadsTheKeywordAndTheRootDot(t *testing.T) {
+	keyword, err := NewManager(nil, nil, "dn", false)
+	require.NoError(t, err)
+	link, err := url.Parse("https://大例子.中国/x")
+	require.NoError(t, err)
+	in, err := keyword.Validate(link, "例子.中国")
+	require.NoError(t, err)
+	require.True(t, in, "the dn keyword was read in ASCII and did not match the name")
+
+	dotted, err := NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+	same, err := url.Parse("https://例子.中国/x")
+	require.NoError(t, err)
+	in, err = dotted.Validate(same, "例子.中国.")
+	require.NoError(t, err)
+	require.True(t, in, "a seed with a trailing dot was out of scope for itself")
+}
