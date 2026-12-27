@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils/queue"
 	"github.com/projectdiscovery/katana/pkg/utils/scope"
 	"github.com/projectdiscovery/networkpolicy"
 	"github.com/stretchr/testify/require"
@@ -73,4 +75,25 @@ func TestRedirectCheckMatchesTheDefaultPortScope(t *testing.T) {
 	req = &http.Request{URL: mustParseURL(t, "https://example.com:8443/next"), Header: http.Header{}}
 	err = client.HTTPClient.CheckRedirect(req, []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}})
 	require.NoError(t, err)
+}
+
+// an exclusion that names the default port still excludes a link whose port the
+// canonical form dropped, and a page the exclusion does not name is crawled
+func TestEnqueueKeepsAnExclusionThatNamesTheDefaultPort(t *testing.T) {
+	shared, writer := newTestShared(1)
+	scopeManager, err := scope.NewManager(nil, []string{`example\.com:443/admin`}, "rdn", false)
+	require.NoError(t, err)
+	shared.Options.ScopeManager = scopeManager
+	q, err := queue.New("depth-first")
+	require.NoError(t, err)
+
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/admin", Depth: 1, RootHostname: "example.com"})
+	require.Equal(t, 0, q.Len(), "the url whose port the canonical form dropped was queued")
+
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com:443/admin", Depth: 1, RootHostname: "example.com"})
+	require.Equal(t, 0, q.Len(), "the url with the default port written out was queued")
+
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/account", Depth: 1, RootHostname: "example.com"})
+	require.Equal(t, 1, q.Len(), "a page the exclusion does not name was not queued")
+	require.Empty(t, writer.results)
 }
