@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
@@ -10,20 +9,33 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// openAPIValue is a scalar as the document writes it. Decoded into any, an
+// unquoted YAML date becomes a time.Time and 1.0 the float 1, neither of which
+// is the text the path needs. A map or list is left empty.
+type openAPIValue string
+
+// UnmarshalYAML keeps the text of a scalar node.
+func (v *openAPIValue) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*v = openAPIValue(node.Value)
+	}
+	return nil
+}
+
 type openAPISchema struct {
-	Example any   `yaml:"example"`
-	Default any   `yaml:"default"`
-	Enum    []any `yaml:"enum"`
+	Example openAPIValue   `yaml:"example"`
+	Default openAPIValue   `yaml:"default"`
+	Enum    []openAPIValue `yaml:"enum"`
 }
 
 type openAPIParameter struct {
 	Ref      string         `yaml:"$ref"`
 	Name     string         `yaml:"name"`
 	In       string         `yaml:"in"`
-	Example  any            `yaml:"example"`
-	XExample any            `yaml:"x-example"`
-	Default  any            `yaml:"default"`
-	Enum     []any          `yaml:"enum"`
+	Example  openAPIValue   `yaml:"example"`
+	XExample openAPIValue   `yaml:"x-example"`
+	Default  openAPIValue   `yaml:"default"`
+	Enum     []openAPIValue `yaml:"enum"`
 	Schema   *openAPISchema `yaml:"schema"`
 }
 
@@ -203,28 +215,21 @@ func pathValues(parameters []openAPIParameter) map[string]string {
 }
 
 func (p *openAPIParameter) value() (string, bool) {
-	candidates := []any{p.Example, p.XExample, p.Default, first(p.Enum)}
+	candidates := []openAPIValue{p.Example, p.XExample, p.Default, first(p.Enum)}
 	if p.Schema != nil {
 		candidates = append(candidates, p.Schema.Example, p.Schema.Default, first(p.Schema.Enum))
 	}
 	for _, candidate := range candidates {
-		if candidate == nil {
-			continue
-		}
-		switch candidate.(type) {
-		case map[string]any, []any:
-			continue
-		}
-		if value := fmt.Sprint(candidate); value != "" {
-			return value, true
+		if candidate != "" {
+			return string(candidate), true
 		}
 	}
 	return "", false
 }
 
-func first(values []any) any {
+func first(values []openAPIValue) openAPIValue {
 	if len(values) == 0 {
-		return nil
+		return ""
 	}
 	return values[0]
 }

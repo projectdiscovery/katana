@@ -136,7 +136,7 @@ CONFIGURATION:
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -jsl, -jsluice                enable jsluice parsing in javascript file (memory intensive)
    -ct, -crawl-duration value    maximum duration to crawl the target for (s, m, h, d) (default s)
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown), a minimum depth of 3 is required to ensure all known files are properly crawled.
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown,llmstxt), a minimum depth of 3 is required to ensure all known files are properly crawled.
    -mrs, -max-response-size int  maximum response size to read (default 4194304)
    -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)
@@ -397,6 +397,8 @@ Headless mode hooks internal headless calls to handle HTTP requests/responses di
 - Better coverage since the endpoints are discovered analyzing the standard raw response, as in the previous modality, and also the browser-rendered one with javascript enabled.
 
 Headless crawling is optional and can be enabled using `-headless` option.
+
+In headless mode, katana also visits the client-side routes that Angular, Vue Router and React Router apps declare in their scripts, so a page that no link on screen leads to is still crawled. Routes with parameters, such as `/user/:id`, are skipped. A child route declared in a lazily loaded chunk (Angular `loadChildren`) is resolved from the app root, as the chunk does not name its parent, so it can point at the wrong page.
 
 Here are other headless CLI options -
 
@@ -691,7 +693,7 @@ katana -u https://tesla.com -ct 2
 
 *`-known-files`*
 ----
-Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `dsstore` reads the macOS `.DS_Store` files the site exposes, starting at the root, and crawls every file and folder they name. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list.
+Option to enable crawling `robots.txt` and `sitemap.xml` file, disabled as default. `git` reads a `.git/index` the site exposes and crawls every file it tracks. `dsstore` reads the macOS `.DS_Store` files the site exposes, starting at the root, and crawls every file and folder they name. `wellknown` reads the OpenID, OAuth, Apple app site association and Android asset links files under `/.well-known/` and crawls the endpoints they list. `llmstxt` reads the `/llms.txt` index a site publishes for language models and crawls the pages it links, often Markdown copies nothing else links to.
 
 ```
 katana -u https://tesla.com -kf robotstxt,sitemapxml
@@ -926,7 +928,7 @@ CONFIGURATION:
    -d, -depth int                maximum depth to crawl (default 3)
    -jc, -js-crawl                enable endpoint parsing / crawling in javascript files and their source maps
    -ct, -crawl-duration int      maximum duration to crawl the target for
-   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown)
+   -kf, -known-files string      enable crawling of known files (all,robotstxt,sitemapxml,git,dsstore,wellknown,llmstxt)
    -mrs, -max-response-size int  maximum response size to read (default 9223372036854775807)
    -timeout int                  time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased (default 10)
    -aff, -automatic-form-fill    enable automatic form filling (experimental)

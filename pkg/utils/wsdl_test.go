@@ -112,9 +112,22 @@ func TestWSDLLocations(t *testing.T) {
 			"Other.wsdl",
 			"Types.xsd",
 			"https://x.example/svc",
-			"https://x.example/svc/Get",
-			"https://x.example/svc/List",
+			"https://x.example/Get",
+			"https://x.example/List",
 		}, locations)
+	})
+
+	t.Run("wsdl 1.1 http operations keep encoded slashes", func(t *testing.T) {
+		require.Equal(t, "https://x.example/a%2Fb/Get%2FOne?k=v", joinWSDLHTTPLocation("https://x.example/a%2Fb?k=v", "/Get%2FOne"))
+	})
+
+	t.Run("xsd redefine names a schema", func(t *testing.T) {
+		locations, ok := WSDLLocations(`<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:redefine schemaLocation="Base.xsd"/></xs:schema>`)
+		require.True(t, ok)
+		require.Equal(t, []string{"Base.xsd"}, locations)
+		locations, ok = WSDLLocations(`<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xs="http://www.w3.org/2001/XMLSchema"><types><xs:schema><xs:redefine schemaLocation="Inline.xsd"/></xs:schema></types></definitions>`)
+		require.True(t, ok)
+		require.Equal(t, []string{"Inline.xsd"}, locations)
 	})
 
 	t.Run("declared charsets are decoded", func(t *testing.T) {

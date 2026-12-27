@@ -1,6 +1,8 @@
 package common
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -161,4 +163,224 @@ func TestRedirect_NoScopeValidator_Followed(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode, "without a scope check (-ns) redirects are followed")
+}
+
+// a Location that reads as a path but names another host once its backslash is
+// read as a slash does not carry the credentials of the page that redirected
+func TestRedirectDropsCredentialsWhenTheResolvedHostChanges(t *testing.T) {
+	var seen atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			seen.Store(true)
+		}
+		_, _ = w.Write([]byte("other"))
+	}))
+	defer other.Close()
+	// the same listener under another name, so the resolved hop names another
+	// host: the hostname is what the credentials policy is decided on. The name
+	// is dialled to the listener rather than resolved, so the test does not
+	// depend on the machine resolving it.
+	otherHost := "other.test:" + strings.TrimPrefix(other.URL, "http://127.0.0.1:")
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, `/\`+otherHost+"/x", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	client.HTTPClient.Transport = dialHostTo(other.Listener.Addr().String(), "other.test")
+	req, err := retryablehttp.NewRequest(http.MethodGet, origin.URL+"/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.False(t, seen.Load(), "credentials reached another host")
+}
+
+// a redirect that stays on the host net/http resolved the Location to keeps the
+// credentials: net/http forwards them to a subdomain of the host that sent the
+// page, and this client only drops them for a host its own resolution changed
+func TestRedirectKeepsCredentialsOnTheHostNetHttpChose(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client.HTTPClient.CheckRedirect)
+
+	via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+	req := &http.Request{
+		URL:    mustParseURL(t, "https://www.example.com/landing"),
+		Header: http.Header{},
+		Response: &http.Response{Header: http.Header{
+			"Location": []string{"https://www.example.com/landing"},
+		}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	return parsed
+}
+
+// dialHostTo sends the connections of the given hostnames to addr and leaves
+// every other connection to the resolver. A test that needs two hostnames on one
+// listener does not then depend on the machine resolving either name.
+func dialHostTo(addr string, hosts ...string) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(address)
+			if err == nil {
+				for _, want := range hosts {
+					if strings.EqualFold(host, want) {
+						return (&net.Dialer{}).DialContext(ctx, network, addr)
+					}
+				}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		},
+	}
+}
+
+// an ordinary apex-to-www redirect is not a host change this client made: net/http
+// forwards the credentials to a subdomain of the host that sent the page, and the
+// hop keeps them. Dropping them fetched the landing page logged out.
+func TestRedirectKeepsCredentialsOnAnApexToWwwRedirect(t *testing.T) {
+	var gotAuth, gotCookie, gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			w.Header().Set("Location", "http://www.example.test/landing")
+			w.WriteHeader(http.StatusMovedPermanently)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, func(*url.URL) bool { return true })
+	require.NoError(t, err)
+	client.HTTPClient.Transport = dialHostTo(server.Listener.Addr().String(), "example.test", "www.example.test")
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, "http://example.test/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer X")
+	req.Header.Set("Cookie", "session=abc")
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, "/landing", gotPath, "the redirect was not followed")
+	require.Equal(t, "Bearer X", gotAuth, "the apex-to-www hop lost its Authorization header")
+	require.Equal(t, "session=abc", gotCookie, "the apex-to-www hop lost its Cookie header")
+}
+
+// the same address written in two forms is one host: an uncompressed IPv6 seed
+// keeps its credentials on a hop the canonical form compresses
+func TestRedirectKeepsCredentialsAcrossAnIPv6Spelling(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	via := []*http.Request{{URL: mustParseURL(t, "http://[2001:db8:0:0:0:0:0:1]:8080/")}}
+	req := &http.Request{
+		URL:      mustParseURL(t, "http://[2001:db8:0:0:0:0:0:1]:8080/home"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"/home"}}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+}
+
+// a Location net/http reads as having no host, such as https:/account, is read
+// back to the host that sent the page, and the credentials of that page are
+// still sent there
+func TestRedirectRestoresCredentialsWhenTheChainStayedOnOneHost(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	first := &http.Request{URL: mustParseURL(t, "https://example.com/start"), Header: http.Header{}}
+	first.Header.Set("Authorization", "Bearer secret")
+	first.Header.Set("Cookie", "session=1")
+	// net/http dropped the credentials when it read the Location as a URL with
+	// no host, so the hop carries none of them
+	req := &http.Request{
+		URL:      mustParseURL(t, "https:/account"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"https:/account"}}},
+	}
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, []*http.Request{first}))
+	require.Equal(t, "https://example.com/account", req.URL.String())
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+
+	// net/http keeps stripping for the rest of the chain, so the next hop on
+	// the same host is restored the same way
+	next := &http.Request{
+		URL:      mustParseURL(t, "https://example.com/account/home"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"/account/home"}}},
+	}
+	require.NoError(t, client.HTTPClient.CheckRedirect(next, []*http.Request{first, req}))
+	require.Equal(t, "https://example.com/account/home", next.URL.String())
+	require.Equal(t, "Bearer secret", next.Header.Get("Authorization"))
+	require.Equal(t, "session=1", next.Header.Get("Cookie"))
+}
+
+// once a chain has lost its credentials it does not get them back: net/http
+// re-derives each hop's headers from the first request, so a hop on a host it
+// reads as the initial one would carry them again although the first hop lost
+// them on the way to another host
+func TestRedirectDoesNotRestoreCredentialsTheChainLost(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	via := []*http.Request{
+		{URL: mustParseURL(t, "https://example.test/start"), Header: http.Header{}},
+		{URL: mustParseURL(t, "https://sub.example.test/one"), Header: http.Header{}},
+	}
+	via[0].Header.Set("Authorization", "Bearer secret")
+	via[0].Header.Set("Cookie", "session=1")
+
+	req := &http.Request{
+		URL:    mustParseURL(t, "https://sub.example.test/two"),
+		Header: http.Header{},
+		Response: &http.Response{Header: http.Header{
+			"Location": []string{"https://sub.example.test/two"},
+		}},
+	}
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Cookie", "session=1")
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+	require.Empty(t, req.Header.Get("Authorization"), "a credential the chain lost was put back")
+	require.Empty(t, req.Header.Get("Cookie"), "a cookie the chain lost was put back")
 }
