@@ -130,3 +130,34 @@ func TestCheckpointPreservesMethodScopedVisitedKeys(t *testing.T) {
 	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/item", Depth: 1}
 	require.False(t, resumed.Options.UniqueFilter.HasURL(resumed.uniqueKey(postReq)))
 }
+
+// A checkpoint written before POST dedupe keys carried their method resumes
+// with its visited list dropped, so a pending request's key is not restored
+// from there. restoreSeed must mark it seen itself, or a link the resumed
+// crawl discovers queues the pending request a second time.
+func TestRestoreSeedMarksPendingRequestsAsSeen(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+	q := newTestQueue(t)
+	shared.trackSession("https://example.com", q)
+	shared.sessionReady(q)
+
+	saved := &SeedState{Pending: []RequestState{
+		{Method: http.MethodGet, URL: "https://example.com/x", Depth: 1},
+		{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1},
+	}}
+	shared.restoreSeed(q, saved)
+
+	getReq := &navigation.Request{Method: http.MethodGet, URL: "https://example.com/x", Depth: 1}
+	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(getReq)),
+		"a pending GET is already seen, so a rediscovered link does not queue it again")
+	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1}
+	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(postReq)),
+		"a pending POST is already seen under its method-prefixed key")
+
+	// the marks are part of the session state, so the next checkpoint carries
+	// the pending keys in its visited list again
+	states := shared.Checkpoint()
+	require.Contains(t, states["https://example.com"].Visited, shared.uniqueKey(getReq))
+	require.Contains(t, states["https://example.com"].Visited, shared.uniqueKey(postReq))
+}

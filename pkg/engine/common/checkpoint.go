@@ -365,7 +365,11 @@ func (s *Shared) Checkpoint() map[string]*SeedState {
 
 // restoreSeed continues a crawl from a checkpoint: it marks the visited URLs
 // as seen and queues the pending requests, without going through Enqueue so
-// they are not filtered a second time.
+// they are not filtered a second time. A pending request is marked seen too:
+// its key used to ride along in the visited list, but a checkpoint written
+// before POST dedupe keys carried their method has that list dropped on
+// resume, and without the mark a link discovered by the resumed crawl would
+// queue the pending request a second time.
 func (s *Shared) restoreSeed(q *queue.Queue, state *SeedState) {
 	for _, url := range state.Visited {
 		s.Options.UniqueFilter.UniqueURL(url)
@@ -373,6 +377,10 @@ func (s *Shared) restoreSeed(q *queue.Queue, state *SeedState) {
 	}
 	for _, r := range state.Pending {
 		request := r.request()
+		if key := s.uniqueKey(request); key != "" {
+			s.Options.UniqueFilter.UniqueURL(key)
+			s.markVisited(q, key)
+		}
 		q.Push(request, s.priority(request))
 	}
 }
