@@ -77,7 +77,8 @@ func newTestShared(maxDepth int, opts ...func(*types.Options)) (*Shared, *mockWr
 	}
 
 	shared := &Shared{
-		Options: crawlerOpts,
+		Options:      crawlerOpts,
+		hostBackoffs: newTestBackoffCache(),
 	}
 	return shared, writer
 }
