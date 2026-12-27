@@ -137,7 +137,9 @@ func ResolveReference(base *url.URL, reference string) string {
 		return ""
 	}
 	reference = cleanURLReference(reference)
-	if reference == "" || strings.HasPrefix(reference, "#") {
+	// a reference that names nothing once it is cleaned, such as an href of one
+	// space, is the page's own URL: a browser requests the base for it
+	if strings.HasPrefix(reference, "#") {
 		return ""
 	}
 	// the fragment is not requested, and a "%" in it must not lose the link

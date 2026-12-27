@@ -132,3 +132,13 @@ func TestScriptURLCanonicalAfterQueryEncoding(t *testing.T) {
 		resp.ScriptURL("/x?q=é"),
 		"an encoded and a plain query name one URL")
 }
+
+// a reference that names nothing once it is cleaned is the page's own URL, as a
+// browser reads it
+func TestResolveReferenceEmptyIsTheBase(t *testing.T) {
+	base, err := url.Parse("http://h/target/")
+	require.NoError(t, err)
+	require.Equal(t, "http://h/target/", ResolveReference(base, " "))
+	require.Equal(t, "http://h/target/", ResolveReference(base, ""))
+	require.Equal(t, "", ResolveReference(base, "#frag"), "a fragment is not requested")
+}

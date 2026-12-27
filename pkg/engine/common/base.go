@@ -1098,7 +1098,14 @@ func splitFollowedRedirect(found []*navigation.Request, resp *http.Response, inS
 		// a request carrying custom fields is not the same request as the
 		// Location one, even at the same URL: the fields are the only place
 		// its match survives, and the followed response may not repeat them
-		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) || len(nr.CustomFields) > 0 {
+		method := nr.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		// a request that is not the followed GET is a request of its own: a form
+		// the redirect body posts to the same URL is submitted, not suppressed
+		if navigation.CanonicalURL(nr.URL) != navigation.CanonicalURL(key) ||
+			len(nr.CustomFields) > 0 || !strings.EqualFold(method, http.MethodGet) {
 			kept = append(kept, nr)
 		} else if target == nil || nr.Attribute == "location" {
 			target = nr

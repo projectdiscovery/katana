@@ -70,3 +70,26 @@ func TestSplitFollowedRedirectChecksScopeOnTheRequestedURL(t *testing.T) {
 	require.Equal(t, location, target)
 	require.Equal(t, "http://example.com/b", key)
 }
+
+// a form the redirect body posts to the same URL is a request of its own: the
+// followed GET does not stand in for it
+func TestSplitFollowedRedirectKeepsAPostToTheSameURL(t *testing.T) {
+	base, err := url.Parse("https://example.com/a")
+	require.NoError(t, err)
+	resp := &http.Response{
+		Header:  http.Header{"Location": []string{"https://EXAMPLE.COM:443/submit"}},
+		Request: &http.Request{URL: base},
+	}
+	post := &navigation.Request{
+		URL:    "https://example.com/submit",
+		Method: http.MethodPost,
+		Body:   "field=value",
+	}
+	location := &navigation.Request{URL: "https://example.com/submit", Method: http.MethodGet, Attribute: "location"}
+
+	kept, target, key := splitFollowedRedirect([]*navigation.Request{post, location}, resp, nil)
+
+	require.Equal(t, "https://example.com/submit", key)
+	require.Equal(t, location, target)
+	require.Equal(t, []*navigation.Request{post}, kept, "the post to the same url was suppressed by the followed get")
+}
