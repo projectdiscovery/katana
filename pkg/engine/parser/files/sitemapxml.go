@@ -190,27 +190,28 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	}
 
 	// the same sitemap serves every seed of an origin, and the cache waits for
-	// the crawl's request limits only when it has to fetch
-	file, err := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, maxSitemapSize)
-	if err != nil {
+	// the crawl's request limits only when it has to fetch. Reading one byte
+	// past the cap lets the text parser drop a line the cap cut.
+	file, fetchErr := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, maxSitemapSize+1)
+	if fetchErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
 		if file == nil || len(file.body) == 0 {
-			return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
+			return nil, errkit.Wrap(fetchErr, "sitemapcrawler: could not do request")
 		}
-		// the read stopped early but carried whole entries: parse those, and
-		// drop the unfinished one at the end rather than the whole sitemap
+		// a body read that failed partway still carries the entries read before
+		// the cut, which the parser keeps
 	}
 	if file == nil || !file.ok() {
 		return nil, nil
 	}
 	resp := file.response()
-	body := file.body
-	if err != nil {
-		body = completeEntries(body)
+	var body io.Reader = bytes.NewReader(file.body)
+	if fetchErr != nil {
+		body = io.MultiReader(body, readError{fetchErr})
 	}
-	sitemap, err := parseReader(bytes.NewReader(body))
+	sitemap, err := parseReader(body)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not parse sitemap")
 	}
@@ -459,6 +460,16 @@ func readLimitedLine(r *bufio.Reader, limit int) (line []byte, tooLong, terminat
 			return line, tooLong, false, rerr
 		}
 	}
+}
+
+// readError is a Reader that fails with err, so the parser sees the read
+// failure that ended a cached body.
+type readError struct {
+	err error
+}
+
+func (r readError) Read([]byte) (int, error) {
+	return 0, r.err
 }
 
 // completeEntries cuts a body that stopped in the middle of an entry back to the
