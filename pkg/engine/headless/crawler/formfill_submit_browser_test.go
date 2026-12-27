@@ -179,3 +179,62 @@ func TestFormFillWaitsForASubmitButtonThePageEnablesLate(t *testing.T) {
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the form is submitted once the page enables the button")
 }
+
+// The first submit control in document order is the one the form is submitted
+// with. When a page enables "Continue" a moment after the fill, a later "Back"
+// that is already enabled must not take its place: the earlier control gets the
+// wait first.
+func TestFormFillWaitsForAnEarlierSubmitBeforeALaterEnabledOne(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city" oninput="setTimeout(() => document.getElementById('go').disabled = false, 300)">
+			<button type="submit" id="go" formaction="/continue" disabled>Continue</button>
+			<button type="submit" formaction="/back">Back</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	require.Equal(t, "/continue", site.submittedPath(), "the form was submitted through a secondary button")
+}
+
+// A control that is disabled when the form is collected must not take the name of
+// an enabled one: its suggestion would win and the enabled control would be left
+// empty, which stops Chrome from submitting a required field.
+func TestFormFillKeepsTheEnabledControlOfASharedName(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="radio" name="plan" value="basic" required>
+			<input type="radio" name="plan" value="pro" disabled>
+			<input type="text" name="state" required>
+			<select name="state" disabled><option value="CA">CA</option></select>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.Equal(t, "basic", values.Get("plan"), "the enabled option is the one that is ticked")
+	require.NotEmpty(t, values.Get("state"), "the enabled text input is filled")
+}
+
+// A checkbox the page enables a moment after the fill is still ticked: the state
+// is polled for a short bounded time instead of read once.
+func TestFormFillTicksAChoiceThePageEnablesLate(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city" oninput="setTimeout(() => document.getElementById('t').disabled = false, 150)">
+			<input type="checkbox" id="t" name="terms" value="yes" required disabled>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.Equal(t, "yes", values.Get("terms"), "the checkbox the page enabled is ticked")
+}

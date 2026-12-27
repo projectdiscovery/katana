@@ -82,6 +82,22 @@ func inInertTemplate(s *goquery.Selection) bool {
 	return inert
 }
 
+// inShadowRootBetween reports whether control sits inside a declarative shadow
+// root nested in form. The browser keeps that tree separate from the form, so the
+// control has no form owner and is not sent; a form that is itself inside a
+// shadow root keeps its own controls.
+func inShadowRootBetween(control, form *goquery.Selection) bool {
+	found := false
+	control.ParentsFiltered("template[shadowrootmode]").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		if template.Parents().FilterSelection(form).Length() > 0 {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // controlIsSubmittable reports whether a form sends a control on submit. A
 // disabled control and a control inside an inert template are never sent, and
 // neither is a button or reset input, which submit nothing on their own.
@@ -172,6 +188,11 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 		form.Enctype = enctype
 
 		formElem.Find("input, textarea, select").Each(func(i int, inputElem *goquery.Selection) {
+			// a control in a shadow root nested in this form is in a separate
+			// tree with no form owner, so the browser never sends it
+			if inShadowRootBetween(inputElem, formElem) {
+				return
+			}
 			name, ok := inputElem.Attr("name")
 			// a control without a name sends nothing the server can address, and a
 			// name="" is not a parameter either

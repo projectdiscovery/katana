@@ -73,6 +73,20 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	// tells the options apart
 	choiceMap := make(map[string][]formChoice)
 
+	// A control that is disabled when the form is collected only holds a name when
+	// no enabled control has it: otherwise its suggestion and its element would
+	// stand in for the field the browser actually sends, and the enabled control
+	// would be left empty.
+	enabledNames := make(map[string]struct{})
+	for _, field := range form.Elements {
+		if field.XPath == "" || field.Disabled || !formControlIsFillable(field) {
+			continue
+		}
+		if name := c.getFieldName(field); name != "" {
+			enabledNames[name] = struct{}{}
+		}
+	}
+
 	for _, field := range form.Elements {
 		if field.XPath == "" {
 			continue
@@ -96,6 +110,12 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		}
 
 		fieldName := c.getFieldName(field)
+		if field.Disabled && fieldName != "" {
+			if _, enabled := enabledNames[fieldName]; enabled {
+				// the enabled control of this name is the field that is filled
+				continue
+			}
+		}
 
 		switch field.TagName {
 		case "INPUT":
@@ -320,7 +340,7 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 		if !exists || value == "" {
 			return true
 		}
-		if c.elementIsDisabled(element) {
+		if c.elementIsStillDisabled(element) {
 			c.logger.Debug("Skipping a field that is still disabled", slog.String("field", fieldName))
 			return true
 		}
@@ -405,7 +425,7 @@ func (c *Crawler) checkChoice(fieldName, value string, choices []formChoice) {
 		if choice.value != value {
 			continue
 		}
-		if c.elementIsDisabled(choice.element) {
+		if c.elementIsStillDisabled(choice.element) {
 			continue
 		}
 		checked, err := choice.element.Eval(`() => this.checked`)
@@ -463,8 +483,12 @@ func (c *Crawler) pickSubmitControlWithin(candidates []submitControl, wait time.
 		return submitControl{}, false
 	}
 	deadline := time.Now().Add(wait)
-	for {
-		for _, candidate := range candidates {
+	// The first control in document order is the one the form is submitted with,
+	// so an earlier control that is still disabled is given the wait before a
+	// later one that is already enabled takes its place: a page that enables
+	// "Continue" a moment after the fill must not be submitted through "Back".
+	for _, candidate := range candidates {
+		for {
 			disabled, err := candidate.element.Eval(`() => this.matches(":disabled")`)
 			if err != nil {
 				c.logger.Debug("Could not read the state of a submit control",
@@ -476,13 +500,20 @@ func (c *Crawler) pickSubmitControlWithin(candidates []submitControl, wait time.
 			if !disabled.Value.Bool() {
 				return candidate, true
 			}
+			if !time.Now().Before(deadline) {
+				// out of time for this one, so a later control may take its place
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if !time.Now().Before(deadline) {
-			return submitControl{}, false
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
+	return submitControl{}, false
 }
+
+// lateEnableWait bounds the wait for a field a page enables shortly after the
+// fill, through a debounce or an async validator. rod's own click waits about as
+// long for an element to become enabled, which is what main relied on.
+const lateEnableWait = 300 * time.Millisecond
 
 // elementIsDisabled reports whether the element a fill or a click is about to
 // use is still disabled. The state is read from the element, so a control that
@@ -493,6 +524,21 @@ func (c *Crawler) elementIsDisabled(element *rod.Element) bool {
 		return false
 	}
 	return disabled.Value.Bool()
+}
+
+// elementIsStillDisabled is elementIsDisabled with a bounded wait, for a control
+// the page enables shortly after the fill rather than in the same handler.
+func (c *Crawler) elementIsStillDisabled(element *rod.Element) bool {
+	deadline := time.Now().Add(lateEnableWait)
+	for {
+		if !c.elementIsDisabled(element) {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // formControlIsFillable reports whether the fill pass treats a control as a

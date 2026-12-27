@@ -151,3 +151,16 @@ func TestControlWithAnEmptyNameIsNotAParameter(t *testing.T) {
 	require.Len(t, forms, 1)
 	require.Equal(t, []string{"q"}, forms[0].Parameters)
 }
+
+// A shadow root nested inside a form is a separate tree with no form owner, so
+// the browser does not send its controls and the form list must not name them. A
+// form that is itself inside a shadow root keeps its own controls.
+func TestParseFormFieldsSkipsAControlInAShadowRootNestedInTheForm(t *testing.T) {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(
+		`<form action="/submit"><input name="real"><x-field><template shadowrootmode="open"><input name="inner"></template></x-field></form>`))
+	require.NoError(t, err)
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1)
+	require.Equal(t, []string{"real"}, forms[0].Parameters)
+}
