@@ -828,17 +828,17 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
-// seedAllowed reports whether the scope and the network policy accept a seed.
-// It reads the same two rules the crawl applies to the urls it discovers.
+// seedAllowed reports whether the network policy accepts a seed, which is the
+// only rule that decides whether its known files are read. The scope is not
+// consulted: the seed is the url the caller named, so it is crawled whether or
+// not -cs matches it, and reading its known files is part of crawling it. A
+// regex such as -cs login would otherwise lose robots.txt and every in-scope
+// entry it names, with nothing said about it.
 func (s *Shared) seedAllowed(seed *url.URL) bool {
-	if s.Options.NetworkPolicy != nil && !ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String()) {
-		return false
+	if s.Options.NetworkPolicy == nil {
+		return true
 	}
-	if s.Options.ScopeManager != nil {
-		allowed, err := s.Options.ScopeManager.Validate(seed, seed.Hostname())
-		return err == nil && allowed
-	}
-	return true
+	return ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String())
 }
 
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
