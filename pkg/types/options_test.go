@@ -106,9 +106,12 @@ func TestParseHeadlessOptionalArguments(t *testing.T) {
 			want:  map[string]string{"--a": "b"},
 		},
 		{
-			name:  "orphan value after boolean flag",
+			// a value after a bare switch is the form "-switch=value" written
+			// as two items: the pair is dropped rather than starting the browser
+			// with a switch whose value is empty, and validation reports it
+			name:  "value after a boolean flag drops the pair",
 			input: "--a=1,--h,orphan",
-			want:  map[string]string{"--a": "1", "--h": ""},
+			want:  map[string]string{"--a": "1"},
 		},
 		{
 			name:  "orphan value after empty value assignment",
@@ -184,6 +187,26 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 			want:  map[string]string{"--a": "b,-\u00a0x"},
 		},
 		{
+			name:  "space after the comma before a switch",
+			input: "-no-sandbox, -disable-gpu",
+			want:  map[string]string{"-no-sandbox": "", "-disable-gpu": ""},
+		},
+		{
+			name:  "space after the comma after a valued switch",
+			input: "--window-size=1280,720, -no-sandbox",
+			want:  map[string]string{"--window-size": "1280,720", "-no-sandbox": ""},
+		},
+		{
+			name:  "switch and value written as two items are dropped",
+			input: "-window-size,1920",
+			want:  map[string]string{},
+		},
+		{
+			name:  "switch and value written as two items after another switch",
+			input: "--no-sandbox,-user-data-dir,/tmp/profile",
+			want:  map[string]string{"--no-sandbox": ""},
+		},
+		{
 			name:  "em dash after the dash stays a value",
 			input: "--a=b,-\u2014x",
 			want:  map[string]string{"--a": "b,-\u2014x"},
@@ -198,6 +221,34 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 			}
 			opt := Options{HeadlessOptionalArguments: strsl}
 			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
+		})
+	}
+}
+
+// TestHeadlessSwitchesWithSeparatedValues reports the switches written with
+// their value as a separate item, which the parser drops: the user is told to
+// write "-switch=value" instead of losing the value without a message.
+func TestHeadlessSwitchesWithSeparatedValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{name: "switch and value", input: "-window-size,1920", want: []string{"-window-size"}},
+		{name: "switch and value after a switch", input: "--no-sandbox,-user-data-dir,/tmp/profile", want: []string{"-user-data-dir"}},
+		{name: "switch written with its value", input: "-window-size=1920", want: nil},
+		{name: "bare switch last", input: "--a=1,-no-sandbox", want: nil},
+		{name: "two pairs", input: "-a,1,-b,2", want: []string{"-a", "-b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strsl := goflags.StringSlice{}
+			for _, v := range strings.Split(tt.input, ",") {
+				//nolint
+				strsl.Set(v)
+			}
+			opt := Options{HeadlessOptionalArguments: strsl}
+			require.Equal(t, tt.want, opt.HeadlessSwitchesWithSeparatedValues())
 		})
 	}
 }

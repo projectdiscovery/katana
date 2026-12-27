@@ -379,11 +379,24 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 		optionalArguments[key] = value
 		lastKey = key
 	}
+	// A bare switch is held back until the next item is known. "-window-size,1920"
+	// writes a switch and its value as two items, which the launcher cannot use:
+	// committing the switch with no value would overwrite the browser's own
+	// default, so the pair is dropped and validation reports the form. The item
+	// after a bare switch is never a continuation of the switch before it.
+	pending := ""
+	flush := func() {
+		if pending != "" {
+			setSwitch(pending, "")
+			pending = ""
+		}
+	}
 	for _, v := range options.HeadlessOptionalArguments {
 		if v == "" {
 			continue
 		}
 		if argParts := strings.SplitN(v, "=", 2); len(argParts) >= 2 {
+			flush()
 			key := strings.TrimSpace(argParts[0])
 			value := strings.TrimSpace(argParts[1])
 			if key != "" && value != "" {
@@ -391,14 +404,56 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 			} else {
 				lastKey = ""
 			}
-		} else if isHeadlessFlagToken(v) {
-			setSwitch(v, "")
+			continue
+		}
+		// the token is classified without its surrounding spaces, which goflags
+		// keeps when a list is written with a space after a comma
+		if name := strings.TrimSpace(v); isHeadlessFlagToken(name) {
+			flush()
+			pending = name
 			lastKey = ""
-		} else if lastKey != "" {
+			continue
+		}
+		if pending != "" {
+			pending = ""
+			lastKey = ""
+			continue
+		}
+		if lastKey != "" {
+			// the raw item is kept, so a value that contains a space keeps it
 			optionalArguments[lastKey] += "," + v
 		}
 	}
+	flush()
 	return optionalArguments
+}
+
+// HeadlessSwitchesWithSeparatedValues returns the browser switches that are
+// written as a bare switch followed by a value item, such as
+// "-window-size,1920". A switch and its value have to be one item
+// ("-window-size=1920"); the parser drops such a pair instead of starting the
+// browser with an empty value, so validation reports the form to the user.
+func (options *Options) HeadlessSwitchesWithSeparatedValues() []string {
+	var switches []string
+	pending := ""
+	for _, v := range options.HeadlessOptionalArguments {
+		if v == "" {
+			continue
+		}
+		if strings.Contains(v, "=") {
+			pending = ""
+			continue
+		}
+		if name := strings.TrimSpace(v); isHeadlessFlagToken(name) {
+			pending = name
+			continue
+		}
+		if pending != "" {
+			switches = append(switches, pending)
+			pending = ""
+		}
+	}
+	return switches
 }
 
 func (options *Options) ShouldResume() bool {
