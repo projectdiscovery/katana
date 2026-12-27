@@ -52,7 +52,7 @@ var translatedActionWords = []string{
 	// Italian
 	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
 	// Dutch
-	`verwijderen`, `wissen`, `annuleren`, `opzeggen`, `uitloggen`,
+	`verwijderen`, `annuleren`, `opzeggen`, `uitloggen`,
 	// Polish
 	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
 	// Turkish
@@ -264,18 +264,23 @@ func queryNamesAction(query string) bool {
 			continue
 		}
 		name, value, _ := strings.Cut(pair, "=")
-		name, err := url.QueryUnescape(name)
-		if err != nil {
+		if decoded, err := url.QueryUnescape(name); err == nil {
+			name = decoded
+		} else {
+			// an undecodable name is still the name it was written as: an empty
+			// one would read as the action switched on
 			name = strings.ReplaceAll(name, "+", " ")
 		}
-		value, err = url.QueryUnescape(value)
-		if err != nil {
+		if decoded, err := url.QueryUnescape(value); err == nil {
+			value = decoded
+		} else {
 			value = strings.ReplaceAll(value, "+", " ")
 		}
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if actionPattern.MatchString(foldedName) || diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
+		if actionPattern.MatchString(foldedName) || diacriticPattern.MatchString(normalizeUnfolded(name, true)) ||
+			hasJoinedWord(name, joinedActionWords) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -333,6 +338,11 @@ func fragmentNamesAction(fragment string) bool {
 		}
 	} else if strings.Contains(fragment, "=") {
 		return queryNamesAction(fragment)
+	}
+	// a route starts at the root of the page: a bare word fragment is an anchor
+	// in the document, not a path the page resolves
+	if route != "" && !strings.HasPrefix(route, "/") {
+		return false
 	}
 	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
 }

@@ -209,3 +209,47 @@ func TestNormalizeUnfolded(t *testing.T) {
 		t.Errorf("normalizeUnfolded(Löschen) = %q, want %q", got, "löschen")
 	}
 }
+
+// A value or a name that cannot be decoded keeps the text it was written as:
+// an empty one reads as the action switched on in one direction and off in the
+// other.
+func TestAStrayPercentInAQueryKeepsTheTextItWasWrittenAs(t *testing.T) {
+	if !URL("/admin?action=delete%") {
+		t.Error("URL(\"/admin?action=delete%\") = false, want the delete the value names")
+	}
+	if URL("/plans?pay=50%") {
+		t.Error("URL(\"/plans?pay=50%\") = true, want a listing field")
+	}
+}
+
+// The Dutch word for erase is the German word for knowledge, so it names the
+// action only where a control says so in context, not on its own.
+func TestTheDutchEraseIsNotTheGermanKnowledge(t *testing.T) {
+	for _, s := range []string{"Wissen"} {
+		if Label(s) {
+			t.Errorf("Label(%q) = true, want ordinary German text", s)
+		}
+	}
+	if URL("/wissen/") || Target("/wissen/search") {
+		t.Error("an ordinary German knowledge page was read as destructive")
+	}
+}
+
+// A parameter named in a script without spaces names the action, the same way
+// the query value of an action parameter does.
+func TestAJoinedScriptParameterName(t *testing.T) {
+	if !URL("/users?删除=1") {
+		t.Error("URL(\"/users?删除=1\") = false, want the delete form")
+	}
+}
+
+// A bare word fragment is an anchor in the document, not a route the page
+// resolves, so it is not read as a path.
+func TestABareWordFragmentIsAnAnchor(t *testing.T) {
+	if URL("/guide#delete") {
+		t.Error("URL(\"/guide#delete\") = true, want an anchor on a guide page")
+	}
+	if !URL("/app#/account/delete") {
+		t.Error("URL(\"/app#/account/delete\") = false, want the client-side route")
+	}
+}
