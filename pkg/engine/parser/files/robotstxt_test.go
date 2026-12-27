@@ -325,3 +325,34 @@ func TestParseReaderReportsScannerError(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "could not parse robots.txt")
 }
+
+// A connection that drops mid-body leaves a half-written last line, and half a
+// directive is not one: "Disallow: /admin/pri" must not report /admin/pri.
+func TestRobotsTxtDirectiveCutByAReadErrorIsDropped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a chunked body keeps the chunks that arrived when the connection
+		// drops, which is how a half-written last line reaches the parser
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /\nAllow: /first\nAllow: /admin/pri")
+		w.(http.Flusher).Flush()
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := retryablehttp.NewWithHTTPClient(&http.Client{Timeout: 30 * time.Second}, retryablehttp.DefaultOptionsSingle)
+	known := New(client, "robotstxt")
+	requests, err := known.RequestWithContext(context.Background(), srv.URL)
+	require.NoError(t, err)
+	var urls []string
+	for _, r := range requests {
+		urls = append(urls, r.URL)
+	}
+	for _, u := range urls {
+		require.False(t, strings.HasSuffix(u, "/admin/pri"), "a line the connection never finished became a rule: %v", urls)
+	}
+	require.True(t, strings.HasSuffix(urls[len(urls)-1], "/first"), urls)
+}

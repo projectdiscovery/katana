@@ -43,6 +43,11 @@ func fetchRootFile(ctx context.Context, client *retryablehttp.Client, scope Scop
 			return nil, nil
 		}
 	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well: a crawl that ended does not start a new read
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if file == nil || !file.ok() {
 		return nil, nil
 	}

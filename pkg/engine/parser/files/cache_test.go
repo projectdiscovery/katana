@@ -137,3 +137,18 @@ func TestTheCacheStopsAtItsEntryBudget(t *testing.T) {
 	_, ok := cache.get(fmt.Sprintf("https://host-%d.test/robots.txt", maxCachedKnownFiles))
 	require.False(t, ok, "the cache kept an entry past its bound")
 }
+
+// A file the cache already holds comes back without a request, and without an
+// error: the crawl's cancel still has to reach the seed that asked for it.
+func TestAKnownFileFromTheCacheHonoursACanceledContext(t *testing.T) {
+	srv, _ := aKnownFileServer(t)
+	knownFiles := New(retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), "llmstxt")
+
+	_, err := knownFiles.RequestWithContext(context.Background(), srv.URL+"/seed-a")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = knownFiles.RequestWithContext(ctx, srv.URL+"/seed-b")
+	require.ErrorIs(t, err, context.Canceled)
+}

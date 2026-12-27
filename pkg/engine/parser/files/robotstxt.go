@@ -61,8 +61,19 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 	if file == nil || !file.ok() {
 		return nil, nil
 	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	resp := file.response()
 	body := file.body
+	// a body that was cut mid-read can end in half a directive, and half a
+	// directive is not one: the unfinished last line is dropped with the bytes
+	// that never arrived
+	if file.truncated {
+		body = dropPartialLine(body)
+	}
 	// cut on the raw bytes: normalizing first can shrink an over-cap body
 	// below the cap and keep a partial last line
 	body = normalizeRobotsText(dropCutLine(body, sizeLimit))
@@ -108,6 +119,15 @@ func normalizeRobotsText(body []byte) []byte {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 	return bytes.ReplaceAll(body, []byte("\r"), []byte("\n"))
+}
+
+// dropPartialLine removes the unfinished last line of a body that was cut
+// mid-read: half a directive is not a directive.
+func dropPartialLine(body []byte) []byte {
+	if i := bytes.LastIndexAny(body, "\r\n"); i >= 0 {
+		return body[:i+1]
+	}
+	return nil
 }
 
 // dropCutLine trims a body that was cut by the size cap (it is read one byte
