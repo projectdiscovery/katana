@@ -314,3 +314,29 @@ func TestRedirectKeepsCredentialsAcrossAnIPv6Spelling(t *testing.T) {
 	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
 	require.Equal(t, "session=1", req.Header.Get("Cookie"))
 }
+
+// a Location net/http reads as having no host, such as https:/account, is read
+// back to the host that sent the page, and the credentials of that page are
+// still sent there
+func TestRedirectRestoresCredentialsWhenTheChainStayedOnOneHost(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+
+	first := &http.Request{URL: mustParseURL(t, "https://example.com/start"), Header: http.Header{}}
+	first.Header.Set("Authorization", "Bearer secret")
+	first.Header.Set("Cookie", "session=1")
+	// net/http dropped the credentials when it read the Location as a URL with
+	// no host, so the hop carries none of them
+	req := &http.Request{
+		URL:      mustParseURL(t, "https:/account"),
+		Header:   http.Header{},
+		Response: &http.Response{Header: http.Header{"Location": []string{"https:/account"}}},
+	}
+
+	require.NoError(t, client.HTTPClient.CheckRedirect(req, []*http.Request{first}))
+	require.Equal(t, "https://example.com/account", req.URL.String())
+	require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+	require.Equal(t, "session=1", req.Header.Get("Cookie"))
+}
