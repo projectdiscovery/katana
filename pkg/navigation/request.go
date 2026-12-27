@@ -43,9 +43,12 @@ func (n *Request) RequestURL() string {
 }
 
 // RequestKey is the key the crawler dedupes on. It is RequestURL with the
-// method in front for the methods that share a key shape with post: a post,
-// put, patch and delete to one url may send the same body, or none at all, and
-// are four different requests.
+// method in front for every method that carries a body: a post, put, patch
+// and delete to one url may send the same body, or none at all, and are four
+// different requests. The method matters for post too, because without it a
+// post key is just "url:body", which is also the key of a get whose url ends
+// in ":body" (a colon is legal in a path segment), so whichever of the two
+// the crawl found second was dropped as a duplicate of the first.
 func (n *Request) RequestKey() string {
 	return n.RequestKeyFor(n.RequestURL())
 }
@@ -55,7 +58,7 @@ func (n *Request) RequestKey() string {
 // method is still part of the key.
 func (n *Request) RequestKeyFor(url string) string {
 	switch n.Method {
-	case http.MethodPut, http.MethodPatch, http.MethodDelete:
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		return n.Method + " " + url
 	}
 	return url

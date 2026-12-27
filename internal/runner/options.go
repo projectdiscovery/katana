@@ -163,6 +163,12 @@ func validateOptions(options *types.Options) error {
 		!options.Headless && !options.HeadlessHybrid {
 		return errkit.New("headless (-hl) or hybrid (-hh) mode is required if -ho, -nos, -sc or -scp are set")
 	}
+	// A switch written with its value as a separate item is dropped, because the
+	// browser cannot be started with a switch whose value is another argument.
+	// Say so once here instead of in the parser, which runs on every call.
+	for _, headlessSwitch := range options.HeadlessSwitchesWithSeparatedValues() {
+		gologger.Warning().Msgf("-ho %s is written with its value as a separate item, which is dropped: write it as %s=value", headlessSwitch, headlessSwitch)
+	}
 	if len(options.BlockResources) > 0 {
 		if !options.Headless && !options.HeadlessHybrid && options.ChromeWSUrl == "" {
 			return errkit.New("headless (-hl), hybrid (-hh) or -cwu mode is required if -block-resources is set")

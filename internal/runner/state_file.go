@@ -17,12 +17,18 @@ import (
 
 // resumeStateVersion is the format of the resume file this build writes.
 //
+// Version 3 is version 2 with POST dedupe keys carrying their method, like
+// PUT, PATCH and DELETE already did. Before that a POST keyed as the bare
+// "url:body", which is also the key of a GET whose URL ends in ":body", so the
+// visited keys in an older file cannot say which of the two they were: a
+// resume drops them rather than guess (see validateResumeState).
+//
 // Version 2 records which engine wrote the file and whether that engine could
 // describe where its crawl stopped. A version 0 file predates the crawl state:
 // it carries the seeds that were in flight and nothing else, so a resume of one
 // starts every seed over. Those files are still read, because a crawl that was
 // interrupted before this change can still be restarted from its seed list.
-const resumeStateVersion = 2
+const resumeStateVersion = 3
 
 // resumeTempPattern names the file a save is written to before it replaces the
 // checkpoint. It stays in the checkpoint's directory so the rename is atomic.
@@ -188,6 +194,22 @@ func readResumeState(path string) (*RunnerState, error) {
 	return state, nil
 }
 
+// dropLegacyVisitedKeys clears the visited dedupe keys a resume file written
+// before format 3 saved, both the finished seeds' and each seed's own, and
+// reports whether it removed any.
+func dropLegacyVisitedKeys(state *RunnerState) bool {
+	dropped := len(state.Visited) > 0
+	state.Visited = nil
+	for _, seed := range state.Seeds {
+		if seed == nil || len(seed.Visited) == 0 {
+			continue
+		}
+		dropped = true
+		seed.Visited = nil
+	}
+	return dropped
+}
+
 // validateResumeState reports whether this run can continue the crawl the file
 // describes. A checkpoint that cannot be continued is an error, not a quiet
 // start over: the flag promises to continue a crawl, and a crawl of a large
@@ -195,6 +217,16 @@ func readResumeState(path string) (*RunnerState, error) {
 func validateResumeState(state *RunnerState, engine, path string, options *types.Options) error {
 	if state.Version > resumeStateVersion {
 		return errkit.Newf("the resume file %s was written by a newer katana (format %d, this build reads %d)", path, state.Version, resumeStateVersion)
+	}
+	if state.Version < 3 && dropLegacyVisitedKeys(state) {
+		// The visited keys predate the POST method prefix, so a bare
+		// "url:body" key may have been a completed POST or a GET URL with a
+		// colon in its path. Restoring it as-is would mark that GET seen and
+		// skip it if it was really the POST, and prefixing it would skip the
+		// POST if it was really the GET, so the keys go and the pending
+		// requests, which record their method, stay. The crawl may repeat
+		// some finished requests; it will not skip unfinished ones.
+		gologger.Warning().Msgf("The resume file %s was written before POST dedupe keys carried their method (format %d): its saved visited keys cannot be told apart from GET URLs, so they are dropped and some finished requests may be crawled again. The pending requests are kept.\n", path, state.Version)
 	}
 	if state.Version < 2 {
 		// a file written before the format was versioned. One that carries seed

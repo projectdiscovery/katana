@@ -107,9 +107,10 @@ func New(options *types.Options) (*Runner, error) {
 		// the crawl will actually use
 		resumeState = state
 		options.URLs = mapsutil.GetKeys(state.InFlightUrls.GetAll())
-		resumeSeeds = state.Seeds
-		resumeVisited = state.Visited
-		resumeSeedKeys = resumeSeedVisitedKeys(state)
+		// the seed state is taken from the file only after it is validated
+		// below: validation drops the visited keys of a file written before
+		// POST dedupe keys carried their method, and keys read out here
+		// would survive that
 	}
 	options.ConfigureOutput()
 	showBanner()
@@ -140,6 +141,9 @@ func New(options *types.Options) (*Runner, error) {
 		if err := validateResumeState(resumeState, engineName(options), options.Resume, options); err != nil {
 			return nil, err
 		}
+		resumeSeeds = resumeState.Seeds
+		resumeVisited = resumeState.Visited
+		resumeSeedKeys = resumeSeedVisitedKeys(resumeState)
 	}
 	// a malformed -exclude has to fail here: the runner would otherwise hold a
 	// nil policy and panic on the first target

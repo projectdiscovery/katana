@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
@@ -336,34 +338,159 @@ func (options *Options) ParseCustomHeaders() map[string]string {
 	return customHeaders
 }
 
+// isHeadlessFlagToken reports whether a token names a browser switch rather than
+// continuing the value of the switch before it. Chrome writes its switches with
+// one or two leading dashes, so "-no-sandbox" and "--no-sandbox" are the same
+// switch, and a token with no dash is a value: the character after the dashes
+// has to be a letter, which keeps a negative number a value.
+func isHeadlessFlagToken(token string) bool {
+	trimmed := strings.TrimLeft(token, "-")
+	if trimmed == token || trimmed == "" {
+		return false
+	}
+	// the token is UTF-8: reading trimmed[0] would test the first byte of a
+	// multi-byte character, and a leading non-breaking space would read as a
+	// letter and turn a value into a switch.
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	return unicode.IsLetter(first)
+}
+
+// isHeadlessSwitchName reports whether the part of an item before its first
+// equals sign is a switch name: letters, digits and hyphens, with a letter first
+// after any leading dashes. rod strips the dashes, so "proxy-server=x" is a
+// switch while a path or a URL such as "/tmp/a=b" is a value.
+func isHeadlessSwitchName(key string) bool {
+	trimmed := strings.TrimLeft(strings.TrimSpace(key), "-")
+	if trimmed == "" {
+		return false
+	}
+	for i, r := range trimmed {
+		if i == 0 && !unicode.IsLetter(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 	var (
 		lastKey           string
 		optionalArguments = make(map[string]string)
 	)
+	// Chrome treats "-x" and "--x" as the same switch, and rod normalizes the
+	// names before the launcher sees them. Keeping both spellings would leave
+	// which value the browser gets to map iteration order, so the map holds one
+	// entry per switch and the last spelling wins, as it does for a repeated
+	// flag on a command line.
+	spellings := make(map[string]string)
+	setSwitch := func(key, value string) {
+		normalized := strings.TrimLeft(key, "-")
+		if previous, ok := spellings[normalized]; ok && previous != key {
+			delete(optionalArguments, previous)
+		}
+		spellings[normalized] = key
+		optionalArguments[key] = value
+		lastKey = key
+	}
+	// A bare switch is held back until the next item is known. "-window-size,1920"
+	// writes a switch and its value as two items, which the launcher cannot use:
+	// committing the switch with no value would overwrite the browser's own
+	// default, so the pair is dropped and validation reports the form. The item
+	// after a bare switch is never a continuation of the switch before it.
+	pending := ""
+	flush := func() {
+		if pending != "" {
+			setSwitch(pending, "")
+			pending = ""
+		}
+	}
 	for _, v := range options.HeadlessOptionalArguments {
 		if v == "" {
 			continue
 		}
 		if argParts := strings.SplitN(v, "=", 2); len(argParts) >= 2 {
+			if pending != "" && !isHeadlessSwitchName(argParts[0]) {
+				// a value that contains "=", such as a path or a query string,
+				// after a bare switch is that switch's separated value
+				pending = ""
+				lastKey = ""
+				continue
+			}
+			flush()
 			key := strings.TrimSpace(argParts[0])
 			value := strings.TrimSpace(argParts[1])
 			if key != "" && value != "" {
-				optionalArguments[key] = value
-				lastKey = key
+				setSwitch(key, value)
 			} else {
 				lastKey = ""
 			}
-		} else if !strings.HasPrefix(v, "--") {
-			if lastKey != "" {
-				optionalArguments[lastKey] += "," + v
-			}
-		} else {
-			optionalArguments[v] = ""
+			continue
+		}
+		// the token is classified without its surrounding spaces, which goflags
+		// keeps when a list is written with a space after a comma
+		name := strings.TrimSpace(v)
+		if name == "" && pending != "" {
+			// a whitespace-only item says nothing about the switch before it, so
+			// it is not the value that would drop the pair
+			continue
+		}
+		if isHeadlessFlagToken(name) {
+			flush()
+			pending = name
 			lastKey = ""
+			continue
+		}
+		if pending != "" {
+			pending = ""
+			lastKey = ""
+			continue
+		}
+		if lastKey != "" {
+			// the raw item is kept, so a value that contains a space keeps it
+			optionalArguments[lastKey] += "," + v
 		}
 	}
+	flush()
 	return optionalArguments
+}
+
+// HeadlessSwitchesWithSeparatedValues returns the browser switches that are
+// written as a bare switch followed by a value item, such as
+// "-window-size,1920". A switch and its value have to be one item
+// ("-window-size=1920"); the parser drops such a pair instead of starting the
+// browser with an empty value, so validation reports the form to the user.
+func (options *Options) HeadlessSwitchesWithSeparatedValues() []string {
+	var switches []string
+	pending := ""
+	for _, v := range options.HeadlessOptionalArguments {
+		if v == "" {
+			continue
+		}
+		if key, _, ok := strings.Cut(v, "="); ok {
+			if pending != "" && !isHeadlessSwitchName(key) {
+				switches = append(switches, pending)
+			}
+			pending = ""
+			continue
+		}
+		name := strings.TrimSpace(v)
+		if name == "" {
+			// a whitespace-only item says nothing about the switch before it
+			continue
+		}
+		if isHeadlessFlagToken(name) {
+			pending = name
+			continue
+		}
+		if pending != "" {
+			switches = append(switches, pending)
+			pending = ""
+		}
+	}
+	return switches
 }
 
 func (options *Options) ShouldResume() bool {
