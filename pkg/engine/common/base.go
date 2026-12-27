@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -1304,11 +1305,22 @@ func WsdlProbes(requests []*navigation.Request, requestURL string) []*navigation
 }
 
 // sameService reports whether u addresses the service the response came from:
-// the same scheme, host and path.
+// the same scheme, host and path. The paths are compared with their dot
+// segments removed: the probe is built from the seed as it was written, and the
+// parser resolves its links, so a seed of /a/../b.asmx and the probe's own
+// /b.asmx are the same service.
 func sameService(u, service *url.URL) bool {
 	return strings.EqualFold(u.Scheme, service.Scheme) &&
 		strings.EqualFold(u.Host, service.Host) &&
-		u.EscapedPath() == service.EscapedPath()
+		cleanServicePath(u) == cleanServicePath(service)
+}
+
+// cleanServicePath returns the path of u with its dot segments resolved.
+func cleanServicePath(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return path.Clean("/" + u.Path)
 }
 
 // waitKnownFilesSlot applies the crawl request limits (rate limit, backoff and
