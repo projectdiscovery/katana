@@ -130,3 +130,22 @@ func TestCheckpointPreservesMethodScopedVisitedKeys(t *testing.T) {
 	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/item", Depth: 1}
 	require.False(t, resumed.Options.UniqueFilter.HasURL(resumed.uniqueKey(postReq)))
 }
+
+// a seed written in its own script is tracked under the seed the caller gave,
+// which is the key it releases the crawl with: keyed by the ASCII form it
+// requests instead, the session was never released and the finished crawl was
+// never recorded.
+func TestCrawlSessionIsTrackedUnderTheSeedTheCallerGave(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+
+	seed := "https://例子.中国/x"
+	session, err := shared.NewCrawlSessionWithURL(seed)
+	require.NoError(t, err)
+	t.Cleanup(session.Close)
+
+	require.Contains(t, shared.checkpoint.sessions, seed,
+		"the session is not tracked under the seed the caller releases it with")
+	shared.ReleaseCheckpoint(seed)
+	require.NotContains(t, shared.checkpoint.sessions, seed, "the session was not released")
+}

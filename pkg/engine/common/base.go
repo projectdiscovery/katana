@@ -874,15 +874,6 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
-// NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
-// It performs the following initialization steps:
-//  1. Parses the target URL and extracts the hostname
-//  2. Initializes the request queue with the configured strategy
-//  3. Enqueues the initial URL and any known files for the target
-//  4. Creates a context with optional timeout based on CrawlDuration setting
-//  5. Sets up the HTTP client with response parsing callbacks
-//
-// Returns the initialized CrawlSession or an error if initialization fails.
 // asciiSeedURL returns raw with an internationalized host written in the ASCII
 // form the crawl requests, and raw itself when the host is already ASCII or the
 // URL cannot be read.
@@ -899,6 +890,15 @@ func asciiSeedURL(raw string) string {
 	return parsed.String()
 }
 
+// NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
+// It performs the following initialization steps:
+//  1. Parses the target URL and extracts the hostname
+//  2. Initializes the request queue with the configured strategy
+//  3. Enqueues the initial URL and any known files for the target
+//  4. Creates a context with optional timeout based on CrawlDuration setting
+//  5. Sets up the HTTP client with response parsing callbacks
+//
+// Returns the initialized CrawlSession or an error if initialization fails.
 func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	parentCtx := s.Options.Options.Context
 	if parentCtx == nil {
@@ -913,6 +913,9 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	// host in its ASCII form: the seed is enqueued in that form too, so a script
 	// the page loads from the ASCII host is the same host and a link back to the
 	// seed is the seed
+	// the seed stays the one the caller gave, because that is the key it
+	// releases the crawl with, and the checkpoint is keyed by it
+	seed := URL
 	URL = asciiSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
@@ -924,8 +927,8 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.trackSession(URL, queue)
-	resumeState := s.takeResumeState(URL)
+	s.trackSession(seed, queue)
+	resumeState := s.takeResumeState(seed)
 	if resumeState != nil {
 		s.setSessionResumed(queue, resumeState)
 		s.restoreSeed(queue, resumeState)
