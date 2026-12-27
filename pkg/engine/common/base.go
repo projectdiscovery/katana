@@ -190,6 +190,11 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 				}
 				continue
 			}
+			// a request a resumed seed still has to make gets its real
+			// result when that seed runs, so it needs no beyond-depth line
+			if s.isPending(nr) {
+				continue
+			}
 			if !s.Options.UniqueFilter.UniqueURL("depth\x00" + depthIdentity(nr, reqUrl)) {
 				continue
 			}
@@ -222,6 +227,17 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A request a resumed seed still has to make is already queued
+		// there: a rediscovery must not queue it again, whatever key the
+		// similarity fingerprint computes for it now. This runs after the
+		// scope branch so an out-of-scope rediscovery is still reported
+		// with -display-out-scope. A custom-fields carrier still goes
+		// through, as it does for a seen URL, so the fields it carries
+		// are reported.
+		if len(nr.CustomFields) == 0 && s.isPending(nr) {
+			continue
+		}
+
 		// Ignore blank URL items and only work on unique items
 		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
 			continue
@@ -249,7 +265,18 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 // uniqueKey is the key a request is deduplicated by, after the query,
 // similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
-	if nr.RequestURL() == "" {
+	return s.dedupeKey(nr, true)
+}
+
+// stableKey is the dedupe key without the similarity fingerprint. The
+// fingerprint of a URL changes as the path trie promotes segments, so it
+// cannot identify a request across the whole run; the stable key can.
+func (s *Shared) stableKey(nr *navigation.Request) string {
+	return s.dedupeKey(nr, false)
+}
+
+func (s *Shared) dedupeKey(nr *navigation.Request, similar bool) string {
+	if nr.RequestURL() == "" || s.Options == nil {
 		return ""
 	}
 	// Normalize only the URL so query stripping and similarity fingerprinting
@@ -258,7 +285,7 @@ func (s *Shared) uniqueKey(nr *navigation.Request) string {
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
-	if s.Options.Options.FilterSimilar {
+	if similar && s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
 	}
 	if nr.Method != http.MethodGet {
@@ -274,6 +301,11 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 	}
 	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
 		if !utils.IsURL(extractedParentURL) {
+			continue
+		}
+
+		// a parent a resumed seed still has pending is fetched there
+		if s.isPending(&navigation.Request{Method: http.MethodGet, URL: extractedParentURL}) {
 			continue
 		}
 
@@ -992,7 +1024,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
-		if target != nil && s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target)) {
+		if s.redirectTargetIsNew(target) {
 			// reported with the response the client follows to, see Do
 			crawlSession.redirects.Store(key, target)
 			if target.Depth <= s.Options.Options.MaxDepth {
@@ -1025,6 +1057,16 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		HttpClient: httpclient,
 	}
 	return crawlSession, nil
+}
+
+// redirectTargetIsNew reports whether a followed redirect target should be
+// recorded for reporting. A target a resumed seed still has pending is
+// reported by that seed's own fetch, so it is not recorded as a redirect too.
+func (s *Shared) redirectTargetIsNew(target *navigation.Request) bool {
+	if target == nil || s.isPending(target) {
+		return false
+	}
+	return s.Options.UniqueFilter.UniqueURL(s.uniqueKey(target))
 }
 
 // splitFollowedRedirect separates the Location target of a redirect response
@@ -1293,7 +1335,7 @@ func (s *Shared) waitKnownFilesSlot(ctx context.Context, u *url.URL) error {
 }
 
 // depthIdentity keys the beyond-depth and out-of-scope report dedupe.
-// reqUrl already carries the HTTP method for PUT/PATCH/DELETE via uniqueKey,
+// reqUrl already carries the HTTP method for POST/PUT/PATCH/DELETE via uniqueKey,
 // and falls back to a method-aware identity when RequestURL is empty (for
 // example HEAD or OPTIONS).
 func depthIdentity(nr *navigation.Request, reqUrl string) string {
