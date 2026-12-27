@@ -1,5 +1,6 @@
 package filters
 
+import "strings"
 
 // cycleGramLength is the length of the shortest window that can start a
 // sequence long enough to count as a cycle: the repeated sequence has to be
@@ -121,7 +122,7 @@ func scanGrams(s string) (block, repeated bool) {
 		} else {
 			seen = gramCount{count: 1, end: i}
 		}
-		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) {
+		if period > 0 && run+period >= MaxSequenceCount*max(period, cycleGramLength) && !repeatedParameter(s, i-(run+period)+1, i+1, period) {
 			// the block is found, but the scan goes on: the windows after this
 			// point are still counted, and the repeated-gram answer is the one
 			// that count gives, not the block result
@@ -134,6 +135,21 @@ func scanGrams(s string) (block, repeated bool) {
 		counts[hash] = seen
 	}
 	return block, repeated
+}
+
+// repeatedParameter reports whether the block that ends at end and starts at
+// start is one name=value pair of the query, repeated: a cart or a filter
+// writes the same parameter many times with the same value, and that url is one
+// the crawl walked into on purpose, not a loop it is following.
+func repeatedParameter(s string, start, end, period int) bool {
+	query := strings.IndexByte(s, '?')
+	if query < 0 || start <= query || start >= end {
+		return false
+	}
+	if start+period > end {
+		period = end - start
+	}
+	return strings.Contains(s[start:start+period], "=")
 }
 
 // paddingWindow reports whether the bytes in s[start:end] are one byte

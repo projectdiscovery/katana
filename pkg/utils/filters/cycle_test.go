@@ -415,3 +415,13 @@ func TestPercentEncodedVarietyIsStillACycle(t *testing.T) {
 	url := "https://example.com/" + strings.Repeat("%41%42%43%44%45%46%47%48%49%4A%4B%4C", MaxSequenceCount+2)
 	require.True(t, filter.IsCycle(url), "a repeated block of different escaped bytes was not caught")
 }
+
+// a query that repeats one name=value pair is a url the crawl walked into on
+// purpose, such as a cart with many lines of the same quantity, not a loop
+func TestIsCycleKeepsARepeatedQueryParameter(t *testing.T) {
+	filter, err := NewSimple()
+	require.NoError(t, err)
+	t.Cleanup(filter.Close)
+	url := "https://shop.example.com/cart?x=1" + strings.Repeat("&qty[]=1", 14)
+	require.False(t, filter.IsCycle(url))
+}
