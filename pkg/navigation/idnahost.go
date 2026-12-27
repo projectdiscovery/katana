@@ -37,12 +37,26 @@ func AsciiHostPort(hostport string) string {
 
 // UnicodeHostname returns host in the form its own script writes it, when it is
 // an ASCII name that has one, and unchanged when it is not or cannot be read.
+//
+// The labels are read one at a time: a name that carries one label a strict
+// lookup refuses, such as a subdomain with an underscore, still has its other
+// labels read in their own script, and the label that cannot be read is kept as
+// it is.
 func UnicodeHostname(host string) string {
-	unicode, err := idna.Lookup.ToUnicode(host)
-	if err != nil {
+	labels := strings.Split(host, ".")
+	changed := false
+	for i, label := range labels {
+		unicode, err := idna.Lookup.ToUnicode(label)
+		if err != nil || unicode == label {
+			continue
+		}
+		labels[i] = unicode
+		changed = true
+	}
+	if !changed {
 		return host
 	}
-	return unicode
+	return strings.Join(labels, ".")
 }
 
 // isASCIIString reports whether every byte of s is ASCII.
