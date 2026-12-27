@@ -203,6 +203,11 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 		// a body read that failed partway still carries the entries read before
 		// the cut, which the parser keeps
 	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well, before a non-2xx cached answer returns early
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if file == nil || !file.ok() {
 		return nil, nil
 	}

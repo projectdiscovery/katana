@@ -163,32 +163,36 @@ func TestAnEntryReplacedIsChargedOnce(t *testing.T) {
 	require.Equal(t, second, keptFile, "an entry that did not fit replaced the one that was there")
 }
 
-// A seed whose fetch was canceled answers only itself: a waiter whose context
-// is still live asks the host for the file.
+// A seed whose fetch was canceled or timed out answers only itself: a waiter
+// whose context is still live asks the host for the file.
 func TestAWaiterAsksAgainWhenTheLeaderWasCanceled(t *testing.T) {
-	var mu sync.Mutex
-	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		requests++
-		mu.Unlock()
-		_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /a\n")
-	}))
-	t.Cleanup(srv.Close)
+	for _, leaderErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(leaderErr.Error(), func(t *testing.T) {
+			var mu sync.Mutex
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests++
+				mu.Unlock()
+				_, _ = fmt.Fprint(w, "User-agent: *\nDisallow: /a\n")
+			}))
+			t.Cleanup(srv.Close)
 
-	cache := newBodyCache()
-	// the seed that was fetching gave up before the host answered
-	done := make(chan struct{})
-	close(done)
-	cache.inflight[srv.URL+"/robots.txt"] = &inflightFetch{done: done, err: context.Canceled}
+			cache := newBodyCache()
+			// the seed that was fetching gave up before the host answered
+			done := make(chan struct{})
+			close(done)
+			cache.inflight[srv.URL+"/robots.txt"] = &inflightFetch{done: done, err: leaderErr}
 
-	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
-	file, err := cache.fetch(context.Background(), client, &requestHooks{}, &requestLimit{}, srv.URL+"/robots.txt", maxRobotsSize)
-	require.NoError(t, err)
-	require.NotNil(t, file)
-	mu.Lock()
-	defer mu.Unlock()
-	require.Equal(t, 1, requests, "the waiter was answered with another caller's cancellation")
+			client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+			file, err := cache.fetch(context.Background(), client, &requestHooks{}, &requestLimit{}, srv.URL+"/robots.txt", maxRobotsSize)
+			require.NoError(t, err)
+			require.NotNil(t, file)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, 1, requests, "the waiter was answered with another caller's cancellation")
+		})
+	}
 }
 
 // A waiter that needs more of a file than the seed before it kept reads it

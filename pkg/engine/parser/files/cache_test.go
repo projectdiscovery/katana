@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -183,4 +184,70 @@ func TestAKnownFileFromTheCacheHonoursACanceledContext(t *testing.T) {
 	cancel()
 	_, err = knownFiles.RequestWithContext(ctx, srv.URL+"/seed-b")
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// A cached error answer from robots.txt and a cached sitemap obey a canceled
+// context too, not only the files read through fetchRootFile.
+func TestCachedRobotsAndSitemapHonourACanceledContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	for _, files := range []string{"robotstxt", "sitemapxml"} {
+		t.Run(files, func(t *testing.T) {
+			knownFiles := New(retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle), files)
+			_, err := knownFiles.RequestWithContext(context.Background(), srv.URL)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err = knownFiles.RequestWithContext(ctx, srv.URL)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+type fetchRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f fetchRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type fetchTrackingBody struct {
+	closed atomic.Bool
+}
+
+func (b *fetchTrackingBody) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (b *fetchTrackingBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+// retryablehttp hands back the response and an error when the policy stops on
+// an error after the response arrived. The caller still owns the body then.
+func TestAResponseReturnedWithAnErrorIsClosed(t *testing.T) {
+	body := &fetchTrackingBody{}
+	opts := retryablehttp.DefaultOptionsSingle
+	opts.WrapTransport = func(http.RoundTripper) http.RoundTripper {
+		return fetchRoundTrip(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        http.StatusText(http.StatusOK),
+				Header:        make(http.Header),
+				Body:          body,
+				ContentLength: -1,
+				Request:       req,
+			}, nil
+		})
+	}
+	client := retryablehttp.NewClient(opts)
+	client.CheckRetry = func(context.Context, *http.Response, error) (bool, error) {
+		return false, context.Canceled
+	}
+
+	file, err := newBodyCache().fetchOnce(context.Background(), client, &requestHooks{}, &requestLimit{}, "https://a.test/robots.txt", 100)
+	require.Nil(t, file)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, body.closed.Load(), "the response body was left open when Do returned it with an error")
 }

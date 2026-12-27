@@ -134,7 +134,8 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 				// the caller that fetched was canceled, or kept less of the
 				// file than this one needs: neither is this caller's answer, so
 				// it asks for the file itself
-				canceled := running.err != nil && ctx.Err() == nil && errors.Is(running.err, context.Canceled)
+				canceled := running.err != nil && ctx.Err() == nil &&
+					(errors.Is(running.err, context.Canceled) || errors.Is(running.err, context.DeadlineExceeded))
 				tooShort := running.file != nil && running.file.truncated && running.file.limit < sizeLimit
 				if canceled || tooShort {
 					// the finished fetch is not this caller's answer, and the
@@ -155,7 +156,9 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 		c.mu.Unlock()
 		defer func() {
 			c.mu.Lock()
-			delete(c.inflight, rawURL)
+			if c.inflight[rawURL] == running {
+				delete(c.inflight, rawURL)
+			}
 			c.mu.Unlock()
 		}()
 		file, err := c.fetchOnce(ctx, client, hooks, limit, rawURL, sizeLimit)
@@ -179,6 +182,9 @@ func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client,
 	resp, err := client.Do(req)
 	hooks.saw(resp)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, err
 	}
 	defer func() {

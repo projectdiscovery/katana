@@ -57,14 +57,14 @@ func (r *robotsTxtCrawler) Visit(ctx context.Context, URL string) (navigationReq
 			return nil, errkit.Wrap(err, "robotscrawler: could not do request")
 		}
 	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well, before a non-2xx cached answer returns early
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	// the body of an error or redirect response is not a robots.txt
 	if file == nil || !file.ok() {
 		return nil, nil
-	}
-	// a file the cache already had comes back without an error, so the cancel
-	// is checked here as well
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
 	}
 	resp := file.response()
 	body := file.body
