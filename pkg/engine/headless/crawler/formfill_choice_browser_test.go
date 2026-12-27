@@ -21,6 +21,7 @@ type fillSite struct {
 	srv    *httptest.Server
 	mu     sync.Mutex
 	values url.Values
+	path   string
 	hits   int
 }
 
@@ -32,6 +33,7 @@ func newFillSite(t *testing.T, formHTML string) *fillSite {
 			_ = r.ParseForm()
 			site.mu.Lock()
 			site.values = r.PostForm
+			site.path = r.URL.Path
 			site.hits++
 			site.mu.Unlock()
 			w.Header().Set("Content-Type", "text/html")
@@ -43,6 +45,12 @@ func newFillSite(t *testing.T, formHTML string) *fillSite {
 	}))
 	t.Cleanup(site.srv.Close)
 	return site
+}
+
+func (s *fillSite) submittedPath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.path
 }
 
 func (s *fillSite) submitted() (url.Values, int) {
