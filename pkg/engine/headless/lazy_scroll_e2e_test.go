@@ -80,15 +80,18 @@ func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
 
 			c, err := crawler.New(crawler.Options{
-				Context:            ctx,
-				MaxBrowsers:        1,
-				MaxDepth:           3,
-				MaxCrawlDuration:   60 * time.Second,
-				PageMaxTimeout:     15 * time.Second,
+				Context:     ctx,
+				MaxBrowsers: 1,
+				MaxDepth:    3,
+				// the page timeout also covers the first navigation of a cold
+				// browser, and the crawl budget has to outlast the browser
+				// start, the scroll and the links the scroll reveals
+				MaxCrawlDuration:   90 * time.Second,
+				PageMaxTimeout:     30 * time.Second,
 				UseInstalledChrome: true,
 				NoSandbox:          true,
 				MaxScrollSteps:     10,
