@@ -205,25 +205,41 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 // unicodeHostname returns host in the form its own script writes it, when it is
 // an ASCII name that has one, and unchanged when it is not or cannot be read.
 func unicodeHostname(host string) string {
-	unicode, err := idna.Lookup.ToUnicode(host)
-	if err != nil {
+	labels := strings.Split(host, ".")
+	changed := false
+	for i, label := range labels {
+		unicode, err := idna.Lookup.ToUnicode(label)
+		if err != nil || unicode == label {
+			continue
+		}
+		labels[i] = unicode
+		changed = true
+	}
+	if !changed {
 		return host
 	}
-	return unicode
+	return strings.Join(labels, ".")
 }
 
-// asciiHostname returns host in its ASCII form when it is an internationalized
-// name, and unchanged when it is already ASCII or cannot be converted.
+// asciiHostname returns host with every label it can read written in its ASCII
+// form, and the labels it cannot read kept as they are, so a name that carries
+// one label a strict lookup refuses, such as an underscore, still has its other
+// labels converted and stays in scope with its root.
 func asciiHostname(host string) string {
-	for i := 0; i < len(host); i++ {
-		if host[i] >= 0x80 {
-			if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-				return ascii
-			}
-			return host
+	labels := strings.Split(host, ".")
+	changed := false
+	for i, label := range labels {
+		ascii, err := idna.Lookup.ToASCII(label)
+		if err != nil || ascii == label {
+			continue
 		}
+		labels[i] = ascii
+		changed = true
 	}
-	return host
+	if !changed {
+		return host
+	}
+	return strings.Join(labels, ".")
 }
 
 func parseIPAddr(host string) (netip.Addr, bool) {

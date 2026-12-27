@@ -52,6 +52,9 @@ func TestDocumentURLWritesAnInternationalizedHostInASCII(t *testing.T) {
 	require.Equal(t, "https://xn--i-9bb.example/x", resp.DocumentURL("https://İ.example/x"))
 	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s:8443/x", resp.DocumentURL("https://例子.中国:8443/x"))
 	require.Equal(t, "https://example.com/x", resp.DocumentURL("https://example.com/x"))
+	// a label a strict lookup refuses does not hold back the labels that can
+	// be converted, so the link still names the host a resolver is asked for
+	require.Equal(t, "https://my_shop.xn--fsqu00a.xn--fiqs8s/x", resp.DocumentURL("https://my_shop.例子.中国/x"))
 }
 
 func TestDocumentURLKeepsLinksWithAStrayPercent(t *testing.T) {

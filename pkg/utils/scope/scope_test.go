@@ -418,3 +418,33 @@ func TestManagerValidateCustomScopeKeepsASCIICase(t *testing.T) {
 	require.NoError(t, err, "could not validate url")
 	require.True(t, validated, "the same case should still match")
 }
+
+// an internationalized host is one host with its ASCII form, label by label: a
+// label a strict lookup refuses, such as an underscore, does not take the rest
+// of the name out of scope
+func TestValidateReadsAnInternationalizedHostLabelByLabel(t *testing.T) {
+	tests := []struct {
+		fieldScope string
+		target     string
+		root       string
+		want       bool
+	}{
+		{"rdn", "https://my_shop.例子.中国/x", "例子.中国", true},
+		{"rdn", "https://my_shop.xn--fsqu00a.xn--fiqs8s/x", "例子.中国", true},
+		{"rdn", "https://my_shop.例子.中国/x", "xn--fsqu00a.xn--fiqs8s", true},
+		{"rdn", "https://例子.中国/x", "xn--fsqu00a.xn--fiqs8s", true},
+		{"rdn", "https://my_shop.例子.中国/x", "other.中国", false},
+		{"dn", "https://my_shop.例子.中国/x", "xn--fsqu00a.xn--fiqs8s", true},
+		{"fqdn", "https://my_shop.例子.中国/x", "xn--fsqu00a.xn--fiqs8s", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fieldScope+" "+tt.target+" root "+tt.root, func(t *testing.T) {
+			manager, err := NewManager(nil, nil, tt.fieldScope, false)
+			require.NoError(t, err)
+			target, _ := url.Parse(tt.target)
+			inScope, err := manager.Validate(target, tt.root)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, inScope)
+		})
+	}
+}
