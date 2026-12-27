@@ -864,6 +864,26 @@ func closeIdleConnections(client *retryablehttp.Client) {
 //  5. Sets up the HTTP client with response parsing callbacks
 //
 // Returns the initialized CrawlSession or an error if initialization fails.
+// canonicalSeedURL returns raw with the canonical spelling of its host, and raw
+// itself when the host is already written that way or the URL cannot be read.
+// The path, the query and the fragment are left exactly as the user wrote them.
+func canonicalSeedURL(raw string) string {
+	canonical := navigation.CanonicalURL(raw)
+	if canonical == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	canonicalParsed, err := url.Parse(canonical)
+	if err != nil || canonicalParsed.Host == "" || parsed.Host == canonicalParsed.Host {
+		return raw
+	}
+	parsed.Host = canonicalParsed.Host
+	return parsed.String()
+}
+
 func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 	parentCtx := s.Options.Options.Context
 	if parentCtx == nil {
@@ -874,6 +894,11 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		cancel context.CancelFunc
 	)
 
+	// the seed is requested in the canonical form of its host: net/http decides
+	// which headers a redirect carries by comparing the first request's host
+	// with the destination as text, and every hop this client resolves is
+	// written in that canonical form, so the seed has to carry it too
+	URL = canonicalSeedURL(URL)
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not parse root URL")
