@@ -24,7 +24,7 @@ jobs:
             
             // Get discussions created in the last week
             const discussions = await github.graphql(`
-              query($owner: String!, $repo: String!, $since: DateTime!) {
+              query($owner: String!, $repo: String!) {
                 repository(owner: $owner, name: $repo) {
                   discussions(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
                     nodes {
@@ -43,17 +43,21 @@ jobs:
               }
             `, {
               owner: context.repo.owner,
-              repo: context.repo.repo,
-              since: since
+              repo: context.repo.repo
             });
             
             // Get issues created in the last week
-            const issues = await github.rest.issues.listForRepo({
+            // "since" goes by the last update, and the endpoint also returns pull requests
+            const updatedIssues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               since: since,
-              state: 'all'
+              state: 'all',
+              per_page: 100
             });
+            const recentIssues = updatedIssues.filter(
+              i => !i.pull_request && new Date(i.created_at) >= oneWeekAgo
+            );
             
             // Filter discussions created in the last week
             const recentDiscussions = discussions.repository.discussions.nodes.filter(
@@ -64,8 +68,8 @@ jobs:
             console.log("=== Discussion-First Workflow Report ===");
             console.log(`Period: ${oneWeekAgo.toDateString()} - ${new Date().toDateString()}`);
             console.log(`Discussions Created: ${recentDiscussions.length}`);
-            console.log(`Issues Created: ${issues.data.length}`);
-            console.log(`Conversion Ratio: ${issues.data.length}/${recentDiscussions.length}`);
+            console.log(`Issues Created: ${recentIssues.length}`);
+            console.log(`Conversion Ratio: ${recentIssues.length}/${recentDiscussions.length}`);
             
             if (recentDiscussions.length > 0) {
               console.log("\nDiscussion Categories:");
@@ -76,9 +80,9 @@ jobs:
               console.log("No discussions this week");
             }
             
-            if (issues.data.length > 0) {
+            if (recentIssues.length > 0) {
               console.log("\nDirect Issues Created:");
-              issues.data.forEach(i => {
+              recentIssues.forEach(i => {
                 console.log(`- ${i.title} (${new Date(i.created_at).toDateString()})`);
               });
               console.log("\nWARNING: Direct issues were created - check workflow configuration");
