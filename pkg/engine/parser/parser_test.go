@@ -2177,3 +2177,36 @@ func TestAGetFormOnALegacyCharsetPageKeepsItsDestructiveGate(t *testing.T) {
 
 	require.Empty(t, bodyFormTagParser(nil, false)(resp), "the delete form was submitted on a shift_jis page")
 }
+
+// A GET submission replaces the action's query with the form's fields, so an
+// action query the submission discards says nothing about it: the harmless form
+// is still submitted, and a hidden field that carries the action is not.
+func TestAGetFormIsGatedOnWhatItSubmits(t *testing.T) {
+	page := `<html><body>
+	<form action="/logs?action=delete" method="GET"><input name="q" value="x"></form>
+	<form method="GET"><input type="hidden" name="action" value="delete"><button formaction="/account">Go</button></form>
+	</body></html>`
+
+	reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	resp := &navigation.Response{
+		Depth:        1,
+		RootHostname: "example.com",
+		Reader:       reader,
+		Resp:         &http.Response{Request: &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/"}}},
+	}
+
+	var submitted []string
+	for _, nr := range bodyFormTagParser(nil, false)(resp) {
+		submitted = append(submitted, nr.Method+" "+nr.URL)
+	}
+	require.Equal(t, []string{"GET http://example.com/logs?q=x"}, submitted)
+
+	// the button's formaction carries no action of its own, and the hidden field
+	// would: it is discovered as a URL rather than submitted
+	var formaction []string
+	for _, nr := range bodyButtonFormactionTagParser(true, nil, false)(resp) {
+		formaction = append(formaction, nr.Method+" "+nr.URL)
+	}
+	require.Equal(t, []string{"GET http://example.com/account"}, formaction)
+}
