@@ -215,7 +215,10 @@ func withDocumentBase(resp *navigation.Response) *navigation.Response {
 	httpResp.Request = resp.Resp.Request.WithContext(ctx)
 	parsed := *resp
 	parsed.Resp = &httpResp
-	parsed.Reader = withNoscriptContent(resp.Reader)
+	// the bytes of a script or stylesheet are not an HTML document
+	if !isScriptOrStyleResponse(resp) {
+		parsed.Reader = withNoscriptContent(resp.Reader)
+	}
 	return &parsed
 }
 
@@ -249,11 +252,38 @@ func withNoscriptContent(doc *goquery.Document) *goquery.Document {
 			return
 		}
 		for _, n := range nodes {
+			markNoscriptNode(n)
 			node.Parent.InsertBefore(n, node)
 		}
 		node.Parent.RemoveChild(node)
 	})
 	return expanded
+}
+
+// noscriptAttr marks the elements read out of a <noscript>, which a browser
+// with scripting on never builds
+const noscriptAttr = "data-katana-noscript"
+
+// markNoscriptNode marks n and the elements below it as read out of a noscript
+func markNoscriptNode(n *html.Node) {
+	if n.Type == html.ElementNode {
+		n.Attr = append(n.Attr, html.Attribute{Key: noscriptAttr})
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		markNoscriptNode(c)
+	}
+}
+
+// fromNoscriptOfOtherForm reports whether a form control was read out of a
+// noscript and does not belong to a form read out of one as well. It is not
+// part of the form around the noscript: a browser with scripting on never
+// builds it, so it changes neither the data set, the submitter nor the method.
+func fromNoscriptOfOtherForm(item *goquery.Selection) bool {
+	if _, ok := item.Attr(noscriptAttr); !ok {
+		return false
+	}
+	_, inForm := item.Closest("form").Attr(noscriptAttr)
+	return !inForm
 }
 
 // noscriptHasMarkup reports whether the parser kept the content of a
@@ -1024,7 +1054,7 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
 	add := func(item *goquery.Selection) {
-		if len(item.Nodes) == 0 || seen[item.Nodes[0]] {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
 		}
 		// submit/button/image/reset controls are only successful when
@@ -1058,6 +1088,9 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 // form owner at all, reported as nil.
 func formOwner(doc, item *goquery.Selection) *goquery.Selection {
 	var form *goquery.Selection
+	if fromNoscriptOfOtherForm(item) {
+		return nil
+	}
 	if id, ok := item.Attr("form"); ok {
 		if id != "" {
 			doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {

@@ -2199,6 +2199,8 @@ func TestParseResponseReadsNoscriptMarkup(t *testing.T) {
 	}
 	require.Equal(t, 1, visible, "links outside noscript are read once")
 	require.Zero(t, doc.Find("noscript a").Length(), "the caller's document is left as parsed")
+	require.Equal(t, 3, doc.Find("noscript").Length(), "the caller's document keeps its noscript elements")
+	require.Zero(t, doc.Find("[data-katana-noscript]").Length(), "the caller's document has no expanded element")
 }
 
 func TestParseResponseNoscriptContexts(t *testing.T) {
@@ -2226,6 +2228,52 @@ func TestParseResponseNoscriptContexts(t *testing.T) {
 		doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<body><noscript> </noscript><a href="/a">a</a></body>`))
 		require.NoError(t, err)
 		require.Same(t, doc, withNoscriptContent(doc))
+	})
+}
+
+func TestParseResponseNoscriptFormsAndScripts(t *testing.T) {
+	parse := func(t *testing.T, body, path, contentType string) []string {
+		t.Helper()
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+		require.NoError(t, err)
+		parsed, _ := urlutil.Parse("https://example.com" + path)
+		header := http.Header{}
+		header.Set("Content-Type", contentType)
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header}, Reader: doc}
+		var got []string
+		reqs := NewResponseParser().ParseResponse(resp)
+		// the forms are read with automatic form fill, as the engines do
+		withBase := withDocumentBase(resp)
+		reqs = append(reqs, bodyFormTagParser(nil, false)(withBase)...)
+		reqs = append(reqs, bodyButtonFormactionTagParser(true, nil, false)(withBase)...)
+		for _, req := range reqs {
+			got = append(got, req.Method+" "+req.URL)
+		}
+		return got
+	}
+
+	t.Run("controls read out of a noscript do not change the form around it", func(t *testing.T) {
+		got := parse(t, `<form action=/search><input type=hidden name=js value=1><noscript><input type=hidden name=js value=0><button name=op value=nojs formmethod=post>Go</button></noscript><button name=op value=search>Search</button></form>`, "/", "text/html")
+		require.Contains(t, got, "GET https://example.com/search?js=1&op=search")
+		for _, r := range got {
+			require.NotContains(t, r, "js=0", "a control of the noscript is not in the data set")
+			require.False(t, strings.HasPrefix(r, "POST https://example.com/search"), "the noscript button does not set the method: %v", got)
+		}
+	})
+	t.Run("links and whole forms in a noscript are still found", func(t *testing.T) {
+		got := parse(t, `<noscript><a href="/ns-link">x</a><form action="/ns-form"><input type=text name=q value=1><button>Go</button></form></noscript>`, "/", "text/html")
+		require.Contains(t, got, "GET https://example.com/ns-link")
+		found := false
+		for _, r := range got {
+			found = found || strings.HasPrefix(r, "GET https://example.com/ns-form")
+		}
+		require.True(t, found, "got %v", got)
+	})
+	t.Run("a script or stylesheet is not read for noscript markup", func(t *testing.T) {
+		body := `<noscript><a href="/never">x</a></noscript>`
+		require.Contains(t, parse(t, body, "/", "text/html"), "GET https://example.com/never")
+		require.NotContains(t, parse(t, body, "/app.js", "application/javascript"), "GET https://example.com/never")
+		require.NotContains(t, parse(t, body, "/site.css", "text/css"), "GET https://example.com/never")
 	})
 }
 
