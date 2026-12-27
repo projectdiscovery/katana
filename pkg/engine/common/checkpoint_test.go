@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/types"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/katana/pkg/utils/queue"
 	"github.com/stretchr/testify/require"
 )
@@ -180,12 +182,13 @@ func TestSetResumeStateMarksPendingRequestsFromEverySeedAsSeen(t *testing.T) {
 		}},
 	})
 
-	getReq := &navigation.Request{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1}
-	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(getReq)),
-		"another seed's pending GET is already seen before any seed starts")
-	postReq := &navigation.Request{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1}
-	require.True(t, shared.Options.UniqueFilter.HasURL(shared.uniqueKey(postReq)),
-		"another seed's pending POST is already seen under its method-prefixed key")
+	// a rediscovery from the seed that runs first queues neither again
+	qa := newTestQueue(t)
+	shared.Enqueue(qa,
+		&navigation.Request{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1, RootHostname: "a.example"},
+		&navigation.Request{Method: http.MethodPost, URL: "https://example.com/search", Body: "q=katana", Depth: 1, RootHostname: "a.example"},
+	)
+	require.Equal(t, 0, qa.Len(), "another seed's pending requests are not queued a second time")
 
 	// Seen is not completed, and the pending work is not discarded: the
 	// seed's restore still queues its requests unconditionally.
@@ -198,4 +201,67 @@ func TestSetResumeStateMarksPendingRequestsFromEverySeedAsSeen(t *testing.T) {
 	shared.restoreSeed(q, saved)
 	pending, _ := q.Snapshot()
 	require.Len(t, pending, 2, "pre-marking does not discard the pending requests")
+}
+
+// A seed the -exclude policy denies never starts and its pending requests
+// are never restored, so they must not be marked pending either: another
+// seed discovering the same URL on an allowed host has to be able to queue
+// it, or it is never fetched in this run.
+func TestSetResumeStateDoesNotMarkPendingOfExcludedSeed(t *testing.T) {
+	shared, _ := newTestShared(2)
+	shared.EnableCheckpoint()
+	shared.Options.NetworkPolicy = newExcludePolicy(t, `excluded\.test`)
+
+	shared.SetResumeState(map[string]*SeedState{
+		"https://excluded.test": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1},
+		}},
+		"https://a.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://a.example/page", Depth: 1},
+		}},
+	})
+
+	q := newTestQueue(t)
+	shared.Enqueue(q,
+		&navigation.Request{Method: http.MethodGet, URL: "https://example.com/shared", Depth: 1, RootHostname: "a.example"},
+		&navigation.Request{Method: http.MethodGet, URL: "https://a.example/page", Depth: 1, RootHostname: "a.example"},
+	)
+	require.Equal(t, 1, q.Len(), "only the excluded seed's pending URL can still be queued")
+	item := <-q.Pop()
+	require.Equal(t, "https://example.com/shared", item.(*navigation.Request).URL)
+}
+
+// With similarity filtering the dedupe key of a URL drifts as the path trie
+// promotes segments, so a pending request marked under the key it had when
+// the resume state was set is not recognised when another seed rediscovers
+// it later. The pending identity has to be stable across that drift.
+func TestPendingRequestSurvivesSimilarityKeyDrift(t *testing.T) {
+	shared, _ := newTestShared(2, func(o *types.Options) {
+		o.FilterSimilar = true
+		o.FilterSimilarThreshold = 1
+	})
+	shared.PathTrie = utils.NewPathTrie(1)
+	shared.EnableCheckpoint()
+
+	shared.SetResumeState(map[string]*SeedState{
+		"https://b.example": {Pending: []RequestState{
+			{Method: http.MethodGet, URL: "https://example.com/alpha/one", Depth: 1},
+			{Method: http.MethodGet, URL: "https://example.com/beta/two", Depth: 1},
+		}},
+	})
+
+	// seed A runs first and rediscovers the first pending URL, after the
+	// trie has promoted both path positions
+	q := newTestQueue(t)
+	shared.Enqueue(q, &navigation.Request{
+		Method: http.MethodGet, URL: "https://example.com/alpha/one", Depth: 1, RootHostname: "a.example",
+	})
+	require.Equal(t, 0, q.Len(), "a pending URL is not queued again after its similarity key drifts")
+
+	// and the restore still queues the pending work itself
+	saved := shared.takeResumeState("https://b.example")
+	require.NotNil(t, saved)
+	shared.restoreSeed(q, saved)
+	pending, _ := q.Snapshot()
+	require.Len(t, pending, 2, "the pending requests are still restored")
 }

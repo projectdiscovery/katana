@@ -161,6 +161,15 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// a request a resumed seed still has to make is already queued
+		// there: a rediscovery must not queue it again, whatever key the
+		// similarity fingerprint computes for it now. A custom-fields
+		// carrier still goes through, as it does for a seen URL, so the
+		// fields it carries are reported.
+		if len(nr.CustomFields) == 0 && s.isPending(nr) {
+			continue
+		}
+
 		reqUrl := s.uniqueKey(nr)
 
 		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
@@ -260,7 +269,18 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 // uniqueKey is the key a request is deduplicated by, after the query,
 // similarity, and method scoping rules are applied.
 func (s *Shared) uniqueKey(nr *navigation.Request) string {
-	if nr.RequestURL() == "" {
+	return s.dedupeKey(nr, true)
+}
+
+// stableKey is the dedupe key without the similarity fingerprint. The
+// fingerprint of a URL changes as the path trie promotes segments, so it
+// cannot identify a request across the whole run; the stable key can.
+func (s *Shared) stableKey(nr *navigation.Request) string {
+	return s.dedupeKey(nr, false)
+}
+
+func (s *Shared) dedupeKey(nr *navigation.Request, similar bool) string {
+	if nr.RequestURL() == "" || s.Options == nil {
 		return ""
 	}
 	// Normalize only the URL so query stripping and similarity fingerprinting
@@ -269,7 +289,7 @@ func (s *Shared) uniqueKey(nr *navigation.Request) string {
 	if s.Options.Options.IgnoreQueryParams {
 		reqUrl = utils.ReplaceAllQueryParam(reqUrl, "")
 	}
-	if s.Options.Options.FilterSimilar {
+	if similar && s.Options.Options.FilterSimilar {
 		reqUrl = utils.FingerprintURL(reqUrl, s.PathTrie)
 	}
 	if nr.Method != http.MethodGet {
@@ -285,6 +305,11 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 	}
 	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
 		if !utils.IsURL(extractedParentURL) {
+			continue
+		}
+
+		// a parent a resumed seed still has pending is fetched there
+		if s.isPending(&navigation.Request{Method: http.MethodGet, URL: extractedParentURL}) {
 			continue
 		}
 
