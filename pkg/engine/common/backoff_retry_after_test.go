@@ -17,9 +17,11 @@ func TestThrottleWaitsTheRetryAfterTheHostAskedFor(t *testing.T) {
 	// longer than the crawl's own first backoff, so the wait can only be the
 	// one the host asked for
 	asked := 3 * time.Second
+	// the deadline is set inside RecordThrottle, so the clock starts before it:
+	// time spent between the two would count against the host's wait
+	start := time.Now()
 	shared.RecordThrottle("example.com", http.StatusTooManyRequests, asked)
 
-	start := time.Now()
 	require.NoError(t, shared.ApplyBackoffContext(context.Background(), "example.com"))
 	waited := time.Since(start)
 	require.GreaterOrEqual(t, waited, asked, "the crawl waited less than the host asked for")

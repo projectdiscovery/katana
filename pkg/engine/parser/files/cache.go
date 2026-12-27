@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -31,6 +32,9 @@ type knownFile struct {
 	// truncated is true when the body was cut at the read limit, so the file is
 	// bigger than what is kept here
 	truncated bool
+	// limit is the size limit the body was read under: a waiter that needs more
+	// than this of the file reads it again
+	limit int
 }
 
 // size is what the entry costs the budget: the body and the headers it keeps,
@@ -127,6 +131,22 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-running.done:
+				// the caller that fetched was canceled, or kept less of the
+				// file than this one needs: neither is this caller's answer, so
+				// it asks for the file itself
+				canceled := running.err != nil && ctx.Err() == nil && errors.Is(running.err, context.Canceled)
+				tooShort := running.file != nil && running.file.truncated && running.file.limit < sizeLimit
+				if canceled || tooShort {
+					// the finished fetch is not this caller's answer, and the
+					// entry is only this caller's to clear: the seed that ran it
+					// has already removed its own
+					c.mu.Lock()
+					if c.inflight[rawURL] == running {
+						delete(c.inflight, rawURL)
+					}
+					c.mu.Unlock()
+					return c.fetch(ctx, client, hooks, limit, rawURL, sizeLimit)
+				}
 				return running.file, running.err
 			}
 		}
@@ -168,6 +188,7 @@ func (c *bodyCache) fetchOnce(ctx context.Context, client *retryablehttp.Client,
 		requestURL: resp.Request.URL,
 		status:     resp.StatusCode,
 		header:     resp.Header,
+		limit:      sizeLimit,
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		// one byte past the limit says whether the file is longer than what is
