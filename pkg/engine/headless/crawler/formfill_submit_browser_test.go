@@ -238,3 +238,19 @@ func TestFormFillTicksAChoiceThePageEnablesLate(t *testing.T) {
 	values, _ := site.submitted()
 	require.Equal(t, "yes", values.Get("terms"), "the checkbox the page enabled is ticked")
 }
+
+// A destructive submit control the page enables on input is judged by its label
+// once the fill enables it, so it is not clicked.
+func TestFormFillRefusesADestructiveButtonTheFillEnabled(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/account/settings" method="post">
+			<input type="text" name="email" oninput="document.getElementById('go').disabled = this.value === ''">
+			<button type="submit" id="go" disabled>Delete account</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	time.Sleep(time.Second)
+	_, hits := site.submitted()
+	require.Zero(t, hits, "a destructive control is not clicked once the fill enables it")
+}

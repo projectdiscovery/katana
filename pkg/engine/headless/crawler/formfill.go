@@ -191,6 +191,11 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	submitButton = nil
 	if submit, hasSubmit := c.pickSubmitControlWithin(submitCandidates, submitControlWait); hasSubmit {
 		submitButton = submit.element
+		// a control the fill enabled was not judged before the fill
+		if !c.options.AllowDestructiveActions && isDestructiveForm(form, submit.field) {
+			c.logger.Debug("Skipping form whose enabled submit control looks destructive", slog.String("xpath", form.XPath))
+			return nil
+		}
 	}
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
 		c.logger.Debug("Skipping form whose submit target changed to a destructive one", slog.String("xpath", form.XPath))
