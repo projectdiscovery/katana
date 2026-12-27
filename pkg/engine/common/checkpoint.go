@@ -104,6 +104,12 @@ type checkpointer struct {
 	// filter is shared by every seed, so they stay seen for the seeds that
 	// are still running.
 	finished map[string]struct{}
+	// pending holds the stable identities of the requests a resumed seed
+	// still has to make. The identity does not go through the similarity
+	// fingerprint, whose key for a URL changes as the path trie learns, so
+	// a rediscovery of a pending request is recognised however the trie
+	// has moved since the request was marked.
+	pending map[string]struct{}
 	// capture is held for reading while requests are enqueued and for writing
 	// while a checkpoint is taken, so a checkpoint never holds a URL as seen
 	// whose request it has not captured.
@@ -117,11 +123,22 @@ func (s *Shared) EnableCheckpoint() {
 		sessions: make(map[string]*checkpointSession),
 		byQueue:  make(map[*queue.Queue]*checkpointSession),
 		finished: make(map[string]struct{}),
+		pending:  make(map[string]struct{}),
 	}
 }
 
 // SetResumeState sets the seed states a resumed run continues from. A seed
 // without a state is crawled from the start.
+//
+// Every starting seed's pending requests are marked pending here, before any seed
+// starts: the unique filter is shared, and restoreSeed only runs when its
+// own seed starts, so without this a seed that runs first could fetch a URL
+// another seed still has pending and that seed would fetch it again when it
+// restored. The restore pushes stay unconditional, so marking a request
+// seen does not discard its pending work. This matters most for a
+// checkpoint written before POST dedupe keys carried their method, whose
+// visited lists are dropped on resume: the pending keys are the only record
+// left that those requests were already accepted.
 func (s *Shared) SetResumeState(states map[string]*SeedState) {
 	if s.checkpoint == nil {
 		return
@@ -129,6 +146,56 @@ func (s *Shared) SetResumeState(states map[string]*SeedState) {
 	s.checkpoint.mu.Lock()
 	s.checkpoint.resume = states
 	s.checkpoint.mu.Unlock()
+	for seed, state := range states {
+		if state == nil {
+			continue
+		}
+		// a seed the -exclude policy denies never starts, so its pending
+		// requests are not restored either: marking them seen would drop a
+		// discovery of the same URL from a seed that does run, and the URL
+		// would never be fetched in this run. The runner skips a seed when
+		// either the target as given or its host matches the policy, so the
+		// same two checks apply here.
+		if s.Options != nil && s.Options.NetworkPolicy != nil &&
+			(!s.Options.NetworkPolicy.Validate(seed) || !ValidateNetworkPolicy(s.Options.NetworkPolicy, seed)) {
+			continue
+		}
+		for _, r := range state.Pending {
+			s.markPending(r.request())
+		}
+	}
+}
+
+// markPending records the stable identity of a request a resumed seed still
+// has to make, so Enqueue drops a rediscovery of it instead of queueing it a
+// second time. The identity skips the similarity fingerprint: that key
+// drifts as the path trie promotes segments, so a key recorded before the
+// crawl starts may no longer be the key a later discovery computes.
+func (s *Shared) markPending(request *navigation.Request) {
+	if s.checkpoint == nil {
+		return
+	}
+	if key := s.stableKey(request); key != "" {
+		s.checkpoint.mu.Lock()
+		s.checkpoint.pending[key] = struct{}{}
+		s.checkpoint.mu.Unlock()
+	}
+}
+
+// isPending reports whether the request is one a resumed seed still has to
+// make, under the same stable identity markPending recorded.
+func (s *Shared) isPending(request *navigation.Request) bool {
+	if s.checkpoint == nil {
+		return false
+	}
+	key := s.stableKey(request)
+	if key == "" {
+		return false
+	}
+	s.checkpoint.mu.Lock()
+	defer s.checkpoint.mu.Unlock()
+	_, ok := s.checkpoint.pending[key]
+	return ok
 }
 
 // takeResumeState returns and clears the resume state of a seed.
@@ -365,7 +432,11 @@ func (s *Shared) Checkpoint() map[string]*SeedState {
 
 // restoreSeed continues a crawl from a checkpoint: it marks the visited URLs
 // as seen and queues the pending requests, without going through Enqueue so
-// they are not filtered a second time.
+// they are not filtered a second time. A pending request is marked seen too:
+// its key used to ride along in the visited list, but a checkpoint written
+// before POST dedupe keys carried their method has that list dropped on
+// resume, and without the mark a link discovered by the resumed crawl would
+// queue the pending request a second time.
 func (s *Shared) restoreSeed(q *queue.Queue, state *SeedState) {
 	for _, url := range state.Visited {
 		s.Options.UniqueFilter.UniqueURL(url)
@@ -373,6 +444,11 @@ func (s *Shared) restoreSeed(q *queue.Queue, state *SeedState) {
 	}
 	for _, r := range state.Pending {
 		request := r.request()
+		s.markPending(request)
+		if key := s.uniqueKey(request); key != "" {
+			s.Options.UniqueFilter.UniqueURL(key)
+			s.markVisited(q, key)
+		}
 		q.Push(request, s.priority(request))
 	}
 }

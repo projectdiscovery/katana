@@ -42,21 +42,21 @@ var labelWords = []string{
 // "loschen" here.
 var translatedActionWords = []string{
 	// German
-	`loschen`, `entfernen`, `stornieren`, `kundigen`, `abmelden`,
+	`loschen`, `loeschen`, `stornieren`, `kundigen`, `abmelden`,
 	// French
-	`supprimer`, `effacer`, `annuler`, `resilier`, `deconnecter`,
+	`supprimer`, `effacer`, `annuler`, `resilier`, `deconnecter`, `deconnexion`,
 	// Spanish
 	`eliminar`, `borrar`, `cancelar`, `anular`, `cerrar sesion`, `salir`,
 	// Portuguese
-	`excluir`, `apagar`, `remover`, `encerrar sessao`, `sair`,
+	`excluir`, `apagar`, `encerrar sessao`,
 	// Italian
-	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
+	`eliminare`, `elimina`, `cancellare`, `cancella`, `annullare`, `disconnettersi`, `disconnetti`, `esci`,
 	// Dutch
 	`verwijderen`, `annuleren`, `opzeggen`, `uitloggen`,
 	// Polish
-	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
+	`usun`, `usunac`, `skasowac`, `skasuj`, `anulowac`, `wyloguj`,
 	// Turkish
-	`kaldir`, `iptal`, `cikis`, `sil`,
+	`kaldir`, `iptal`, `cikis`,
 	// Russian
 	`удалить`, `стереть`, `отменить`, `выйти`, `отписаться`,
 }
@@ -65,27 +65,14 @@ var translatedActionWords = []string{
 // They name a payment or a removal, which a url path may carry as prose, so
 // they judge a label and an identifier but not the path of a link.
 var translatedLabelWords = []string{
-	`kaufen`, `bezahlen`, `abbrechen`, `kundigen`,
+	`kaufen`, `bezahlen`, `abbrechen`, `kundigen`, `entfernen`,
 	`acheter`, `payer`,
-	`comprar`, `pagar`,
-	`acquistare`, `pagare`,
+	`comprar`, `pagar`, `remover`,
+	`acquistare`, `acquista`, `pagare`, `paga`,
 	`kopen`, `betalen`,
-	`kupic`, `zaplacic`,
+	`kupic`, `kup`, `zaplacic`, `zaplac`,
 	`satin al`,
 	`купить`, `оплатить`,
-}
-
-// shortActionWords are the action words a page also writes as prose: a Turkish
-// policy page carries "iptal" in a compound, so the word names the action only
-// where a path segment is the word itself.
-var shortActionWords = []string{
-	`iptal`, `cikis`, `sil`,
-}
-
-// proseSuffixes are the words that turn a joined-script label into a document
-// about the action rather than the action: 购买指南 is a buying guide.
-var proseSuffixes = []string{
-	`指南`, `说明`, `説明`, `政策`, `条款`, `規約`,
 }
 
 // diacriticWords are the words whose diacritic carries their meaning, so they
@@ -93,6 +80,14 @@ var proseSuffixes = []string{
 // "ode", and folding one onto the other would skip every "Ode to Joy" control.
 var diacriticWords = []string{
 	`öde`, `ödeme`,
+}
+
+// unfoldedActionWords are short action words whose folded form is a word of
+// another language, so they are matched on the text as written: Turkish "şair"
+// (poet) folds to Portuguese "sair" (log out), and Polish "sił" (forces) folds
+// to Turkish "sil" (delete).
+var unfoldedActionWords = []string{
+	`sair`, `sil`,
 }
 
 // joinedActionWords are the words of an irreversible action in a script
@@ -126,6 +121,7 @@ var actionParams = map[string]struct{}{
 // action itself.
 var falseValues = map[string]struct{}{
 	"0": {}, "false": {}, "no": {}, "off": {}, "none": {}, "null": {},
+	"n": {}, "f": {},
 }
 
 // trueValues are the parameter values that switch a label-only action on. A
@@ -141,9 +137,9 @@ func wordsPattern(groups ...[]string) *regexp.Regexp {
 	for _, group := range groups {
 		words = append(words, group...)
 	}
-	// a script written without spaces has no separator around a word of another
-	// script, so a change of script counts as a boundary too: "Delete账户" is the
-	// delete control of a page whose chrome is in Chinese
+	// A script written without spaces has no separator around a word of another
+	// script, so a change of script counts as a boundary too: "Delete账户" is
+	// the delete control of a page whose chrome is in Chinese.
 	boundary := `[^\p{L}\p{N}_]|[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]|\x{30FC}`
 	return regexp.MustCompile(`(?:^|` + boundary + `)(?:` + strings.Join(words, `|`) + `)(?:` + boundary + `|$)`)
 }
@@ -152,16 +148,24 @@ var (
 	// actionPattern matches the words of an irreversible action wherever they
 	// appear, in a label, an identifier or the path of a url.
 	actionPattern = wordsPattern(actionWords, translatedActionWords)
-	// labelPattern matches the words that also name an ordinary path or filter.
-	labelPattern = wordsPattern(labelWords, translatedLabelWords)
 	// words matches labels, ids and names.
 	words = wordsPattern(actionWords, translatedActionWords, labelWords, translatedLabelWords)
-	// pathWords matches the path of a url. The short words are left out: a path
-	// carries prose, and they name the action only where a segment is the word
-	// itself, which hasShortActionSegment reads.
-	pathWords = wordsPattern(actionWords, withoutShortActionWords(translatedActionWords))
+	// pathWords matches the path of a url.
+	pathWords = actionPattern
 	// diacriticPattern matches the words whose diacritic carries the meaning.
+	// They name a payment, so they judge a label the way the label words do.
 	diacriticPattern = wordsPattern(diacriticWords)
+	// unfoldedActionPattern matches the action words that are only the action
+	// as written, before the folding.
+	unfoldedActionPattern = wordsPattern(unfoldedActionWords)
+	// wholeLabelPattern matches a parameter name that is the payment or removal
+	// it names, so a name that only carries the word inside it stays a filter.
+	wholeLabelPattern = regexp.MustCompile(`^(?:` + strings.Join(append(append(append([]string{}, labelWords...), translatedLabelWords...), diacriticWords...), `|`) + `)$`)
+	// wholeActionPattern matches a parameter name that is the action itself. A
+	// name that carries the word inside it, such as "send_date" or
+	// "post_logout_redirect_uri", is what the parameter filters on, the same
+	// way a name outside actionParams is.
+	wholeActionPattern = regexp.MustCompile(`^(?:` + strings.Join(append(append([]string{}, actionWords...), translatedActionWords...), `|`) + `)$`)
 )
 
 // targetSegments are path segments that, as a whole, name a payment or purchase
@@ -206,16 +210,46 @@ func Label(s string) bool {
 	if s == "" {
 		return false
 	}
-	if diacriticPattern.MatchString(normalizeUnfolded(s, false)) {
+	if isASCII(s) {
+		// nothing to compose, fold or join: one lower-casing pass is the whole
+		// of what normalize does to an ASCII label
+		ascii := normalizeASCII(s, false)
+		return words.MatchString(ascii) || unfoldedActionPattern.MatchString(ascii)
+	}
+	unfolded := normalizeUnfolded(s, false)
+	if diacriticPattern.MatchString(unfolded) || unfoldedActionPattern.MatchString(unfolded) {
 		return true
 	}
-	if words.MatchString(normalize(s, false)) || hasJoinedWord(s, joinedActionWords) {
+	if words.MatchString(normalize(s, false)) {
 		return true
 	}
-	// a label that names the action as part of a document about it is prose:
-	// 购买指南 is a buying guide, 取消订单 is the order the button cancels
-	if hasJoinedWord(s, joinedLabelWords) {
-		return !hasProseSuffix(s)
+	// a status label says what happened to a thing, not what a control does:
+	// 已删除 is "deleted", 未删除 is "not deleted", 削除済み is "already deleted"
+	if hasJoinedWord(s, joinedActionWords, joinedLabelWords) {
+		return hasUnmarkedWord(s, joinedActionWords, joinedLabelWords)
+	}
+	return false
+}
+
+// hasUnmarkedWord reports whether a word of the groups stands in s without a
+// status marker touching it: 已 or 未 right before it, 済 right after it.
+// 删除已选 is still a delete, the marker is not beside the word.
+func hasUnmarkedWord(s string, groups ...[]string) bool {
+	for _, group := range groups {
+		for _, word := range group {
+			for i := 0; i < len(s); {
+				j := strings.Index(s[i:], word)
+				if j < 0 {
+					break
+				}
+				start, end := i+j, i+j+len(word)
+				before, after := s[:start], s[end:]
+				if !strings.HasSuffix(before, "已") && !strings.HasSuffix(before, "未") && !strings.HasPrefix(after, "済") {
+					return true
+				}
+				i = end
+			}
+		}
 	}
 	return false
 }
@@ -226,10 +260,40 @@ func Identifier(s string) bool {
 	if s == "" {
 		return false
 	}
-	if diacriticPattern.MatchString(normalizeUnfolded(s, true)) {
+	if isASCII(s) {
+		ascii := normalizeASCII(s, true)
+		return words.MatchString(ascii) || unfoldedActionPattern.MatchString(ascii)
+	}
+	unfolded := normalizeUnfolded(s, true)
+	if diacriticPattern.MatchString(unfolded) || unfoldedActionPattern.MatchString(unfolded) {
 		return true
 	}
 	return words.MatchString(normalize(s, true)) || hasJoinedWord(s, joinedActionWords, joinedLabelWords)
+}
+
+// splitTarget splits a target into the path, the query and the fragment the
+// rules read apart. A value url.Parse rejects, such as one carrying a broken
+// escape, is split the same way rather than read whole as a path: its query
+// is a query there too, and a word inside it says nothing about the path.
+func splitTarget(raw string) (path, query, fragment string) {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Path, u.RawQuery, u.Fragment
+	}
+	rest := raw
+	if i := strings.IndexByte(rest, '#'); i >= 0 {
+		fragment = rest[i+1:]
+		rest = rest[:i]
+	}
+	if i := strings.IndexByte(rest, '?'); i >= 0 {
+		query = rest[i+1:]
+		rest = rest[:i]
+	}
+	// the url did not parse, but its path may still be escaped: an escaped
+	// action word is the action it names, as it is when the url does parse
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
+	return rest, query, fragment
 }
 
 // URL reports whether a link or form target names a destructive action, such
@@ -238,18 +302,9 @@ func URL(raw string) bool {
 	if raw == "" {
 		return false
 	}
-	path := raw
-	query := ""
-	fragment := ""
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-		query = u.RawQuery
-		// the fragment stays escaped until its route and its query are apart:
-		// an encoded "&" in a search value is not a parameter separator
-		fragment = u.EscapedFragment()
-	}
-	if pathWords.MatchString(normalize(path, true)) || hasJoinedWord(path, joinedActionWords) ||
-		hasShortActionSegment(path) {
+	path, query, fragment := splitTarget(raw)
+	if pathWords.MatchString(normalize(path, true)) || unfoldedActionPattern.MatchString(normalizeUnfolded(path, true)) ||
+		hasJoinedWord(path, joinedActionWords) {
 		return true
 	}
 	return queryNamesAction(query) || fragmentNamesAction(fragment)
@@ -264,10 +319,7 @@ func Target(raw string) bool {
 	if URL(raw) {
 		return true
 	}
-	path := raw
-	if u, err := url.Parse(raw); err == nil {
-		path = u.Path
-	}
+	path, _, _ := splitTarget(raw)
 	// the segment keeps its case here: normalize lower-cases it and splits
 	// camelCase, which lowercasing the path first would lose
 	for _, segment := range strings.Split(path, "/") {
@@ -293,23 +345,23 @@ func queryNamesAction(query string) bool {
 		if pair == "" {
 			continue
 		}
-		name, value, _ := strings.Cut(pair, "=")
-		if decoded, err := url.QueryUnescape(name); err == nil {
-			name = decoded
-		} else {
-			// an undecodable name is still the name it was written as: an empty
-			// one would read as the action switched on
+		name, value, hasValue := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(name)
+		if err != nil {
 			name = strings.ReplaceAll(name, "+", " ")
 		}
-		if decoded, err := url.QueryUnescape(value); err == nil {
+		if decoded, decodeErr := url.QueryUnescape(value); decodeErr == nil {
 			value = decoded
 		} else {
+			// an undecodable value is still the value it was written as: an
+			// empty one would read as the action switched on
 			value = strings.ReplaceAll(value, "+", " ")
 		}
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if actionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) {
+		if wholeActionPattern.MatchString(foldedName) || unfoldedActionPattern.MatchString(normalizeUnfolded(name, true)) ||
+			hasJoinedWord(name, joinedActionWords) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
 			}
@@ -317,9 +369,12 @@ func queryNamesAction(query string) bool {
 		}
 		// a parameter named after a payment or a removal is a field of an
 		// ordinary listing until its value says the action is on
-		if labelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
-			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
-			if _, on := trueValues[strings.ToLower(strings.TrimSpace(value))]; on {
+		if wholeLabelPattern.MatchString(foldedName) || hasJoinedWord(name, joinedLabelWords) ||
+			wholeLabelPattern.MatchString(normalizeUnfolded(name, true)) {
+			// "?pay" names the payment, and "?checkout=" is the empty filter of
+			// a search form: a value that is there and empty is not the action
+			trimmed := strings.ToLower(strings.TrimSpace(value))
+			if _, on := trueValues[trimmed]; on && (!hasValue || trimmed != "") {
 				return true
 			}
 			continue
@@ -342,6 +397,9 @@ func valueNamesAction(value string) bool {
 	if value == "" {
 		return false
 	}
+	if isASCII(value) {
+		return words.MatchString(normalizeASCII(value, true))
+	}
 	if diacriticPattern.MatchString(normalizeUnfolded(value, true)) {
 		return true
 	}
@@ -362,73 +420,32 @@ func fragmentNamesAction(fragment string) bool {
 		return false
 	}
 	route, query, routed := strings.Cut(fragment, "?")
-	// the route is a path, so it is decoded the way a path is; the query is
-	// decoded by the parameter reader, one parameter at a time
-	if decoded, err := url.PathUnescape(route); err == nil {
-		route = decoded
-	}
 	if routed {
 		if queryNamesAction(query) {
 			return true
 		}
-	} else if strings.Contains(fragment, "=") {
-		return queryNamesAction(fragment)
+	} else if i := strings.IndexByte(fragment, '='); i >= 0 {
+		// parameters without a route query: the part before the first one is
+		// still the route the page resolves client side. A parameter whose value
+		// says the action is off is a field of a listing, but the route it hangs
+		// off is not a field, and a route that names an action is destructive
+		// whatever the parameters say.
+		if queryNamesAction(fragment) {
+			return true
+		}
+		route = fragment[:i]
 	}
-	// a route starts at the root of the page: a bare word fragment is an anchor
-	// in the document, not a path the page resolves
-	if route != "" && !strings.HasPrefix(route, "/") {
+	// a route starts at the root of the page, as a hash router writes it: a bare
+	// word fragment is an anchor in the document, not a path the page resolves
+	if route != "" && !strings.HasPrefix(route, "/") && !strings.HasPrefix(route, "!") {
 		return false
 	}
-	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords) ||
-		hasShortActionSegment(route)
+	return pathWords.MatchString(normalize(route, true)) || hasJoinedWord(route, joinedActionWords)
 }
 
 // hasJoinedWord reports whether s carries one of the words of a script that is
 // written without spaces between them. A boundary rule cannot find them, so
 // they are matched as substrings.
-// withoutShortActionWords returns the words that are not the short ones a page
-// also writes as prose.
-func withoutShortActionWords(words []string) []string {
-	kept := make([]string, 0, len(words))
-	for _, word := range words {
-		short := false
-		for _, skip := range shortActionWords {
-			if word == skip {
-				short = true
-				break
-			}
-		}
-		if !short {
-			kept = append(kept, word)
-		}
-	}
-	return kept
-}
-
-// hasShortActionSegment reports whether one segment of a path is a short action
-// word: /users/sil/42 deletes a user, /iptal-politikasi is a policy page.
-func hasShortActionSegment(path string) bool {
-	for _, segment := range strings.Split(path, "/") {
-		for _, word := range shortActionWords {
-			if strings.EqualFold(segment, word) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// hasProseSuffix reports whether a joined-script label ends in a word that makes
-// it a document about the action rather than the action.
-func hasProseSuffix(s string) bool {
-	for _, suffix := range proseSuffixes {
-		if strings.HasSuffix(s, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
 func hasJoinedWord(s string, groups ...[]string) bool {
 	for _, group := range groups {
 		for _, word := range group {
@@ -473,6 +490,53 @@ func lower(r rune) rune {
 		return folded
 	}
 	return lowered
+}
+
+// isASCII reports whether s holds only ASCII bytes, which need no composing
+// and no folding: the fast path of a guard that runs on every element of every
+// page.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeASCII is normalize for an ASCII string: lower-case, the separators
+// as spaces, and the camelCase split. Runs of spaces are left as they are,
+// since a match does not depend on them and collapsing them costs another pass
+// over the string.
+func normalizeASCII(s string, camel bool) string {
+	b := make([]byte, 0, len(s)+8)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' ||
+			c == '_' || c == '-' || c == '.' || c == '/':
+			b = appendSpace(b)
+		case c >= 'A' && c <= 'Z':
+			// a lower-case letter followed by an upper-case one starts a word
+			if camel && i > 0 && s[i-1] >= 'a' && s[i-1] <= 'z' {
+				b = appendSpace(b)
+			}
+			b = append(b, c+('a'-'A'))
+		default:
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+// appendSpace writes one space, and none when the string already ends with one
+// or is still empty: normalize collapses runs of spaces and drops the ones
+// around the string, and a phrase in the tables expects exactly one.
+func appendSpace(b []byte) []byte {
+	if len(b) == 0 || b[len(b)-1] == ' ' {
+		return b
+	}
+	return append(b, ' ')
 }
 
 // normalize lower-cases s, folds the diacritics of the Latin alphabets, and

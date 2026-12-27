@@ -354,11 +354,11 @@ func TestBodyParsers(t *testing.T) {
 			}
 			return got
 		}
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"}},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","":""}}</script><script type="importmap">not json</script>`))
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","bad":42,"huge":1e400,"lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"},"/bad/":7},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","/assets/bad.js":5,"":""}}</script><script type="importmap">not json</script>`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js", "https://security-crawl-maze.app/assets/chunk-a1b2.js"}, urls(bodyImportMapParser(resp)))
 
-		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing",""]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"urls":42},3,{"source":"list","urls":["/next",3,"pricing",""],"extra":1e400}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
@@ -412,15 +412,8 @@ func TestBodyParsers(t *testing.T) {
 			navigationRequests := bodyIframeTagParser(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/src.found", navigationRequests[0].URL, "could not get correct url")
 		})
-		t.Run("srcdoc", func(t *testing.T) {
-			//var gotURL string
-			//documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<iframe srcdoc=\"<img src=/test/html/body/iframe/srcdoc.found>\"></iframe>"))
-			//resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			//bodyIframeTagParser(resp, func(resp navigation.Request) {
-			//	gotURL = resp.URL
-			//})
-			//require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/srcdoc.found", gotURL, "could not get correct url")
-		})
+		// the srcdoc attribute holds a document of its own, which ParseResponse
+		// reads; TestParseSrcDocDocument covers it
 	})
 	t.Run("input", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input type=\"image\" src=\"/test/html/body/input/src.found\" name=\"test\" value=\"test\">"))
@@ -808,6 +801,21 @@ func TestNextBuildManifestParser(t *testing.T) {
 		got := urls(nextBuildManifestParser(manifest("https://example.com/docs/_next/static/b1d/_buildManifest.js")))
 		require.Contains(t, got, "https://example.com/docs/admin")
 		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
+	})
+
+	t.Run("basePath rewrites already carry it", func(t *testing.T) {
+		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],"/plain":["static/chunks/pages/plain-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
+		parsed, _ := urlutil.Parse("https://example.com/docs/_next/static/b1d/_buildManifest.js")
+		got := urls(nextBuildManifestParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: rewriteBody}))
+		require.Subset(t, got, []string{
+			"https://example.com/docs/about",
+			"https://example.com/docs/plain",
+			"https://example.com/docs/alias",
+			"https://example.com/docs/target",
+			"https://example.com/outside",
+			"https://example.com/plain",
+		}, "a basePath: false rewrite is outside the basePath")
+		require.NotContains(t, got, "https://example.com/docs/docs/alias")
 	})
 
 	t.Run("relative assetPrefix keeps routes at the root", func(t *testing.T) {
@@ -1513,6 +1521,12 @@ func TestFormMethodHandling(t *testing.T) {
 		require.Equal(t, http.MethodGet, navigationRequests[0].Method, "invalid form methods must default to GET")
 		require.Equal(t, "https://security-crawl-maze.app/test/invalid-method.found?test1=test", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("a get form whose field names a destructive action is not submitted", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="/account" method="GET"><input type="hidden" name="action" value="delete"></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Empty(t, navigationRequests, "a get form that carries the action in a field must not be submitted")
+	})
 	t.Run("get with multipart enctype still encodes fields in the query", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<form action=\"/test/get-multipart.found\" method=\"GET\" enctype=\"multipart/form-data\"><input type=\"text\" name=\"test1\" value=\"test\"></form>"))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
@@ -1853,11 +1867,14 @@ func TestBodyParsersResolveAgainstBaseHref(t *testing.T) {
 		"javascript base":          {`<base href="javascript:void(0)">`, "app.js", "https://example.com/dir/app.js"},
 		"data base":                {`<base href="data:text/html,x">`, "app.js", "https://example.com/dir/app.js"},
 		"mailto base":              {`<base href="mailto:a@b.c">`, "app.js", "https://example.com/dir/app.js"},
-		"hostless base":            {`<base href="https:///path/">`, "app.js", "https://example.com/dir/app.js"},
-		"port-only base":           {`<base href="https://:443/">`, "app.js", "https://example.com/dir/app.js"},
-		"unusable first base":      {`<base href="javascript:void(0)"><base href="https://cdn.example.com/assets/">`, "app.js", "https://example.com/dir/app.js"},
-		"base without href first":  {`<base target="_top"><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
-		"template base skipped":    {`<template><base href="https://inert.example.com/"></template><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		// a browser reads a run of slashes after a scheme as the two that name a
+		// host, so this base names the host path; the port-only base below is the
+		// one with no host to use
+		"base naming a host with extra slashes": {`<base href="https:///path/">`, "app.js", "https://path/app.js"},
+		"port-only base":                        {`<base href="https://:443/">`, "app.js", "https://example.com/dir/app.js"},
+		"unusable first base":                   {`<base href="javascript:void(0)"><base href="https://cdn.example.com/assets/">`, "app.js", "https://example.com/dir/app.js"},
+		"base without href first":               {`<base target="_top"><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
+		"template base skipped":                 {`<template><base href="https://inert.example.com/"></template><base href="https://cdn.example.com/assets/">`, "app.js", "https://cdn.example.com/assets/app.js"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -2176,4 +2193,58 @@ func TestFormSubmissionCharset(t *testing.T) {
 		req := submit(t, "gbk", `<form action="/search" method="POST" enctype="text/plain"><input type="text" name="q" value="中文"></form>`)
 		require.Equal(t, "q=\xD6\xD0\xCE\xC4\r\n", req.Body, "a text/plain body carries the value in the charset of the page")
 	})
+}
+
+// The destructive gate reads the URL that is submitted before the page's
+// charset is applied to it: the detector reads UTF-8, and a legacy-charset page
+// would hand it bytes it cannot decode, so a hidden action=削除 would pass.
+func TestAGetFormOnALegacyCharsetPageKeepsItsDestructiveGate(t *testing.T) {
+	page := `<html><body>
+	<form action="/account" method="GET"><input type="hidden" name="action" value="削除"></form>
+	</body></html>`
+
+	reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	resp := &navigation.Response{
+		Depth:        1,
+		RootHostname: "example.com",
+		Reader:       reader,
+		Charset:      "shift_jis",
+		Resp:         &http.Response{Request: &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/"}}},
+	}
+
+	require.Empty(t, bodyFormTagParser(nil, false)(resp), "the delete form was submitted on a shift_jis page")
+}
+
+// A GET submission replaces the action's query with the form's fields, so an
+// action query the submission discards says nothing about it: the harmless form
+// is still submitted, and a hidden field that carries the action is not.
+func TestAGetFormIsGatedOnWhatItSubmits(t *testing.T) {
+	page := `<html><body>
+	<form action="/logs?action=delete" method="GET"><input name="q" value="x"></form>
+	<form method="GET"><input type="hidden" name="action" value="delete"><button formaction="/account">Go</button></form>
+	</body></html>`
+
+	reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	resp := &navigation.Response{
+		Depth:        1,
+		RootHostname: "example.com",
+		Reader:       reader,
+		Resp:         &http.Response{Request: &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/"}}},
+	}
+
+	var submitted []string
+	for _, nr := range bodyFormTagParser(nil, false)(resp) {
+		submitted = append(submitted, nr.Method+" "+nr.URL)
+	}
+	require.Equal(t, []string{"GET http://example.com/logs?q=x"}, submitted)
+
+	// the button's formaction carries no action of its own, and the hidden field
+	// would: it is discovered as a URL rather than submitted
+	var formaction []string
+	for _, nr := range bodyButtonFormactionTagParser(true, nil, false)(resp) {
+		formaction = append(formaction, nr.Method+" "+nr.URL)
+	}
+	require.Equal(t, []string{"GET http://example.com/account"}, formaction)
 }

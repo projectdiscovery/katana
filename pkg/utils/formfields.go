@@ -40,11 +40,94 @@ func formActionBase(document *goquery.Document) (*url.URL, bool) {
 	return base, true
 }
 
+// controlIsDisabled reports whether a form control is disabled, either by its
+// own attribute or by a disabled fieldset it sits in. A control inside the
+// first <legend> of a disabled fieldset stays enabled, as it does in a browser.
+func controlIsDisabled(control *goquery.Selection) bool {
+	if _, ok := control.Attr("disabled"); ok {
+		return true
+	}
+	disabled := false
+	// A control inside a declarative shadow root is not a descendant of the
+	// elements outside that root, so a disabled fieldset around the host does not
+	// disable it. The walk stops at the nearest shadow-root template, and a
+	// fieldset inside that root is still read.
+	control.ParentsFiltered("fieldset[disabled], template[shadowrootmode]").EachWithBreak(func(_ int, ancestor *goquery.Selection) bool {
+		if ancestor.Get(0).Data == "template" {
+			return false
+		}
+		legend := ancestor.ChildrenFiltered("legend").First()
+		if legend.Length() > 0 && control.Parents().FilterSelection(legend).Length() > 0 {
+			return true
+		}
+		disabled = true
+		return false
+	})
+	return disabled
+}
+
+// inInertTemplate reports whether s sits inside a template whose contents are
+// never rendered. A template with shadowrootmode is a declarative shadow root:
+// it is attached to the element that holds it, so a form inside it is a real
+// form, while a plain template is inert until script clones it out.
+func inInertTemplate(s *goquery.Selection) bool {
+	inert := false
+	s.ParentsFiltered("template").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		if _, ok := template.Attr("shadowrootmode"); ok {
+			return true
+		}
+		inert = true
+		return false
+	})
+	return inert
+}
+
+// inShadowRootBetween reports whether control sits inside a declarative shadow
+// root nested in form. The browser keeps that tree separate from the form, so the
+// control has no form owner and is not sent; a form that is itself inside a
+// shadow root keeps its own controls.
+func inShadowRootBetween(control, form *goquery.Selection) bool {
+	found := false
+	control.ParentsFiltered("template[shadowrootmode]").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		if template.Parents().FilterSelection(form).Length() > 0 {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// controlIsSubmittable reports whether a form sends a control on submit. A
+// disabled control and a control inside an inert template are never sent, and
+// neither is a button or reset input, which submit nothing on their own.
+func controlIsSubmittable(control *goquery.Selection) bool {
+	if inInertTemplate(control) {
+		return false
+	}
+	if controlIsDisabled(control) {
+		return false
+	}
+	if control.Get(0).Data == "input" {
+		switch strings.ToLower(control.AttrOr("type", "text")) {
+		case "button", "reset":
+			return false
+		}
+	}
+	return true
+}
+
 // parses form, input, textarea & select elements
 func ParseFormFields(document *goquery.Document) []navigation.Form {
 	var forms []navigation.Form
 
 	document.Find("form").Each(func(i int, formElem *goquery.Selection) {
+		// a form inside a template is inert until script clones it out, unless
+		// the template is a declarative shadow root
+		if inInertTemplate(formElem) {
+			return
+		}
+
 		form := navigation.Form{}
 
 		action, _ := formElem.Attr("action")
@@ -105,8 +188,15 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 		form.Enctype = enctype
 
 		formElem.Find("input, textarea, select").Each(func(i int, inputElem *goquery.Selection) {
+			// a control in a shadow root nested in this form is in a separate
+			// tree with no form owner, so the browser never sends it
+			if inShadowRootBetween(inputElem, formElem) {
+				return
+			}
 			name, ok := inputElem.Attr("name")
-			if !ok {
+			// a control without a name sends nothing the server can address, and a
+			// name="" is not a parameter either
+			if !ok || name == "" || !controlIsSubmittable(inputElem) {
 				return
 			}
 
