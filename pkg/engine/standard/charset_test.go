@@ -1,6 +1,8 @@
 package standard
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"math"
@@ -534,4 +536,47 @@ func TestCrawlHonoursTheFormAcceptCharset(t *testing.T) {
 		"a form that names UTF-8 submits UTF-8, whatever the page declares")
 	require.Contains(t, urls, strings.ToLower(srv.URL+"/page?q=%D6%D0%CE%C4"),
 		"a form that names no charset submits the charset of the page")
+}
+
+// A redirect hop is parsed like any page, so the references it carries are read
+// in the charset it declares and the hop records that charset, as the main path
+// does. A link written in GBK bytes and taken as UTF-8 is a different URL.
+func TestCrawlReadsTheReferencesOfARedirectHopWithItsCharset(t *testing.T) {
+	hopPage := `<html><body><a href="/` + "\xd6\xd0\xce\xc4" + `">next</a></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			var compressed bytes.Buffer
+			zw := gzip.NewWriter(&compressed)
+			_, _ = zw.Write([]byte(hopPage))
+			_ = zw.Close()
+			w.Header().Set("Content-Type", "text/html; charset=gbk")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Location", "/after")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write(compressed.Bytes())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html></html>")
+	}))
+	t.Cleanup(srv.Close)
+
+	var (
+		mu   sync.Mutex
+		urls []string
+	)
+	crawler := newCharsetCrawler(t, func(r output.Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		urls = append(urls, r.Request.URL)
+	})
+	require.NoError(t, crawler.Crawl(srv.URL))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Contains(t, urls, srv.URL+"/%E4%B8%AD%E6%96%87",
+		"the path a browser reads from the redirect hop")
+	for _, u := range urls {
+		require.NotContains(t, u, "%D6%D0", "the GBK bytes of the hop's link are not a URL")
+	}
 }

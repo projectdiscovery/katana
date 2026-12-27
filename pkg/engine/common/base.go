@@ -1,7 +1,6 @@
 package common
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -954,7 +953,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		if int64(len(body)) == int64(s.Options.Options.BodyReadSize) {
 			body = utils.TrimCappedBody(body, resp.Header.Get("Content-Type"))
 		}
-		reader, _ := goquery.NewDocumentFromReader(bytes.NewReader(body))
+		// the hop is parsed like any page, so its references are read in the
+		// charset it declares, as the main path reads them: a link written in
+		// another charset is a different URL if its bytes are taken as UTF-8
+		contentType := resp.Header.Get("Content-Type")
+		wireText := string(body)
+		textBody := utils.DecodeTextBody(wireText, contentType)
+		reader, _ := goquery.NewDocumentFromReader(strings.NewReader(textBody))
 		var technologyKeys []string
 		if s.Options.Wappalyzer != nil {
 			technologies := s.Options.Wappalyzer.Fingerprint(resp.Header, body)
@@ -964,12 +969,13 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 			Depth:         depth + 1,
 			RootHostname:  hostname,
 			Resp:          resp,
-			Body:          string(body),
+			Body:          textBody,
+			Charset:       utils.TextBodyCharset(wireText, contentType),
 			Reader:        reader,
 			Technologies:  technologyKeys,
 			StatusCode:    resp.StatusCode,
 			Headers:       utils.FlattenHeaders(resp.Header),
-			KnowledgeBase: s.Options.BuildKnowledgeBase(string(body), resp.Request, resp),
+			KnowledgeBase: s.Options.BuildKnowledgeBase(textBody, resp.Request, resp),
 		}
 		found := s.Options.Parser.ParseResponse(navigationResponse)
 		navigationRequests, target, key := splitFollowedRedirect(found, resp, scopeValidator)
