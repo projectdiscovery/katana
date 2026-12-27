@@ -87,12 +87,27 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	}
 
 	var formFields []interface{}
-	var submitButton *rod.Element
-	var submitField *types.HTMLElement
+	// a disabled submit control stays a candidate: filling a field can enable
+	// it, so the control to click is chosen after the fill
+	var submitCandidates []submitControl
 	elementMap := make(map[string]*rod.Element)
 	// a radio group shares one name across its inputs, so the value is what
 	// tells the options apart
 	choiceMap := make(map[string][]formChoice)
+
+	// A control that is disabled when the form is collected only holds a name when
+	// no enabled control has it: otherwise its suggestion and its element would
+	// stand in for the field the browser actually sends, and the enabled control
+	// would be left empty.
+	enabledNames := make(map[string]struct{})
+	for _, field := range form.Elements {
+		if field.XPath == "" || field.Disabled || !formControlIsFillable(field) {
+			continue
+		}
+		if name := c.getFieldName(field); name != "" {
+			enabledNames[name] = struct{}{}
+		}
+	}
 
 	for _, field := range form.Elements {
 		if field.XPath == "" {
@@ -108,17 +123,24 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			continue
 		}
 
+		if isSubmitControl(field) {
+			submitCandidates = append(submitCandidates, submitControl{element: element, field: field})
+		}
+
+		if !formControlIsFillable(field) {
+			continue
+		}
+
 		fieldName := c.getFieldName(field)
+		if field.Disabled && fieldName != "" {
+			if _, enabled := enabledNames[fieldName]; enabled {
+				// the enabled control of this name is the field that is filled
+				continue
+			}
+		}
 
 		switch field.TagName {
 		case "INPUT":
-			if field.Type == "submit" || field.Type == "button" {
-				if submitButton == nil && field.Type == "submit" {
-					submitButton = element
-					submitField = field
-				}
-				continue
-			}
 
 			formInput := convertHTMLElementToFormInput(field)
 			formFields = append(formFields, formInput)
@@ -146,11 +168,16 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			}
 
 		case "BUTTON":
-			if field.Type == "submit" && submitButton == nil {
-				submitButton = element
-				submitField = field
-			}
+			// a button is only ever the control that submits the form, which
+			// is collected above
 		}
+	}
+
+	submit, hasSubmit := c.pickSubmitControl(submitCandidates)
+	var submitButton *rod.Element
+	var submitField *types.HTMLElement
+	if hasSubmit {
+		submitButton, submitField = submit.element, submit.field
 	}
 
 	if !c.options.AllowDestructiveActions && isDestructiveForm(form, submitField) {
@@ -175,13 +202,27 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		c.logger.Debug("Error applying form suggestions", slog.String("error", err.Error()))
 	}
 
-	if submitButton != nil {
-		c.repairInvalidFields(submitButton)
+	if len(submitCandidates) > 0 {
+		c.repairInvalidFields(submitCandidates[0].element)
 	}
 
-	// filling and repairing dispatch input and change events, and a page
-	// handler can use them to move the submit target, so it is judged again
-	// before the click
+	// filling and repairing dispatch input and change events: a page handler
+	// can use them to move the submit target, and a button that stays disabled
+	// until the form is filled is only enabled now, so the control to click is
+	// read again and judged again before the click
+	submitButton = nil
+	if submit, hasSubmit := c.pickSubmitControlWithin(submitCandidates, submitControlWait); hasSubmit {
+		submitButton = submit.element
+		// a control the fill enabled or changed was not judged before the
+		// fill, so its live label and target decide now
+		if !c.options.AllowDestructiveActions {
+			live, err := page.GetElementFromXpath(submit.field.XPath)
+			if err != nil || liveSubmitIsDestructive(live) {
+				c.logger.Debug("Skipping form whose enabled submit control looks destructive", slog.String("xpath", form.XPath))
+				return nil
+			}
+		}
+	}
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
 		c.logger.Debug("Skipping form whose submit target changed to a destructive one", slog.String("xpath", form.XPath))
 		return nil
@@ -401,6 +442,10 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 		if !exists || value == "" {
 			return true
 		}
+		if c.elementIsStillDisabled(element) {
+			c.logger.Debug("Skipping a field that is still disabled", slog.String("field", fieldName))
+			return true
+		}
 
 		tagName, err := element.Eval(`() => this.tagName`)
 		if err != nil {
@@ -482,6 +527,9 @@ func (c *Crawler) checkChoice(fieldName, value string, choices []formChoice) {
 		if choice.value != value {
 			continue
 		}
+		if c.elementIsStillDisabled(choice.element) {
+			continue
+		}
 		checked, err := choice.element.Eval(`() => this.checked`)
 		if err == nil && checked.Value.Bool() {
 			return
@@ -499,4 +547,127 @@ func (c *Crawler) checkChoice(fieldName, value string, choices []formChoice) {
 		slog.String("field", fieldName),
 		slog.String("value", value),
 	)
+}
+
+// submitControl is a control that submits the form it belongs to, with the
+// field it was read from.
+type submitControl struct {
+	element *rod.Element
+	field   *types.HTMLElement
+}
+
+// isSubmitControl reports whether a field is a control that submits its form.
+func isSubmitControl(field *types.HTMLElement) bool {
+	if field.Type != "submit" {
+		return false
+	}
+	return field.TagName == "INPUT" || field.TagName == "BUTTON"
+}
+
+// submitControlWait bounds the wait for a submit control the page enables after
+// the fill, through a debounce or an async validator. The form has already been
+// filled when the wait applies, so it is short.
+const submitControlWait = time.Second
+
+// pickSubmitControl returns the first candidate a click would submit the form
+// with, skipping the ones that are still disabled. Disabledness is read from
+// the element, so a disabled fieldset and a page handler are both taken into
+// account.
+func (c *Crawler) pickSubmitControl(candidates []submitControl) (submitControl, bool) {
+	return c.pickSubmitControlWithin(candidates, 0)
+}
+
+// pickSubmitControlWithin is pickSubmitControl with a wait for a candidate the
+// page enables late. A candidate that cannot be read is used as it is: the click
+// then reports the failure.
+func (c *Crawler) pickSubmitControlWithin(candidates []submitControl, wait time.Duration) (submitControl, bool) {
+	if len(candidates) == 0 {
+		return submitControl{}, false
+	}
+	deadline := time.Now().Add(wait)
+	// The first control in document order is the one the form is submitted with,
+	// so an earlier control that is still disabled is given the wait before a
+	// later one that is already enabled takes its place: a page that enables
+	// "Continue" a moment after the fill must not be submitted through "Back".
+	for _, candidate := range candidates {
+		for {
+			disabled, err := candidate.element.Eval(`() => this.matches(":disabled")`)
+			if err != nil {
+				c.logger.Debug("Could not read the state of a submit control",
+					slog.String("xpath", candidate.field.XPath),
+					slog.String("error", err.Error()),
+				)
+				return candidate, true
+			}
+			if !disabled.Value.Bool() {
+				return candidate, true
+			}
+			if !time.Now().Before(deadline) {
+				// out of time for this one, so a later control may take its place
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	// every candidate is still disabled: the first one in document order is
+	// still the control the form is submitted with, and the click path hovers
+	// it and waits for it to enable before it reports the failure, so it is
+	// returned instead of dropping the submission here
+	return candidates[0], true
+}
+
+// lateEnableWait bounds the wait for a field a page enables shortly after the
+// fill, through a debounce or an async validator. rod's own click waits about as
+// long for an element to become enabled, which is what main relied on.
+const lateEnableWait = 300 * time.Millisecond
+
+// elementIsDisabled reports whether the element a fill or a click is about to
+// use is still disabled. The state is read from the element, so a control that
+// another field's handler enabled and a disabled fieldset both count.
+func (c *Crawler) elementIsDisabled(element *rod.Element) bool {
+	disabled, err := element.Eval(`() => this.matches(":disabled")`)
+	if err != nil {
+		return false
+	}
+	return disabled.Value.Bool()
+}
+
+// elementIsStillDisabled is elementIsDisabled with a bounded wait, for a control
+// the page enables shortly after the fill rather than in the same handler.
+func (c *Crawler) elementIsStillDisabled(element *rod.Element) bool {
+	deadline := time.Now().Add(lateEnableWait)
+	for {
+		if !c.elementIsDisabled(element) {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// formControlIsFillable reports whether the fill pass treats a control as a
+// field. A submit, button or reset input sends nothing to fill. A control that is
+// disabled when the form is collected stays a field: filling another field can
+// enable it, so the fill pass skips it only when it is still disabled at the
+// moment its value would be typed.
+func formControlIsFillable(field *types.HTMLElement) bool {
+	if isSubmitControl(field) {
+		return false
+	}
+	if field.TagName == "INPUT" {
+		switch field.Type {
+		case "submit", "button", "reset":
+			return false
+		}
+	}
+	return true
+}
+
+// liveSubmitIsDestructive reports whether the submit control read after filling
+// looks destructive. A missing live control is taken as destructive, and the
+// live attributes decide instead of the collected snapshot.
+func liveSubmitIsDestructive(live *types.HTMLElement) bool {
+	return live == nil || live.TagName == "" || isDestructiveElement(live)
 }

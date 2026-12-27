@@ -108,6 +108,12 @@ func NewShared(options *types.CrawlerOptions) (*Shared, error) {
 		// sitemap.xml only to a signed-in client still gives them to the crawl
 		applyCookieJar(httpclient, jar)
 		shared.KnownFiles = files.New(httpclient, options.Options.KnownFiles, func(u *url.URL, rootHostname string) bool {
+			// a known file is a request like any other: a host the user excluded
+			// is not asked for its robots.txt, its sitemaps or its folders, and a
+			// sitemap index naming one does not reach it either
+			if !ValidateNetworkPolicy(options.NetworkPolicy, u.String()) {
+				return false
+			}
 			validated, err := options.ValidateScope(u.String(), rootHostname)
 			return err == nil && validated
 		})
