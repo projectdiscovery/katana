@@ -77,6 +77,9 @@ func TestDocumentURLReadsTheSlashesOfAReferenceLikeABrowser(t *testing.T) {
 		"https://other.test/x":            "https://other.test/x",
 		"https:///cdn.example.com/app.js": "https://cdn.example.com/app.js",
 		"http:/example.com/old":           "http://example.com/old",
+		"http:example.com/old":            "http://example.com/old",
+		"http:login":                      "http://login/",
+		"ftp:example.com/old":             "ftp://example.com/old",
 	}
 	for in, want := range tests {
 		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)

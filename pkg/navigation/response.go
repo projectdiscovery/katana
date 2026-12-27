@@ -193,7 +193,7 @@ func trimExtraSlashes(reference string) string {
 
 // collapseAuthoritySlashes reads a run of slashes after a scheme as the two
 // that name a host: a reference written with three of them, or with a scheme
-// other than the page's and one, names a host a browser loads from.
+// other than the page's without the two, names a host a browser loads from.
 func collapseAuthoritySlashes(reference string) string {
 	scheme := explicitScheme(reference)
 	if scheme == "" {
@@ -201,7 +201,10 @@ func collapseAuthoritySlashes(reference string) string {
 	}
 	rest := reference[len(scheme)+1:]
 	if !strings.HasPrefix(rest, "/") {
-		return reference
+		if rest == "" || strings.HasPrefix(rest, "?") || strings.HasPrefix(rest, "#") {
+			return reference
+		}
+		return reference[:len(scheme)+1] + "//" + rest
 	}
 	slashes := 0
 	for slashes < len(rest) && rest[slashes] == '/' {
