@@ -19,7 +19,7 @@
         attributes: window.getElementAttributes(el),
         href: typeof el.href === 'string' ? el.href : (el.getAttribute('href') || ''),
         hidden: el.hidden,
-        disabled: el.disabled === true,
+        disabled: typeof el.matches === 'function' ? el.matches(':disabled') : false,
         outerHTML: el.outerHTML,
         name: el.name,
         type: el.type,

@@ -93,3 +93,15 @@ func TestParseFormFieldsSkipsButtonlessInputTypes(t *testing.T) {
 
 	require.Equal(t, []string{"text", "submit"}, parameters)
 }
+
+func TestParseFormFieldsKeepsAnInvalidInputType(t *testing.T) {
+	parameters := parseFormFields(t, `<html><body>
+	<form action="/submit">
+		<input type="text" name="text">
+		<input type=" button " name="spaced">
+		<input type="BUTTON" name="upper">
+	</form>
+</body></html>`)
+
+	require.Equal(t, []string{"text", "spaced"}, parameters, "an unknown type is a text input, and the keyword matches without regard to case")
+}

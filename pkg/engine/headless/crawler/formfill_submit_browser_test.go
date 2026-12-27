@@ -92,3 +92,45 @@ func TestFormFillSkipsTemplateContent(t *testing.T) {
 	require.False(t, values.Has("inert_field"), "a control inside a template is never submitted")
 	require.False(t, values.Has("inert_select"), "a select inside a template is never submitted")
 }
+
+// A control inside a disabled fieldset is disabled even though it carries no
+// attribute of its own, and one in that fieldset's first legend is not.
+func TestFormElementsReadEffectiveDisabledness(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="outside">
+			<fieldset disabled>
+				<legend><input type="text" name="in_legend"></legend>
+				<input type="text" name="in_fieldset">
+				<select name="select_in_fieldset"><option value="a">a</option></select>
+			</fieldset>
+		</form>`)
+	page := fillPage(t, site)
+	form := formByID(t, page, "f")
+
+	disabled := map[string]bool{}
+	for _, field := range form.Elements {
+		disabled[field.Attributes["name"]] = field.Disabled
+	}
+	require.False(t, disabled["outside"])
+	require.False(t, disabled["in_legend"], "a control in the first legend of a disabled fieldset stays enabled")
+	require.True(t, disabled["in_fieldset"])
+	require.True(t, disabled["select_in_fieldset"])
+}
+
+// A form that keeps its submit button disabled until a field is filled is
+// submitted, so the control to click is chosen after the fill.
+func TestFormFillSubmitsThroughAButtonTheFillEnabled(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city" oninput="document.getElementById('go').disabled = this.value === ''">
+			<button type="submit" id="go" disabled>Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the form is submitted once the fill enables the button")
+}

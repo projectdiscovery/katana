@@ -64,18 +64,16 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	}
 
 	var formFields []interface{}
-	var submitButton *rod.Element
-	var submitField *types.HTMLElement
+	// a disabled submit control stays a candidate: filling a field can enable
+	// it, so the control to click is chosen after the fill
+	var submitCandidates []submitControl
 	elementMap := make(map[string]*rod.Element)
 	// a radio group shares one name across its inputs, so the value is what
 	// tells the options apart
 	choiceMap := make(map[string][]formChoice)
 
 	for _, field := range form.Elements {
-		// a disabled control is left out of the request, so filling it only
-		// spends a suggestion, and a click on a disabled submit button does
-		// nothing at all
-		if field.XPath == "" || field.Disabled {
+		if field.XPath == "" {
 			continue
 		}
 
@@ -88,15 +86,21 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			continue
 		}
 
+		if isSubmitControl(field) {
+			submitCandidates = append(submitCandidates, submitControl{element: element, field: field})
+		}
+
+		// a disabled control is left out of the request, so filling it only
+		// spends a suggestion
+		if field.Disabled && !isSubmitControl(field) {
+			continue
+		}
+
 		fieldName := c.getFieldName(field)
 
 		switch field.TagName {
 		case "INPUT":
 			if field.Type == "submit" || field.Type == "button" {
-				if submitButton == nil && field.Type == "submit" {
-					submitButton = element
-					submitField = field
-				}
 				continue
 			}
 
@@ -126,11 +130,16 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			}
 
 		case "BUTTON":
-			if field.Type == "submit" && submitButton == nil {
-				submitButton = element
-				submitField = field
-			}
+			// a button is only ever the control that submits the form, which
+			// is collected above
 		}
+	}
+
+	submit, hasSubmit := c.pickSubmitControl(submitCandidates)
+	var submitButton *rod.Element
+	var submitField *types.HTMLElement
+	if hasSubmit {
+		submitButton, submitField = submit.element, submit.field
 	}
 
 	if !c.options.AllowDestructiveActions && isDestructiveForm(form, submitField) {
@@ -155,13 +164,18 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		c.logger.Debug("Error applying form suggestions", slog.String("error", err.Error()))
 	}
 
-	if submitButton != nil {
-		c.repairInvalidFields(submitButton)
+	if len(submitCandidates) > 0 {
+		c.repairInvalidFields(submitCandidates[0].element)
 	}
 
-	// filling and repairing dispatch input and change events, and a page
-	// handler can use them to move the submit target, so it is judged again
-	// before the click
+	// filling and repairing dispatch input and change events: a page handler
+	// can use them to move the submit target, and a button that stays disabled
+	// until the form is filled is only enabled now, so the control to click is
+	// read again and judged again before the click
+	submitButton = nil
+	if submit, hasSubmit := c.pickSubmitControl(submitCandidates); hasSubmit {
+		submitButton = submit.element
+	}
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
 		c.logger.Debug("Skipping form whose submit target changed to a destructive one", slog.String("xpath", form.XPath))
 		return nil
@@ -408,4 +422,40 @@ func (c *Crawler) checkChoice(fieldName, value string, choices []formChoice) {
 		slog.String("field", fieldName),
 		slog.String("value", value),
 	)
+}
+
+// submitControl is a control that submits the form it belongs to, with the
+// field it was read from.
+type submitControl struct {
+	element *rod.Element
+	field   *types.HTMLElement
+}
+
+// isSubmitControl reports whether a field is a control that submits its form.
+func isSubmitControl(field *types.HTMLElement) bool {
+	if field.Type != "submit" {
+		return false
+	}
+	return field.TagName == "INPUT" || field.TagName == "BUTTON"
+}
+
+// pickSubmitControl returns the first candidate a click would submit the form
+// with, skipping the ones that are still disabled. Disabledness is read from
+// the element, so a disabled fieldset and a page handler are both taken into
+// account.
+func (c *Crawler) pickSubmitControl(candidates []submitControl) (submitControl, bool) {
+	for _, candidate := range candidates {
+		disabled, err := candidate.element.Eval(`() => this.matches(":disabled")`)
+		if err != nil {
+			c.logger.Debug("Could not read the state of a submit control",
+				slog.String("xpath", candidate.field.XPath),
+				slog.String("error", err.Error()),
+			)
+			return candidate, true
+		}
+		if !disabled.Value.Bool() {
+			return candidate, true
+		}
+	}
+	return submitControl{}, false
 }

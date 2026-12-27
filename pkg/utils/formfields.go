@@ -70,7 +70,7 @@ func controlIsSubmittable(control *goquery.Selection) bool {
 		return false
 	}
 	if control.Get(0).Data == "input" {
-		switch strings.ToLower(strings.TrimSpace(control.AttrOr("type", "text"))) {
+		switch strings.ToLower(control.AttrOr("type", "text")) {
 		case "button", "reset":
 			return false
 		}
