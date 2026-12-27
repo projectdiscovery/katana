@@ -33,7 +33,8 @@ const (
 )
 
 var (
-	decolorizerRegex = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
+	decolorizerRegex  = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
+	dslTagsIdentRegex = regexp.MustCompile(`\btags\b`)
 )
 
 // Writer is an interface which writes output to somewhere for katana events.
@@ -220,7 +221,51 @@ func requestsTagsOutput(options Options) bool {
 	if hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags") {
 		return true
 	}
-	return strings.Contains(options.OutputTemplate, "{{tags}}")
+	if strings.Contains(options.OutputTemplate, "{{tags}}") {
+		return true
+	}
+	return dslReferencesTags(options.OutputMatchCondition) || dslReferencesTags(options.OutputFilterCondition)
+}
+
+func dslReferencesTags(expr string) bool {
+	if expr == "" {
+		return false
+	}
+	return dslTagsIdentRegex.MatchString(stripDSLStringLiterals(expr))
+}
+
+// stripDSLStringLiterals removes single-, double-, and backtick-quoted string
+// literals from a DSL expression so identifiers inside quoted values (such as
+// contains(body, "tags")) do not trigger the missing -te warning.
+func stripDSLStringLiterals(expr string) string {
+	var b strings.Builder
+	b.Grow(len(expr))
+	var quote byte
+	escaped := false
+	for i := 0; i < len(expr); i++ {
+		c := expr[i]
+		if quote != 0 {
+			if quote != '`' && escaped {
+				escaped = false
+				continue
+			}
+			if quote != '`' && c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func hasCSVField(csv, target string) bool {
@@ -695,6 +740,9 @@ func resultToMap(result Result) (map[string]interface{}, error) {
 	out := make(map[string]any)
 	mergeFlattenedLeaves(out, resultMap)
 	mergeFlattenedNestedIfAbsent(out, resultMap)
+	if len(result.Tags) == 0 {
+		out["tags"] = []string{}
+	}
 
 	var requestMap map[string]any
 	if result.Request != nil {

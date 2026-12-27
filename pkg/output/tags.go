@@ -72,13 +72,13 @@ func ClassifyEndpointTags(result *Result) []string {
 
 	// Path-based functional classification (exact normalized segment matching
 	// avoids substring false positives such as "/blog/how-to-build-a-login").
-	classifyPathSegments(normSegments, add)
+	classifyPathSegments(normSegments, ext, add)
 
 	// Query-parameter-based functional and vulnerability-surface tags.
 	classifyQueryParams(normSegments, query, add)
 
 	// GraphQL detection across path, content-type, knowledgebase, and POST body.
-	if isGraphQLEndpoint(normSegments, method, reqCT, respCT, result.Request.Body, result.Response) {
+	if isGraphQLEndpoint(normSegments, ext, method, reqCT, respCT, result.Request.Body, result.Response) {
 		add(TagGraphQL)
 	}
 
@@ -103,14 +103,11 @@ func ClassifyEndpointTags(result *Result) []string {
 	}
 
 	// Response form and HTML input signals (login, register, password-reset, upload).
-	// Snapshot page-level register/password-reset classification before scanning
-	// forms so form order or extracted Response.Forms cannot suppress a valid
-	// self-posting login form on another page.
+	// Derive the self-posting login-suppression flag from the final document URL
+	// (not the mutable tags map) so redirects and form order cannot corrupt it.
 	if result.Response != nil {
-		_, pageIsRegister := tags[TagRegister]
-		_, pageIsReset := tags[TagPasswordReset]
-		pageSkipSelfPostLogin := pageIsRegister || pageIsReset
 		docURL := documentURLForResult(parsed, result.Response)
+		pageSkipSelfPostLogin := pageIsRegisterOrResetPath(docURL)
 		classifyResponseForms(result.Response, docURL, pageSkipSelfPostLogin, add)
 	}
 
@@ -221,7 +218,15 @@ var (
 	}
 )
 
-func classifyPathSegments(segments []string, add func(string)) {
+func classifyPathSegments(segments []string, ext string, add func(string)) {
+	if isStaticAssetExt(ext) {
+		for _, seg := range segments {
+			if _, ok := downloadSegments[seg]; ok {
+				add(TagDownload)
+			}
+		}
+		return
+	}
 	for i, seg := range segments {
 		if _, ok := loginSegments[seg]; ok {
 			add(TagLogin)
@@ -360,10 +365,12 @@ func anyValueLooksLikeRemoteURL(vals []string) bool {
 	return false
 }
 
-func isGraphQLEndpoint(segments []string, method, reqCT, respCT, reqBody string, resp *navigation.Response) bool {
-	for _, seg := range segments {
-		if _, ok := graphqlSegments[seg]; ok {
-			return true
+func isGraphQLEndpoint(segments []string, ext, method, reqCT, respCT, reqBody string, resp *navigation.Response) bool {
+	if !isStaticAssetExt(ext) {
+		for _, seg := range segments {
+			if _, ok := graphqlSegments[seg]; ok {
+				return true
+			}
 		}
 	}
 	if containsLower(reqCT, "application/graphql") || containsLower(respCT, "application/graphql") {
@@ -414,21 +421,27 @@ func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction str
 	if containsLower(reqCT, "soap+xml") || containsLower(respCT, "soap+xml") {
 		return true
 	}
-	for _, seg := range segments {
-		if _, ok := apiNamespaceSegments[seg]; ok {
-			return true
-		}
-	}
-	if resp != nil && resp.KnowledgeBase != nil {
-		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
-			if class, ok := ep["class"].(string); ok && class != "" {
+	if !isStaticAssetExt(ext) {
+		for _, seg := range segments {
+			if _, ok := apiNamespaceSegments[seg]; ok {
 				return true
 			}
 		}
 	}
-	// Ignore static GET .json assets (such as /manifest.json or /locales/en.json)
-	// when the path has no API namespace segment.
-	if method == http.MethodGet && ext == ".json" {
+	// Ignore static GET .json and .xml files (such as /manifest.json or
+	// /sitemap.xml) when the path has no API namespace segment.
+	if (method == "" || method == http.MethodGet) && (ext == ".json" || ext == ".xml") {
+		return false
+	}
+	if resp != nil && resp.KnowledgeBase != nil {
+		if ep, ok := resp.KnowledgeBase["endpoints"].(map[string]any); ok {
+			if class, ok := ep["class"].(string); ok &&
+				(strings.EqualFold(class, "graphql") || strings.EqualFold(class, "soap")) {
+				return true
+			}
+		}
+	}
+	if isStaticAssetExt(ext) {
 		return false
 	}
 	isStructured := func(ct string) bool {
@@ -468,8 +481,14 @@ func hasIDORPathSegment(rawSegments, normSegments []string) bool {
 	if len(rawSegments) < 2 {
 		return false
 	}
-	for i := 1; i < len(rawSegments); i++ {
-		seg := rawSegments[i]
+	candidates := rawSegments
+	if last := rawSegments[len(rawSegments)-1]; last != "" {
+		if stripped := stripTrailingFileExt(last); stripped != last {
+			candidates = append(append([]string(nil), rawSegments[:len(rawSegments)-1]...), stripped)
+		}
+	}
+	for i := 1; i < len(candidates); i++ {
+		seg := candidates[i]
 		if !looksLikeObjectID(seg) {
 			continue
 		}
@@ -478,7 +497,7 @@ func hasIDORPathSegment(rawSegments, normSegments []string) bool {
 			continue
 		}
 		// Skip date paths like /2026/12/25 or /posts/2026/12.
-		if isLikelyDateSegment(rawSegments, i) {
+		if isLikelyDateSegment(candidates, i) {
 			continue
 		}
 		// Predecessor must look like a resource name (letters, not another ID).
@@ -488,6 +507,29 @@ func hasIDORPathSegment(rawSegments, normSegments []string) bool {
 		return true
 	}
 	return false
+}
+
+// stripTrailingFileExt removes a trailing alphabetic-leading file extension
+// (such as .json, .xml, .pdf, .php) from a path segment so object IDs like
+// 42.json or 1001.pdf are recognized without turning version numbers like 1.2
+// into numeric IDs.
+func stripTrailingFileExt(seg string) string {
+	dot := strings.LastIndexByte(seg, '.')
+	if dot <= 0 || dot >= len(seg)-1 {
+		return seg
+	}
+	ext := seg[dot+1:]
+	if len(ext) > 10 {
+		return seg
+	}
+	first := ext[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+		return seg
+	}
+	if !isAlphaNum(ext) {
+		return seg
+	}
+	return seg[:dot]
 }
 
 func looksLikeResourceName(seg string) bool {
@@ -553,10 +595,21 @@ func looksLikeObjectID(seg string) bool {
 		return true
 	}
 	// Prefixed resource IDs like usr_12345, ord_abc123def, acct_9f8a7b6c.
+	// Require at least one digit in the suffix so ordinary snake_case words
+	// like user_settings or user_accounts are not mistaken for object IDs.
 	if idx := strings.IndexByte(seg, '_'); idx >= 2 && idx <= 6 && len(seg)-idx-1 >= 4 {
 		prefix := strings.ToLower(seg[:idx])
 		suffix := seg[idx+1:]
-		if _, ok := idPrefixes[prefix]; ok && isAlphaNum(suffix) {
+		if _, ok := idPrefixes[prefix]; ok && isAlphaNum(suffix) && hasDigit(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
 			return true
 		}
 	}
@@ -652,8 +705,9 @@ func hasIDORQueryParam(query url.Values) bool {
 		if strings.HasSuffix(kl, "_id") && len(kl) > 3 {
 			return true
 		}
-		// camelCase object ID parameters like userId, orderId, documentId.
-		if strings.HasSuffix(k, "Id") && len(k) > 2 {
+		// camelCase object ID parameters like userId, orderId, documentId,
+		// and uppercase-suffix forms like productID (preceded by a lowercase letter).
+		if len(k) > 2 && (strings.HasSuffix(k, "Id") || (strings.HasSuffix(k, "ID") && k[len(k)-3] >= 'a' && k[len(k)-3] <= 'z')) {
 			snake := strings.ToLower(k[:len(k)-2]) + "_id"
 			if _, skip := nonIDORIDParams[snake]; !skip {
 				return true
@@ -684,26 +738,100 @@ func documentURLForResult(reqURL *url.URL, resp *navigation.Response) *url.URL {
 	return reqURL
 }
 
+// pageIsRegisterOrResetPath reports whether the final document path is a
+// register or password-reset page.
+func pageIsRegisterOrResetPath(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	var isRegOrReset bool
+	ext := strings.ToLower(path.Ext(u.Path))
+	classifyPathSegments(normalizeSegments(splitPathSegments(u.Path)), ext, func(tag string) {
+		if tag == TagRegister || tag == TagPasswordReset {
+			isRegOrReset = true
+		}
+	})
+	return isRegOrReset
+}
+
+func resolveDocumentBaseURL(resp *navigation.Response, docURL *url.URL) *url.URL {
+	if docURL == nil || resp == nil {
+		return docURL
+	}
+	var baseHref string
+	if resp.Reader != nil {
+		if href, exists := resp.Reader.Find("base[href]").First().Attr("href"); exists {
+			baseHref = strings.TrimSpace(href)
+		}
+	} else if resp.Body != "" {
+		body := resp.Body
+		if len(body) > maxHTMLTagScanBytes {
+			body = body[:maxHTMLTagScanBytes]
+		}
+		if strings.Contains(strings.ToLower(body), "<base") {
+			baseHref = extractFirstBaseHref(body)
+		}
+	}
+	if baseHref == "" {
+		return docURL
+	}
+	if resolved, err := docURL.Parse(baseHref); err == nil {
+		return resolved
+	}
+	return docURL
+}
+
+func extractFirstBaseHref(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tn, hasAttr := z.TagName()
+			if !strings.EqualFold(string(tn), "base") || !hasAttr {
+				continue
+			}
+			for {
+				k, v, more := z.TagAttr()
+				if strings.EqualFold(string(k), "href") {
+					return strings.TrimSpace(string(v))
+				}
+				if !more {
+					break
+				}
+			}
+		}
+	}
+}
+
 func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+	// Skip non-HTML responses (e.g. JavaScript, JSON, plain text) before both
+	// Reader and Body scanning so HTML embedded inside script strings is never
+	// mistaken for real page forms.
+	ct := responseHeaderValue(resp, "Content-Type")
+	if ct != "" && !containsLower(ct, "html") && !containsLower(ct, "xhtml") {
+		return
+	}
+
+	baseURL := resolveDocumentBaseURL(resp, docURL)
+
 	for _, form := range resp.Forms {
 		if containsLower(form.Enctype, "multipart/form-data") {
 			add(TagUpload)
 		}
-		classifyFormAction(form.Action, docURL, add)
+		classifyFormAction(form.Action, baseURL, add)
 	}
 
 	if resp.Reader != nil {
-		classifyDocumentForms(resp.Reader, docURL, pageSkipSelfPostLogin, add)
+		classifyDocumentForms(resp.Reader, docURL, baseURL, pageSkipSelfPostLogin, add)
 		return
 	}
 
 	// Fallback: tokenize HTML body when Reader is unavailable (e.g. headless/hybrid
 	// or synthetic responses) without mutating Response.
 	if resp.Body == "" {
-		return
-	}
-	ct := responseHeaderValue(resp, "Content-Type")
-	if ct != "" && !containsLower(ct, "html") && !containsLower(ct, "xhtml") {
 		return
 	}
 	body := resp.Body
@@ -714,18 +842,22 @@ func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipS
 	if !strings.Contains(lower, "<form") && !strings.Contains(lower, "<input") {
 		return
 	}
-	classifyHTMLTokens(body, docURL, pageSkipSelfPostLogin, add)
+	classifyHTMLTokens(body, docURL, baseURL, pageSkipSelfPostLogin, add)
 }
 
-func isSelfPostingAction(action string, docURL *url.URL) bool {
+func isSelfPostingAction(action string, docURL, baseURL *url.URL) bool {
 	trimmed := strings.TrimSpace(action)
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	if trimmed == "" {
 		return true
 	}
 	if docURL == nil {
-		return false
+		return strings.HasPrefix(trimmed, "#")
 	}
-	resolved, err := docURL.Parse(trimmed)
+	resolveAgainst := baseURL
+	if resolveAgainst == nil {
+		resolveAgainst = docURL
+	}
+	resolved, err := resolveAgainst.Parse(trimmed)
 	if err != nil {
 		return false
 	}
@@ -735,7 +867,7 @@ func isSelfPostingAction(action string, docURL *url.URL) bool {
 		resolved.RawQuery == docURL.RawQuery
 }
 
-func isLoginPasswordForm(pwCount int, action, actionKind string, docURL *url.URL, pageSkipSelfPostLogin bool) bool {
+func isLoginPasswordForm(pwCount int, action, actionKind string, docURL, baseURL *url.URL, pageSkipSelfPostLogin bool) bool {
 	if pwCount != 1 {
 		return false
 	}
@@ -743,13 +875,13 @@ func isLoginPasswordForm(pwCount int, action, actionKind string, docURL *url.URL
 		return false
 	}
 	// A self-posting form on a register or password-reset page is not a login form.
-	if pageSkipSelfPostLogin && isSelfPostingAction(action, docURL) {
+	if pageSkipSelfPostLogin && isSelfPostingAction(action, docURL, baseURL) {
 		return false
 	}
 	return true
 }
 
-func classifyDocumentForms(doc *goquery.Document, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+func classifyDocumentForms(doc *goquery.Document, docURL, baseURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	doc.Find("input").Each(func(_ int, sel *goquery.Selection) {
 		if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "file") {
 			add(TagUpload)
@@ -761,7 +893,7 @@ func classifyDocumentForms(doc *goquery.Document, docURL *url.URL, pageSkipSelfP
 		}
 		action, _ := form.Attr("action")
 		action = strings.TrimSpace(action)
-		actionKind := classifyFormAction(action, docURL, add)
+		actionKind := classifyFormAction(action, baseURL, add)
 
 		pwCount := 0
 		form.Find("input").Each(func(_ int, sel *goquery.Selection) {
@@ -769,13 +901,13 @@ func classifyDocumentForms(doc *goquery.Document, docURL *url.URL, pageSkipSelfP
 				pwCount++
 			}
 		})
-		if isLoginPasswordForm(pwCount, action, actionKind, docURL, pageSkipSelfPostLogin) {
+		if isLoginPasswordForm(pwCount, action, actionKind, docURL, baseURL, pageSkipSelfPostLogin) {
 			add(TagLogin)
 		}
 	})
 }
 
-func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
+func classifyHTMLTokens(body string, docURL, baseURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	z := html.NewTokenizer(strings.NewReader(body))
 	inForm := false
 	formAction := ""
@@ -785,7 +917,7 @@ func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
-			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
 				add(TagLogin)
 			}
 			return
@@ -794,7 +926,7 @@ func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool
 			tag := strings.ToLower(string(tn))
 			switch tag {
 			case "form":
-				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
 					add(TagLogin)
 				}
 				inForm = true
@@ -810,7 +942,7 @@ func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool
 							add(TagUpload)
 						} else if attr == "action" {
 							formAction = strings.TrimSpace(val)
-							formActionKind = classifyFormAction(formAction, docURL, add)
+							formActionKind = classifyFormAction(formAction, baseURL, add)
 						}
 						if !more {
 							break
@@ -840,7 +972,7 @@ func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool
 		case html.EndTagToken:
 			tn, _ := z.TagName()
 			if strings.EqualFold(string(tn), "form") && inForm {
-				if isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, pageSkipSelfPostLogin) {
+				if isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
 					add(TagLogin)
 				}
 				inForm = false
@@ -854,7 +986,10 @@ func classifyHTMLTokens(body string, docURL *url.URL, pageSkipSelfPostLogin bool
 
 func classifyFormAction(action string, docURL *url.URL, add func(string)) string {
 	trimmed := strings.TrimSpace(action)
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	if trimmed == "" {
+		return ""
+	}
+	if docURL == nil && strings.HasPrefix(trimmed, "#") {
 		return ""
 	}
 	var u *url.URL

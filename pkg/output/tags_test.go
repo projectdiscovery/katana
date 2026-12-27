@@ -3,6 +3,7 @@ package output
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,6 +265,95 @@ func TestClassifyEndpointTags_FunctionalSignals(t *testing.T) {
 			want: []string{TagIDORCandidate},
 		},
 		{
+			name: "idor candidate via uppercase ID query parameter suffix",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/product?productID=5"},
+			},
+			want: []string{TagIDORCandidate},
+		},
+		{
+			name: "idor candidate via object ID with json extension",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/api/v1/users/42.json"},
+			},
+			want: []string{TagAPI, TagIDORCandidate},
+		},
+		{
+			name: "idor candidate via object ID with pdf extension",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/invoices/1001.pdf"},
+			},
+			want: []string{TagIDORCandidate, TagPayment},
+		},
+		{
+			name: "idor candidate via object ID with php extension",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/orders/42.php"},
+			},
+			want: []string{TagIDORCandidate},
+		},
+		{
+			name: "idor candidate with snake_case resource parent segment",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/api/user_accounts/42"},
+			},
+			want: []string{TagAPI, TagIDORCandidate},
+		},
+		{
+			name: "api namespace xml endpoint stays api",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/api/v1/items.xml"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "application/xml"},
+				},
+			},
+			want: []string{TagAPI},
+		},
+		{
+			name: "static asset under downloads directory keeps download tag only",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/downloads/report.png"},
+			},
+			want: []string{TagDownload},
+		},
+		{
+			name: "redirect from register to login page keeps self-posting login tag",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register"},
+				Response: &navigation.Response{
+					Resp: &http.Response{
+						StatusCode: 200,
+						Request:    &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com", Path: "/signin"}},
+					},
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post"><input type="password" name="pw"></form>`,
+				},
+			},
+			want: []string{TagLogin, TagRegister},
+		},
+		{
+			name: "register page with base href resolves relative session form to auth and keeps login (body)",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register/index.html"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<html><head><base href="/auth/"></head><body><form action="session"><input type="password" name="pw"></form></body></html>`,
+				},
+			},
+			want: []string{TagLogin, TagRegister},
+		},
+		{
+			name: "register page with base href resolves relative session form to auth and keeps login (reader)",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/register/index.html"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Reader:  docFromHTML(t, `<html><head><base href="/auth/"></head><body><form action="session"><input type="password" name="pw"></form></body></html>`),
+				},
+			},
+			want: []string{TagLogin, TagRegister},
+		},
+		{
 			name: "ssrf candidate via url query param with remote URL",
 			result: &Result{
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/render?url=https://cdn.example.com/page"},
@@ -345,6 +435,13 @@ func TestClassifyEndpointTags_FalsePositiveGuards(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "posts year-month date path requires date guard",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/posts/2026/12"},
+			},
+			want: nil,
+		},
+		{
 			name: "blog year-month archive is not idor-candidate",
 			result: &Result{
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/blog/2026/05/release"},
@@ -355,6 +452,118 @@ func TestClassifyEndpointTags_FalsePositiveGuards(t *testing.T) {
 			name: "static asset with numeric filename is not idor-candidate",
 			result: &Result{
 				Request: &navigation.Request{Method: "GET", URL: "https://example.com/static/12345.js"},
+			},
+			want: nil,
+		},
+		{
+			name: "static asset under resource/id path requires static asset guard",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/users/42/avatar.png"},
+			},
+			want: nil,
+		},
+		{
+			name: "static js under admin directory is not tagged admin",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/admin/static/app.js"},
+			},
+			want: nil,
+		},
+		{
+			name: "static js under swagger-ui directory is not tagged debug or api",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/swagger-ui/swagger-ui-bundle.js"},
+			},
+			want: nil,
+		},
+		{
+			name: "static js under wp-content uploads is not tagged upload",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/wp-content/uploads/2026/05/player.js"},
+			},
+			want: nil,
+		},
+		{
+			name: "ordinary snake_case word user_settings is not idor-candidate",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/account/user_settings"},
+			},
+			want: nil,
+		},
+		{
+			name: "version number 1.2 is not stripped to numeric idor-candidate",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/releases/1.2"},
+			},
+			want: nil,
+		},
+		{
+			name: "excluded uppercase ID param clientID is not idor-candidate",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/home?clientID=5&VALID=1"},
+			},
+			want: nil,
+		},
+		{
+			name: "static sitemap.xml with application/xml is not api",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/sitemap.xml"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "application/xml"},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "static manifest.json with kb-endpoints xhr class is not api",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/manifest.json"},
+				Response: &navigation.Response{
+					Headers:       navigation.Headers{"Content-Type": "application/json"},
+					KnowledgeBase: map[string]any{"endpoints": map[string]any{"class": "xhr"}},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "urlencoded HTML contact form with kb-endpoints rest class is not api",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/contact",
+					Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+				},
+				Response: &navigation.Response{
+					Headers:       navigation.Headers{"Content-Type": "text/html"},
+					KnowledgeBase: map[string]any{"endpoints": map[string]any{"class": "rest"}},
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "javascript response containing HTML form string via Reader is not tagged login or upload",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/assets/app.js"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "application/javascript"},
+					Reader:  mustGoqueryDoc(t, `var t='<form action="/session"><input type="password"><input type="file"></form>';`),
+					Body:    `var t='<form action="/session"><input type="password"><input type="file"></form>';`,
+				},
+			},
+			want: nil,
+		},
+		{
+			name: "redirect from portal to register suppresses self-posting login tag",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Resp: &http.Response{
+						StatusCode: 200,
+						Request:    &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com", Path: "/register"}},
+					},
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Body:    `<form method="post"><input type="password" name="pw"></form>`,
+				},
 			},
 			want: nil,
 		},
@@ -552,4 +761,43 @@ func TestStandardWriter_TagsInTemplateAndDSL(t *testing.T) {
 	raw, err := os.ReadFile(outPath)
 	require.NoError(t, err)
 	require.Equal(t, "https://example.com/api/upload [api,upload]\n", string(raw))
+}
+
+func TestStandardWriter_NegatedDSLOnUntaggedResult(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "negated.txt")
+
+	w, err := New(Options{
+		TagEndpoints:         true,
+		OutputMatchCondition: `!contains(tags, "login")`,
+		OutputFile:           outPath,
+		FieldConfig:          writeFieldConfig(t),
+		ExtensionValidator:   extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, w.Write(&Result{Request: &navigation.Request{Method: "GET", URL: "https://example.com/about"}}))
+	require.Error(t, w.Write(&Result{Request: &navigation.Request{Method: "GET", URL: "https://example.com/login"}}))
+	require.NoError(t, w.Close())
+
+	raw, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/about\n", string(raw))
+}
+
+func TestRequestsTagsOutput_DSLConditions(t *testing.T) {
+	require.True(t, requestsTagsOutput(Options{OutputMatchCondition: `contains(tags, "upload")`}))
+	require.True(t, requestsTagsOutput(Options{OutputFilterCondition: `!contains(tags, 'login')`}))
+	require.True(t, requestsTagsOutput(Options{Fields: "url,tags"}))
+	require.True(t, requestsTagsOutput(Options{OutputTemplate: "{{url}} [{{tags}}]"}))
+	require.False(t, requestsTagsOutput(Options{OutputMatchCondition: `contains(body, "tags")`}))
+	require.False(t, requestsTagsOutput(Options{OutputMatchCondition: `contains(body, 'tags')`}))
+	require.False(t, requestsTagsOutput(Options{OutputMatchCondition: `contains(custom_tags, "x")`}))
+}
+
+func mustGoqueryDoc(t *testing.T, body string) *goquery.Document {
+	t.Helper()
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	return doc
 }
