@@ -190,7 +190,13 @@ func (c *Classifier) Classify(in Input) Verdict {
 	case in.StatusCode == http.StatusUnauthorized:
 		return Verdict{Kind: KindLoginWall, Reason: "401"}
 	case isErrorStatus(in.StatusCode):
-		c.learn(host, in, in.Body, KindError)
+		// Only a document a host serves for a name it does not have, or for a
+		// server that failed, is a template a later 200 can be matched against:
+		// a 400 or a 403 answers a request, and a page that answers the same
+		// request with a 200 is not that host's missing page.
+		if learnsTemplate(in.StatusCode) {
+			c.learn(host, in, in.Body, KindError)
+		}
 		return Verdict{Kind: KindError, Reason: statusReason(in.StatusCode)}
 	}
 
@@ -224,6 +230,12 @@ func isErrorStatus(status int) bool {
 		return false
 	}
 	return status >= 400 && status <= 599
+}
+
+// learnsTemplate reports whether a status is one a host serves its error
+// document with, rather than an answer about the request itself.
+func learnsTemplate(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusGone || status >= 500
 }
 
 // statusReason names the status an error document answered with.

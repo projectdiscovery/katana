@@ -212,3 +212,15 @@ func TestClassifyIgnoresABodyThatIsNotADocument(t *testing.T) {
 	})
 	require.Equal(t, KindChallenge, html.Kind, "an HTML interstitial is still a challenge")
 }
+
+// A rejection is an answer about the request, not the host's missing page, so
+// its body must not become a template a later 200 is matched against.
+func TestClassifyDoesNotLearnATemplateFromARejection(t *testing.T) {
+	c := New(Options{})
+	body := `<html><head><title>Forbidden</title></head><body>` + strings.Repeat("denied ", 200) + `</body></html>`
+
+	require.Equal(t, KindError, c.Classify(Input{URL: "https://example.com/admin", StatusCode: http.StatusForbidden, Body: body}).Kind)
+
+	verdict := c.Classify(Input{URL: "https://example.com/admin", StatusCode: http.StatusOK, Body: body})
+	require.NotContains(t, verdict.Reason, "error template", "a 403 body must not be a learned template")
+}
