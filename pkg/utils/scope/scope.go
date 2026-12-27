@@ -134,27 +134,42 @@ func urlSpellings(u *url.URL) []string {
 	if unescaped, err := url.PathUnescape(host); err == nil {
 		host = unescaped
 	}
-	seen := map[string]struct{}{written: {}}
+	others := []string{host}
 	for _, other := range []string{unicodeHostname(host), asciiHostname(host)} {
-		if other == "" || other == host {
-			continue
+		if other != host {
+			others = append(others, other)
 		}
-		candidate := u.Scheme + "://" + other
+	}
+	seen := map[string]struct{}{written: {}}
+	for _, other := range others {
+		var candidate strings.Builder
+		candidate.WriteString(u.Scheme)
+		candidate.WriteString("://")
+		if u.User != nil {
+			candidate.WriteString(u.User.String())
+			candidate.WriteString("@")
+		}
 		if port := u.Port(); port != "" {
-			candidate = u.Scheme + "://" + net.JoinHostPort(other, port)
+			candidate.WriteString(net.JoinHostPort(other, port))
+		} else {
+			candidate.WriteString(other)
 		}
-		candidate += u.EscapedPath()
-		if u.RawQuery != "" {
-			candidate += "?" + u.RawQuery
+		candidate.WriteString(u.EscapedPath())
+		// an explicitly empty query is part of the url as written
+		if u.ForceQuery || u.RawQuery != "" {
+			candidate.WriteString("?")
+			candidate.WriteString(u.RawQuery)
 		}
-		if u.Fragment != "" {
-			candidate += "#" + u.Fragment
+		if fragment := u.EscapedFragment(); fragment != "" {
+			candidate.WriteString("#")
+			candidate.WriteString(fragment)
 		}
-		if _, ok := seen[candidate]; ok {
+		spelling := candidate.String()
+		if _, ok := seen[spelling]; ok {
 			continue
 		}
-		seen[candidate] = struct{}{}
-		spellings = append(spellings, candidate)
+		seen[spelling] = struct{}{}
+		spellings = append(spellings, spelling)
 	}
 	return spellings
 }
@@ -180,17 +195,27 @@ func unicodeHostname(host string) string {
 }
 
 // asciiHostname returns host in its ASCII form when it is an internationalized
-// name, and unchanged when it is already ASCII or cannot be converted.
+// name, and unchanged when it is already ASCII or cannot be converted. The
+// labels are read one at a time, so a label a strict lookup refuses, such as one
+// with an underscore, does not stop the labels that can be converted.
 func asciiHostname(host string) string {
-	for i := 0; i < len(host); i++ {
-		if host[i] >= 0x80 {
-			if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-				return ascii
-			}
-			return host
-		}
+	if !strings.ContainsFunc(host, func(r rune) bool { return r > 0x7f }) {
+		return host
 	}
-	return host
+	labels := strings.Split(host, ".")
+	changed := false
+	for i, label := range labels {
+		ascii, err := idna.Lookup.ToASCII(label)
+		if err != nil || ascii == label {
+			continue
+		}
+		labels[i] = ascii
+		changed = true
+	}
+	if !changed {
+		return host
+	}
+	return strings.Join(labels, ".")
 }
 
 // validateDNS performs DNS-based scope validation by checking if the URL's hostname
@@ -203,6 +228,11 @@ func (m *Manager) validateDNS(hostname, rootHostname string) (bool, error) {
 	// a trailing dot marks the root of the DNS tree: example.com. is example.com
 	hostname = strings.TrimSuffix(hostname, ".")
 	rootHostname = strings.TrimSuffix(rootHostname, ".")
+	// an internationalized name and its ASCII form are one host, and only the
+	// ASCII form is looked up: a seed and a link to it can be written either way,
+	// so the two spellings have to be in scope for each other
+	hostname = asciiHostname(hostname)
+	rootHostname = asciiHostname(rootHostname)
 	// netip parses zoned IPv6 literals, which net.ParseIP rejects, so the host
 	// of http://[::1%25.example.com]/ is the address ::1, not a name under
 	// example.com. An IP has no domain name: an IP host or root matches only

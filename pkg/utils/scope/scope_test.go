@@ -367,3 +367,63 @@ func TestScopeMatchesAHostInItsOwnScript(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, in, "an unrelated rule matched an internationalized host")
 }
+
+// the DNS check reads a seed and a link to it as one host whichever spelling
+// each was written in
+func TestScopeMatchesTheOtherSpellingInTheDNSFields(t *testing.T) {
+	asciiURL, err := url.Parse("https://xn--fsqu00a.xn--fiqs8s/x")
+	require.NoError(t, err)
+	ownScriptURL, err := url.Parse("https://例子.中国/x")
+	require.NoError(t, err)
+
+	for _, field := range []string{"rdn", "fqdn", "dn"} {
+		manager, err := NewManager(nil, nil, field, false)
+		require.NoError(t, err)
+		in, err := manager.Validate(asciiURL, "例子.中国")
+		require.NoError(t, err)
+		require.True(t, in, "%s: an ASCII link under a seed in its own script was out of scope", field)
+
+		in, err = manager.Validate(ownScriptURL, "xn--fsqu00a.xn--fiqs8s")
+		require.NoError(t, err)
+		require.True(t, in, "%s: a link in its own script under an ASCII seed was out of scope", field)
+	}
+}
+
+// the other spellings change the host only: the user, an empty query and the
+// escaped fragment are the url's own and a rule that reads them keeps matching
+func TestScopeSpellingsKeepTheRestOfTheURL(t *testing.T) {
+	excluded, err := NewManager(nil, []string{`例子\.中国`}, "", false)
+	require.NoError(t, err)
+	ownScriptURL, err := url.Parse("https://例子.中国/x")
+	require.NoError(t, err)
+	in, err := excluded.Validate(ownScriptURL, "例子.中国")
+	require.NoError(t, err)
+	require.False(t, in, "an exclusion in the host's own script did not match the url written that way")
+
+	cases := map[string]string{
+		"https://alice@xn--fsqu00a.xn--fiqs8s/x":      `^https://[^/@]+@[^/]+/x$`,
+		"https://xn--fsqu00a.xn--fiqs8s/x?":           `/x\?$`,
+		"https://xn--fsqu00a.xn--fiqs8s/x#%2Fprivate": `#%2Fprivate$`,
+	}
+	for raw, rule := range cases {
+		manager, err := NewManager([]string{rule}, nil, "", false)
+		require.NoError(t, err)
+		parsed, err := url.Parse(raw)
+		require.NoError(t, err)
+		in, err := manager.Validate(parsed, "xn--fsqu00a.xn--fiqs8s")
+		require.NoError(t, err)
+		require.True(t, in, "%s: the other spelling lost part of the url the rule reads", raw)
+	}
+}
+
+// an ASCII rule still matches a host that mixes an underscore label with an
+// internationalized one
+func TestScopeMatchesAMixedHostInASCII(t *testing.T) {
+	manager, err := NewManager([]string{`a_b\.xn--fsqu00a\.xn--fiqs8s`}, nil, "", false)
+	require.NoError(t, err)
+	parsed, err := url.Parse("https://a_b.例子.中国/x")
+	require.NoError(t, err)
+	in, err := manager.Validate(parsed, "a_b.例子.中国")
+	require.NoError(t, err)
+	require.True(t, in, "an ASCII rule did not match a mixed underscore and internationalized host")
+}
