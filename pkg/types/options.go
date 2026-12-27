@@ -326,7 +326,11 @@ func (options *Options) ParseCustomHeaders() map[string]string {
 	customHeaders := make(map[string]string)
 	for _, v := range options.CustomHeaders {
 		if headerParts := strings.SplitN(v, ":", 2); len(headerParts) >= 2 {
-			customHeaders[strings.Trim(headerParts[0], " ")] = strings.Trim(headerParts[1], " ")
+			name := strings.Trim(headerParts[0], " ")
+			if name == "" {
+				continue
+			}
+			customHeaders[name] = strings.Trim(headerParts[1], " ")
 		}
 	}
 	return customHeaders
