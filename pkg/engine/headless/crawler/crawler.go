@@ -570,7 +570,9 @@ func (c *Crawler) walkDestination(ctx context.Context, page *browser.BrowserPage
 			}
 		}
 	}
-	if err := c.signInIfNeeded(ctx, page, cause); err != nil {
+	// the walk stays on the page the submit landed on: the cause's target is
+	// not loaded again after sign-in
+	if err := c.signInIfNeeded(ctx, page, nil); err != nil {
 		return err
 	}
 	// Scrolling fires lazy requests, so skip it on out-of-scope pages.
