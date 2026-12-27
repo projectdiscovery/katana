@@ -105,3 +105,23 @@ func TestParseFormFieldsKeepsAnInvalidInputType(t *testing.T) {
 
 	require.Equal(t, []string{"text", "spaced"}, parameters, "an unknown type is a text input, and the keyword matches without regard to case")
 }
+
+// A declarative shadow root is attached to the element that holds it, so a form
+// inside one is a real form and is reported. A plain template stays inert.
+func TestParseFormFieldsReadsDeclarativeShadowRoot(t *testing.T) {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body>
+	<login-box>
+		<template shadowrootmode="open">
+			<form action="/login" method="post"><input name="user"><input name="pass"></form>
+		</template>
+	</login-box>
+	<template><form action="/inert"><input name="inert"></form></template>
+</body></html>`))
+	require.NoError(t, err, "could not read document")
+	document.Url, _ = url.Parse("https://example.com/path")
+
+	forms := ParseFormFields(document)
+	require.Len(t, forms, 1, "the shadow root form is real and the plain template form is not")
+	require.Equal(t, "https://example.com/login", forms[0].Action)
+	require.Equal(t, []string{"user", "pass"}, forms[0].Parameters)
+}

@@ -100,7 +100,8 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 
 		switch field.TagName {
 		case "INPUT":
-			if field.Type == "submit" || field.Type == "button" {
+			// a reset input sends nothing, and it is not a field to fill
+			if field.Type == "submit" || field.Type == "button" || field.Type == "reset" {
 				continue
 			}
 

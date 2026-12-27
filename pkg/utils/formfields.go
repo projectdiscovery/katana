@@ -59,11 +59,27 @@ func controlIsDisabled(control *goquery.Selection) bool {
 	return disabled
 }
 
+// inInertTemplate reports whether s sits inside a template whose contents are
+// never rendered. A template with shadowrootmode is a declarative shadow root:
+// it is attached to the element that holds it, so a form inside it is a real
+// form, while a plain template is inert until script clones it out.
+func inInertTemplate(s *goquery.Selection) bool {
+	inert := false
+	s.ParentsFiltered("template").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		if _, ok := template.Attr("shadowrootmode"); ok {
+			return true
+		}
+		inert = true
+		return false
+	})
+	return inert
+}
+
 // controlIsSubmittable reports whether a form sends a control on submit. A
-// disabled control and a control inside <template> contents are never sent,
-// and neither is a button or reset input, which submit nothing on their own.
+// disabled control and a control inside an inert template are never sent, and
+// neither is a button or reset input, which submit nothing on their own.
 func controlIsSubmittable(control *goquery.Selection) bool {
-	if control.ParentsFiltered("template").Length() > 0 {
+	if inInertTemplate(control) {
 		return false
 	}
 	if controlIsDisabled(control) {
@@ -83,8 +99,9 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 	var forms []navigation.Form
 
 	document.Find("form").Each(func(i int, formElem *goquery.Selection) {
-		// a form inside a template is inert until script clones it out
-		if formElem.ParentsFiltered("template").Length() > 0 {
+		// a form inside a template is inert until script clones it out, unless
+		// the template is a declarative shadow root
+		if inInertTemplate(formElem) {
 			return
 		}
 
