@@ -359,6 +359,26 @@ func isHeadlessFlagToken(token string) bool {
 	return unicode.IsLetter(first)
 }
 
+// isHeadlessSwitchName reports whether the part of an item before its first
+// equals sign is a switch name: letters, digits and hyphens, with a letter first
+// after any leading dashes. rod strips the dashes, so "proxy-server=x" is a
+// switch while a path or a URL such as "/tmp/a=b" is a value.
+func isHeadlessSwitchName(key string) bool {
+	trimmed := strings.TrimLeft(strings.TrimSpace(key), "-")
+	if trimmed == "" {
+		return false
+	}
+	for i, r := range trimmed {
+		if i == 0 && !unicode.IsLetter(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 	var (
 		lastKey           string
@@ -396,6 +416,13 @@ func (options *Options) ParseHeadlessOptionalArguments() map[string]string {
 			continue
 		}
 		if argParts := strings.SplitN(v, "=", 2); len(argParts) >= 2 {
+			if pending != "" && !isHeadlessSwitchName(argParts[0]) {
+				// a value that contains "=", such as a path or a query string,
+				// after a bare switch is that switch's separated value
+				pending = ""
+				lastKey = ""
+				continue
+			}
 			flush()
 			key := strings.TrimSpace(argParts[0])
 			value := strings.TrimSpace(argParts[1])
@@ -446,7 +473,10 @@ func (options *Options) HeadlessSwitchesWithSeparatedValues() []string {
 		if v == "" {
 			continue
 		}
-		if strings.Contains(v, "=") {
+		if key, _, ok := strings.Cut(v, "="); ok {
+			if pending != "" && !isHeadlessSwitchName(key) {
+				switches = append(switches, pending)
+			}
 			pending = ""
 			continue
 		}

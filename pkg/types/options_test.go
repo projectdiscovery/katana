@@ -207,6 +207,26 @@ func TestParseHeadlessOptionalArgumentsSwitchForms(t *testing.T) {
 			want:  map[string]string{"--no-sandbox": ""},
 		},
 		{
+			name:  "separated value that contains an equals sign is dropped with its switch",
+			input: "-user-data-dir,/tmp/a=b",
+			want:  map[string]string{},
+		},
+		{
+			name:  "separated url value with a query is dropped with its switch",
+			input: "--no-sandbox,-proxy-pac-url,https://example.com/proxy.pac?x=1",
+			want:  map[string]string{"--no-sandbox": ""},
+		},
+		{
+			name:  "readme example: switch without dashes after a bare switch",
+			input: "--disable-gpu,proxy-server=http://127.0.0.1:8080",
+			want:  map[string]string{"--disable-gpu": "", "proxy-server": "http://127.0.0.1:8080"},
+		},
+		{
+			name:  "bare switch before a valued switch is kept",
+			input: "-no-sandbox,-window-size=1920",
+			want:  map[string]string{"-no-sandbox": "", "-window-size": "1920"},
+		},
+		{
 			name:  "em dash after the dash stays a value",
 			input: "--a=b,-\u2014x",
 			want:  map[string]string{"--a": "b,-\u2014x"},
@@ -283,6 +303,12 @@ func TestHeadlessSwitchesWithSeparatedValues(t *testing.T) {
 		{name: "switch written with its value", input: "-window-size=1920", want: nil},
 		{name: "bare switch last", input: "--a=1,-no-sandbox", want: nil},
 		{name: "two pairs", input: "-a,1,-b,2", want: []string{"-a", "-b"}},
+		{name: "separated value with an equals sign", input: "-user-data-dir,/tmp/a=b", want: []string{"-user-data-dir"}},
+		{name: "separated url value with a query", input: "-proxy-pac-url,https://example.com/proxy.pac?x=1", want: []string{"-proxy-pac-url"}},
+		{name: "readme example", input: "--disable-gpu,proxy-server=http://127.0.0.1:8080", want: nil},
+		{name: "bare switch before a valued switch", input: "-no-sandbox,-window-size=1920", want: nil},
+		{name: "bare switch before an undashed valued switch", input: "-no-sandbox,window-size=1920", want: nil},
+		{name: "consecutive bare switches", input: "-no-sandbox,-disable-gpu", want: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
