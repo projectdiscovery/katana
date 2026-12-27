@@ -828,6 +828,19 @@ func closeIdleConnections(client *retryablehttp.Client) {
 	}
 }
 
+// seedAllowed reports whether the scope and the network policy accept a seed.
+// It reads the same two rules the crawl applies to the urls it discovers.
+func (s *Shared) seedAllowed(seed *url.URL) bool {
+	if s.Options.NetworkPolicy != nil && !ValidateNetworkPolicy(s.Options.NetworkPolicy, seed.String()) {
+		return false
+	}
+	if s.Options.ScopeManager != nil {
+		allowed, err := s.Options.ScopeManager.Validate(seed, seed.Hostname())
+		return err == nil && allowed
+	}
+	return true
+}
+
 // NewCrawlSessionWithURL creates and initializes a new crawl session for the specified URL.
 // It performs the following initialization steps:
 //  1. Parses the target URL and extracts the hostname
@@ -870,7 +883,11 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		s.markVisited(queue, s.uniqueKey(root))
 	}
 
-	if s.KnownFiles != nil && resumeState == nil {
+	// a seed the scope or the network policy denies is not asked for its known
+	// files: the probe is a request of the crawl's own making, and the seed is
+	// only here because a library caller named it, which the CLI would have
+	// filtered out
+	if s.KnownFiles != nil && resumeState == nil && s.seedAllowed(parsed.URL) {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse known files for %s: %s\n", URL, err)
