@@ -380,6 +380,8 @@ func defaultPort(scheme string) string {
 		return "80"
 	case "https", "wss":
 		return "443"
+	case "ftp":
+		return "21"
 	}
 	return ""
 }

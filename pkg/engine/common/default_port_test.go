@@ -21,6 +21,12 @@ func TestValidateNetworkPolicyMatchesTheDefaultPort(t *testing.T) {
 
 	require.False(t, ValidateNetworkPolicy(policy, "https://example.com/x"))
 	require.True(t, ValidateNetworkPolicy(policy, "http://example.com/x"))
+
+	ftpPolicy := &networkpolicy.NetworkPolicy{DenyRules: map[string]*regexp.Regexp{
+		"port": regexp.MustCompile(`example\.com:21$`),
+	}}
+	require.False(t, ValidateNetworkPolicy(ftpPolicy, "ftp://example.com/x"))
+	require.True(t, ValidateNetworkPolicy(ftpPolicy, "ftp://example.com:2121/x"))
 }
 
 // an in-scope rule that names the default port still holds for a url that
