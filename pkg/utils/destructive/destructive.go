@@ -148,14 +148,12 @@ var (
 	// actionPattern matches the words of an irreversible action wherever they
 	// appear, in a label, an identifier or the path of a url.
 	actionPattern = wordsPattern(actionWords, translatedActionWords)
-	// labelPattern matches the words that also name an ordinary path or filter.
-	labelPattern = wordsPattern(labelWords, translatedLabelWords)
 	// words matches labels, ids and names.
 	words = wordsPattern(actionWords, translatedActionWords, labelWords, translatedLabelWords)
 	// pathWords matches the path of a url.
 	pathWords = actionPattern
 	// diacriticPattern matches the words whose diacritic carries the meaning.
-	// They name a payment, so they judge a label the way labelPattern does.
+	// They name a payment, so they judge a label the way the label words do.
 	diacriticPattern = wordsPattern(diacriticWords)
 	// unfoldedActionPattern matches the action words that are only the action
 	// as written, before the folding.
