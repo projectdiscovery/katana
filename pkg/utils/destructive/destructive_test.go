@@ -444,3 +444,13 @@ func TestAPaymentWordInsideALongerParameterName(t *testing.T) {
 		}
 	}
 }
+
+// The imperative a button carries is the verb the page uses for the action, in
+// the same languages the crawler already recognises.
+func TestTheImperativeButtonForms(t *testing.T) {
+	for _, label := range []string{"Elimina account", "Cancella", "Disconnetti", "Skasuj konto", "Acquista ora", "Paga ora", "Kup teraz", "Zapłać"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the control", label)
+		}
+	}
+}

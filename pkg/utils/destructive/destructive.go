@@ -50,11 +50,11 @@ var translatedActionWords = []string{
 	// Portuguese
 	`excluir`, `apagar`, `encerrar sessao`,
 	// Italian
-	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
+	`eliminare`, `elimina`, `cancellare`, `cancella`, `annullare`, `disconnettersi`, `disconnetti`, `esci`,
 	// Dutch
 	`verwijderen`, `annuleren`, `opzeggen`, `uitloggen`,
 	// Polish
-	`usun`, `usunac`, `skasowac`, `anulowac`, `wyloguj`,
+	`usun`, `usunac`, `skasowac`, `skasuj`, `anulowac`, `wyloguj`,
 	// Turkish
 	`kaldir`, `iptal`, `cikis`,
 	// Russian
@@ -68,9 +68,9 @@ var translatedLabelWords = []string{
 	`kaufen`, `bezahlen`, `abbrechen`, `kundigen`, `entfernen`,
 	`acheter`, `payer`,
 	`comprar`, `pagar`, `remover`,
-	`acquistare`, `pagare`,
+	`acquistare`, `acquista`, `pagare`, `paga`,
 	`kopen`, `betalen`,
-	`kupic`, `zaplacic`,
+	`kupic`, `kup`, `zaplacic`, `zaplac`,
 	`satin al`,
 	`купить`, `оплатить`,
 }
