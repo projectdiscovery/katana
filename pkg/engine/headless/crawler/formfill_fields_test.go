@@ -8,7 +8,9 @@ import (
 )
 
 // The fill pass only takes the controls a browser sends, so a suggestion is
-// never spent on one it leaves out.
+// never spent on one it leaves out. A control that is disabled when the form is
+// collected is a field all the same: another field's handler can enable it
+// during the fill, and the pass skips it only while it is still disabled.
 func TestFormControlIsFillable(t *testing.T) {
 	cases := map[string]struct {
 		field    *types.HTMLElement
@@ -17,8 +19,9 @@ func TestFormControlIsFillable(t *testing.T) {
 		"text input":      {field: &types.HTMLElement{TagName: "INPUT", Type: "text"}, fillable: true},
 		"textarea":        {field: &types.HTMLElement{TagName: "TEXTAREA"}, fillable: true},
 		"select":          {field: &types.HTMLElement{TagName: "SELECT"}, fillable: true},
-		"disabled input":  {field: &types.HTMLElement{TagName: "INPUT", Type: "text", Disabled: true}, fillable: false},
-		"disabled select": {field: &types.HTMLElement{TagName: "SELECT", Disabled: true}, fillable: false},
+		"disabled input":  {field: &types.HTMLElement{TagName: "INPUT", Type: "text", Disabled: true}, fillable: true},
+		"disabled select": {field: &types.HTMLElement{TagName: "SELECT", Disabled: true}, fillable: true},
+		"disabled area":   {field: &types.HTMLElement{TagName: "TEXTAREA", Disabled: true}, fillable: true},
 		"reset input":     {field: &types.HTMLElement{TagName: "INPUT", Type: "reset"}, fillable: false},
 		"button input":    {field: &types.HTMLElement{TagName: "INPUT", Type: "button"}, fillable: false},
 		"submit input":    {field: &types.HTMLElement{TagName: "INPUT", Type: "submit"}, fillable: false},

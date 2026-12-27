@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
@@ -168,7 +169,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 	// until the form is filled is only enabled now, so the control to click is
 	// read again and judged again before the click
 	submitButton = nil
-	if submit, hasSubmit := c.pickSubmitControl(submitCandidates); hasSubmit {
+	if submit, hasSubmit := c.pickSubmitControlWithin(submitCandidates, submitControlWait); hasSubmit {
 		submitButton = submit.element
 	}
 	if !c.options.AllowDestructiveActions && submitButton != nil && isDestructiveSubmitTarget(submitButton) {
@@ -319,6 +320,10 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 		if !exists || value == "" {
 			return true
 		}
+		if c.elementIsDisabled(element) {
+			c.logger.Debug("Skipping a field that is still disabled", slog.String("field", fieldName))
+			return true
+		}
 
 		tagName, err := element.Eval(`() => this.tagName`)
 		if err != nil {
@@ -400,6 +405,9 @@ func (c *Crawler) checkChoice(fieldName, value string, choices []formChoice) {
 		if choice.value != value {
 			continue
 		}
+		if c.elementIsDisabled(choice.element) {
+			continue
+		}
 		checked, err := choice.element.Eval(`() => this.checked`)
 		if err == nil && checked.Value.Bool() {
 			return
@@ -434,32 +442,66 @@ func isSubmitControl(field *types.HTMLElement) bool {
 	return field.TagName == "INPUT" || field.TagName == "BUTTON"
 }
 
+// submitControlWait bounds the wait for a submit control the page enables after
+// the fill, through a debounce or an async validator. The form has already been
+// filled when the wait applies, so it is short.
+const submitControlWait = time.Second
+
 // pickSubmitControl returns the first candidate a click would submit the form
 // with, skipping the ones that are still disabled. Disabledness is read from
 // the element, so a disabled fieldset and a page handler are both taken into
 // account.
 func (c *Crawler) pickSubmitControl(candidates []submitControl) (submitControl, bool) {
-	for _, candidate := range candidates {
-		disabled, err := candidate.element.Eval(`() => this.matches(":disabled")`)
-		if err != nil {
-			c.logger.Debug("Could not read the state of a submit control",
-				slog.String("xpath", candidate.field.XPath),
-				slog.String("error", err.Error()),
-			)
-			return candidate, true
-		}
-		if !disabled.Value.Bool() {
-			return candidate, true
-		}
+	return c.pickSubmitControlWithin(candidates, 0)
+}
+
+// pickSubmitControlWithin is pickSubmitControl with a wait for a candidate the
+// page enables late. A candidate that cannot be read is used as it is: the click
+// then reports the failure.
+func (c *Crawler) pickSubmitControlWithin(candidates []submitControl, wait time.Duration) (submitControl, bool) {
+	if len(candidates) == 0 {
+		return submitControl{}, false
 	}
-	return submitControl{}, false
+	deadline := time.Now().Add(wait)
+	for {
+		for _, candidate := range candidates {
+			disabled, err := candidate.element.Eval(`() => this.matches(":disabled")`)
+			if err != nil {
+				c.logger.Debug("Could not read the state of a submit control",
+					slog.String("xpath", candidate.field.XPath),
+					slog.String("error", err.Error()),
+				)
+				return candidate, true
+			}
+			if !disabled.Value.Bool() {
+				return candidate, true
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return submitControl{}, false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// elementIsDisabled reports whether the element a fill or a click is about to
+// use is still disabled. The state is read from the element, so a control that
+// another field's handler enabled and a disabled fieldset both count.
+func (c *Crawler) elementIsDisabled(element *rod.Element) bool {
+	disabled, err := element.Eval(`() => this.matches(":disabled")`)
+	if err != nil {
+		return false
+	}
+	return disabled.Value.Bool()
 }
 
 // formControlIsFillable reports whether the fill pass treats a control as a
-// field. A disabled control is left out of the request, so a suggestion spent on
-// it is wasted, and a submit, button or reset input sends nothing to fill.
+// field. A submit, button or reset input sends nothing to fill. A control that is
+// disabled when the form is collected stays a field: filling another field can
+// enable it, so the fill pass skips it only when it is still disabled at the
+// moment its value would be typed.
 func formControlIsFillable(field *types.HTMLElement) bool {
-	if field.Disabled || isSubmitControl(field) {
+	if isSubmitControl(field) {
 		return false
 	}
 	if field.TagName == "INPUT" {

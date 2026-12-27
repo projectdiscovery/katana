@@ -134,3 +134,42 @@ func TestFormFillSubmitsThroughAButtonTheFillEnabled(t *testing.T) {
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the form is submitted once the fill enables the button")
 }
+
+// A field can be enabled by the fill itself: the page waits for the first value
+// before it lets the rest of the form be sent. A field that is disabled when the
+// form is collected and enabled by the fill still has to be filled, or a
+// required field stays empty and Chrome refuses to submit.
+func TestFormFillFillsAFieldAnotherFieldEnables(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city" oninput="document.getElementById('zip').disabled = this.value === ''">
+			<input type="text" id="zip" name="zip" required disabled>
+			<button type="submit">Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the enabled input is filled")
+	require.NotEmpty(t, values.Get("zip"), "the field the fill enabled is filled too")
+}
+
+// A page can enable the submit button a moment after the last field is filled,
+// with a debounce or an async validator. Reading the button once, right after
+// the fill, misses it and the form is never submitted.
+func TestFormFillWaitsForASubmitButtonThePageEnablesLate(t *testing.T) {
+	site := newFillSite(t, `
+		<form id="f" action="/submit" method="post">
+			<input type="text" name="city" oninput="setTimeout(() => document.getElementById('go').disabled = false, 300)">
+			<button type="submit" id="go" disabled>Go</button>
+		</form>`)
+	page := fillPage(t, site)
+	c := fillCrawler()
+	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+
+	values, _ := site.submitted()
+	require.NotEmpty(t, values.Get("city"), "the form is submitted once the page enables the button")
+}
