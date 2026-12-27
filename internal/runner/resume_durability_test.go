@@ -194,7 +194,9 @@ func TestResumeDropsVisitedKeysFromBeforeThePostKeyPrefix(t *testing.T) {
 	require.NoError(t, validateResumeState(legacy, "standard", "/tmp/resume.cfg", nil))
 	require.Empty(t, legacy.Visited)
 	require.Empty(t, legacy.Seeds["https://example.com"].Visited)
-	require.Len(t, legacy.Seeds["https://example.com"].Pending, 1, "the pending POST records its method and is kept")
+	require.Len(t, legacy.Seeds["https://example.com"].Pending, 1, "the pending POST is kept")
+	require.Equal(t, "POST", legacy.Seeds["https://example.com"].Pending[0].Method)
+	require.Equal(t, "q=katana", legacy.Seeds["https://example.com"].Pending[0].Body)
 
 	current := &RunnerState{
 		Version:      resumeStateVersion,
