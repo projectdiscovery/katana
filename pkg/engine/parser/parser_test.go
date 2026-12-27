@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/katana/pkg/decider"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
 )
@@ -353,11 +354,11 @@ func TestBodyParsers(t *testing.T) {
 			}
 			return got
 		}
-		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"}},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","":""}}</script><script type="importmap">not json</script>`))
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<script type="importmap">{"imports":{"app":"/assets/app-7f3a.js","bad":42,"huge":1e400,"lib/":"https://cdn.example/lib/","empty":""},"scopes":{"/admin/":{"x":"./admin-x.js"},"/bad/":7},"integrity":{"/assets/chunk-a1b2.js":"sha384-abc","/assets/bad.js":5,"":""}}</script><script type="importmap">not json</script>`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.ElementsMatch(t, []string{"https://security-crawl-maze.app/assets/app-7f3a.js", "https://cdn.example/lib/", "https://security-crawl-maze.app/html/body/xyz/admin-x.js", "https://security-crawl-maze.app/assets/chunk-a1b2.js"}, urls(bodyImportMapParser(resp)))
 
-		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"source":"list","urls":["/next","pricing",""]}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
+		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<script type="speculationrules">{"tag":"site","prefetch":[{"urls":42},3,{"source":"list","urls":["/next",3,"pricing",""],"extra":1e400}],"prerender":[{"where":{"href_matches":"/docs/*"}},{"urls":["/docs/start"]}]}</script><script type="speculationrules">not json</script>`))
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
@@ -417,15 +418,8 @@ func TestBodyParsers(t *testing.T) {
 			navigationRequests := bodyIframeTagParser(resp)
 			require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/src.found", navigationRequests[0].URL, "could not get correct url")
 		})
-		t.Run("srcdoc", func(t *testing.T) {
-			//var gotURL string
-			//documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<iframe srcdoc=\"<img src=/test/html/body/iframe/srcdoc.found>\"></iframe>"))
-			//resp := navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
-			//bodyIframeTagParser(resp, func(resp navigation.Request) {
-			//	gotURL = resp.URL
-			//})
-			//require.Equal(t, "https://security-crawl-maze.app/test/html/body/iframe/srcdoc.found", gotURL, "could not get correct url")
-		})
+		// the srcdoc attribute holds a document of its own, which ParseResponse
+		// reads; TestParseSrcDocDocument covers it
 	})
 	t.Run("input", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<input type=\"image\" src=\"/test/html/body/input/src.found\" name=\"test\" value=\"test\">"))
@@ -651,6 +645,44 @@ func TestScriptParsers(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/html/script/body-content-type.do", navigationRequests[0].URL, "could not get correct url")
 
 	})
+
+	t.Run("case and ecmascript types", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			rawURL      string
+			contentType string
+			wantFound   bool
+		}{
+			{"uppercase js extension", "https://example.com/APP.JS", "application/octet-stream", true},
+			{"uppercase css extension", "https://example.com/STYLE.CSS", "application/octet-stream", true},
+			{"mixed case javascript content-type", "https://example.com/script", "Application/JavaScript; charset=utf-8", true},
+			{"text ecmascript content-type", "https://example.com/script", "text/ecmascript", true},
+			{"application ecmascript content-type", "https://example.com/script", "application/ecmascript", true},
+			{"javascript content-type with version", "https://example.com/script", "text/javascript1.5", true},
+			{"application javascript content-type with version", "https://example.com/script", "application/javascript1.5", true},
+			{"non-js media type with javascript parameter", "https://example.com/plain", `text/plain; note="foo/javascript"`, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				u, err := urlutil.Parse(tc.rawURL)
+				require.NoError(t, err)
+				resp := &navigation.Response{
+					Resp: &http.Response{
+						Request: &http.Request{URL: u.URL},
+						Header:  http.Header{"Content-Type": []string{tc.contentType}},
+					},
+					Body: "var endpoint='/api/found.do';",
+				}
+				got := scriptJSFileRegexParser(resp)
+				if tc.wantFound {
+					require.NotEmpty(t, got)
+					require.Equal(t, "https://example.com/api/found.do", got[0].URL)
+				} else {
+					require.Empty(t, got)
+				}
+			})
+		}
+	})
 }
 
 func TestWebpackChunkParser(t *testing.T) {
@@ -744,6 +776,21 @@ func TestNextBuildManifestParser(t *testing.T) {
 		require.Contains(t, got, "https://example.com/docs/_next/static/chunks/pages/admin-2.js")
 	})
 
+	t.Run("basePath rewrites already carry it", func(t *testing.T) {
+		const rewriteBody = `self.__BUILD_MANIFEST={"/about":["static/chunks/pages/about-1.js"],"/plain":["static/chunks/pages/plain-1.js"],__rewrites:{afterFiles:[{source:"/docs/alias",destination:"/docs/target"},{source:"/outside",destination:"/plain"}]}};`
+		parsed, _ := urlutil.Parse("https://example.com/docs/_next/static/b1d/_buildManifest.js")
+		got := urls(nextBuildManifestParser(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Body: rewriteBody}))
+		require.Subset(t, got, []string{
+			"https://example.com/docs/about",
+			"https://example.com/docs/plain",
+			"https://example.com/docs/alias",
+			"https://example.com/docs/target",
+			"https://example.com/outside",
+			"https://example.com/plain",
+		}, "a basePath: false rewrite is outside the basePath")
+		require.NotContains(t, got, "https://example.com/docs/docs/alias")
+	})
+
 	t.Run("relative assetPrefix keeps routes at the root", func(t *testing.T) {
 		const assetBody = `self.__BUILD_MANIFEST=function(c){return{__rewrites:{afterFiles:[],beforeFiles:[{has:void 0,source:"/assets/_next/:path+",destination:"/_next/:path+"}],fallback:[]},"/":["static/chunks/pages/index-1.js"],"/admin":["static/chunks/pages/admin-2.js"]}}(c);`
 		parsed, _ := urlutil.Parse("https://example.com/assets/_next/static/b1d/_buildManifest.js")
@@ -820,6 +867,122 @@ func TestNextBuildManifestParser(t *testing.T) {
 
 	t.Run("other scripts are not read as manifests", func(t *testing.T) {
 		require.Empty(t, nextBuildManifestParser(manifest("https://example.com/_next/static/chunks/main.js")))
+	})
+}
+
+func TestViteMapDepsParser(t *testing.T) {
+	const body = `import("./b-2.js");const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","./b-2.js","assets/style-3.css"])))=>i.map(i=>d[i]);new URL("assets/chunks/a-1.js",import.meta.url)`
+	response := func(rawURL, contentType string) *navigation.Response {
+		parsed, _ := urlutil.Parse(rawURL)
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{"Content-Type": []string{contentType}}}, Body: body}
+	}
+	urls := func(requests []*navigation.Request) (got []string) {
+		for _, req := range requests {
+			got = append(got, req.URL)
+		}
+		return got
+	}
+	count := func(got []string, want string) (n int) {
+		for _, u := range got {
+			if u == want {
+				n++
+			}
+		}
+		return n
+	}
+	require.Contains(t, utils.ExtractRelativeEndpoints(body), "assets/chunks/a-1.js", "the extractor sees the entry, so the exclusion below is exercised")
+
+	t.Run("base from the bundle path", func(t *testing.T) {
+		require.Equal(t, []string{
+			"https://example.com/docs/assets/chunks/a-1.js",
+			"https://example.com/docs/assets/chunks/b-2.js",
+			"https://example.com/docs/assets/style-3.css",
+		}, urls(viteMapDepsParser(response("https://example.com/docs/assets/chunks/main.js", "application/javascript"))))
+	})
+
+	t.Run("base shared with a bundle outside the chunk folder", func(t *testing.T) {
+		for _, tc := range []struct {
+			bundle string
+			want   string
+		}{
+			{"https://example.com/assets/main.js", "https://example.com/assets/chunks/a-1.js"},
+			{"https://example.com/docs/assets/index-abc.js", "https://example.com/docs/assets/chunks/a-1.js"},
+		} {
+			resp := response(tc.bundle, "application/javascript")
+			resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+			require.Equal(t, []string{tc.want}, urls(viteMapDepsParser(resp)), tc.bundle)
+			for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+				require.Empty(t, got, tc.bundle)
+			}
+		}
+	})
+
+	t.Run("jsluice skips the map when both parsers run", func(t *testing.T) {
+		parsed := NewResponseParser()
+		parsed.InitWithOptions(&Options{ScrapeJSResponses: true, ScrapeJSLuiceResponses: true})
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(parsed.ParseResponse(resp)))
+	})
+
+	t.Run("jsluice alone still queues the resolved entry", func(t *testing.T) {
+		parsed := NewResponseParser()
+		parsed.InitWithOptions(&Options{ScrapeJSLuiceResponses: true})
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(parsed.ParseResponse(resp)))
+	})
+
+	t.Run("duplicate entries yield one request", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","assets/chunks/a-1.js"])))=>i.map(i=>d[i]);`
+		require.Equal(t, []string{"https://example.com/docs/assets/chunks/a-1.js"}, urls(viteMapDepsParser(resp)))
+	})
+
+	t.Run("regex parsers skip only the map", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+			// the new URL() outside the map is still read against the bundle
+			require.Equal(t, 1, count(got, "https://example.com/docs/assets/chunks/assets/chunks/a-1.js"))
+		}
+	})
+
+	t.Run("the map alone yields no bundle-relative reading", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = strings.Split(body, "new URL(")[0]
+		for _, got := range [][]string{urls(scriptJSFileRegexParser(resp)), urls(bodyScrapeEndpointsParser(resp))} {
+			require.NotContains(t, got, "https://example.com/docs/assets/chunks/assets/chunks/a-1.js")
+		}
+	})
+
+	t.Run("entries pointing to different bases leave it unknown", func(t *testing.T) {
+		resp := response("https://example.com/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["chunks/x-1.js","assets/chunks/y-2.js"])))=>i.map(i=>d[i]);`
+		require.Empty(t, viteMapDepsParser(resp))
+	})
+
+	t.Run("an escaped folder name stays escaped", func(t *testing.T) {
+		require.Contains(t, urls(viteMapDepsParser(response("https://example.com/docs%23v1/assets/chunks/main.js", "application/javascript"))), "https://example.com/docs%23v1/assets/chunks/a-1.js")
+	})
+
+	t.Run("an escaped entry is decoded, not lost", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/main.js", "application/javascript")
+		resp.Body = `const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/chunks/a-1.js","./b\u002d2.js"])))=>i.map(i=>d[i]);`
+		require.Contains(t, urls(viteMapDepsParser(resp)), "https://example.com/docs/assets/chunks/b-2.js")
+	})
+
+	t.Run("unknown base leaves the map to the regex parsers", func(t *testing.T) {
+		resp := response("https://example.com/docs/main.js", "application/javascript")
+		resp.Body = strings.Split(body, "new URL(")[0]
+		require.Empty(t, viteMapDepsParser(resp))
+		require.Contains(t, urls(scriptJSFileRegexParser(resp)), "https://example.com/docs/assets/chunks/a-1.js")
+	})
+
+	t.Run("an inline map in html is left to the body scraper", func(t *testing.T) {
+		resp := response("https://example.com/docs/assets/chunks/index.html", "text/html")
+		resp.Body = strings.Split(body, "new URL(")[0]
+		require.Empty(t, viteMapDepsParser(resp))
+		require.Contains(t, urls(bodyScrapeEndpointsParser(resp)), "https://example.com/docs/assets/chunks/assets/chunks/a-1.js")
 	})
 }
 
@@ -1729,10 +1892,14 @@ func TestScriptAndStyleResponsesIgnoreBaseHref(t *testing.T) {
 		url         string
 		contentType string
 	}{
-		"js path":                 {"https://example.com/dir/app.js", ""},
-		"css path":                {"https://example.com/dir/app.css", ""},
-		"javascript content type": {"https://example.com/dir/bundle", "application/javascript"},
-		"css content type":        {"https://example.com/dir/style", "text/css"},
+		"js path":                             {"https://example.com/dir/app.js", ""},
+		"css path":                            {"https://example.com/dir/app.css", ""},
+		"javascript content type":             {"https://example.com/dir/bundle", "application/javascript"},
+		"text ecmascript content type":        {"https://example.com/dir/bundle", "text/ecmascript"},
+		"application ecmascript content type": {"https://example.com/dir/bundle", "application/ecmascript"},
+		"x-javascript content type":           {"https://example.com/dir/bundle", "application/x-javascript"},
+		"versioned javascript content type":   {"https://example.com/dir/bundle", "text/javascript1.5"},
+		"css content type":                    {"https://example.com/dir/style", "text/css"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parsed, _ := urlutil.Parse(tc.url)

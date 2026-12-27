@@ -37,7 +37,10 @@ type Response struct {
 	// Charset names the charset the body was read in when it is not UTF-8.
 	// References in a page carry their query in the page's charset, so the
 	// URL built from one has to put it back.
-	Charset            string         `json:"-"`
+	Charset string `json:"-"`
+	// BodyIsUTF8 is set when Body is the browser's serialized DOM, which is
+	// UTF-8 under any charset the response header or a meta element declares.
+	BodyIsUTF8         bool           `json:"-"`
 	ContentLength      int64          `json:"content_length,omitempty"`
 	RootHostname       string         `json:"-"`
 	Technologies       []string       `json:"technologies,omitempty"`
@@ -61,6 +64,23 @@ func cleanURLReference(path string) string {
 		path = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(path)
 	}
 	return path
+}
+
+// escapeStrayPercents writes a "%" that starts no escape sequence before the
+// query as "%25". A browser requests such a link, but url.Parse rejects it.
+func escapeStrayPercents(path string) string {
+	path, query, hasQuery := strings.Cut(path, "?")
+	var sb strings.Builder
+	for i := 0; i < len(path); i++ {
+		sb.WriteByte(path[i])
+		if path[i] == '%' && (i+2 >= len(path) || !isHexDigit(path[i+1]) || !isHexDigit(path[i+2])) {
+			sb.WriteString("25")
+		}
+	}
+	if hasQuery {
+		sb.WriteString("?" + query)
+	}
+	return sb.String()
 }
 
 // DocumentURL resolves a reference the document itself makes, writing its
@@ -94,7 +114,10 @@ func (n Response) absoluteURL(path string, script bool) string {
 		return ""
 	}
 
-	absURL, err := n.Resp.Request.URL.Parse(path)
+	// the fragment is not requested, and a "%" in it must not lose the link
+	path, _, _ = strings.Cut(path, "#")
+
+	absURL, err := n.Resp.Request.URL.Parse(escapeStrayPercents(path))
 	if err != nil {
 		return ""
 	}
