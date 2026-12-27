@@ -267,3 +267,71 @@ func TestURLHashRouteWithParameters(t *testing.T) {
 		}
 	}
 }
+
+// The words a page in another language uses for a logout and for a delete are
+// the same actions, including the spelling that writes the umlaut as "oe".
+func TestTranslatedLogoutAndDeleteWords(t *testing.T) {
+	for _, label := range []string{"Déconnexion", "Déconnecter"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the French logout control", label)
+		}
+	}
+	for _, target := range []string{"/konto/loeschen", "/konto/löschen"} {
+		if !URL(target) {
+			t.Errorf("URL(%q) = false, want the German delete link", target)
+		}
+	}
+	if !Identifier("btn-loeschen") {
+		t.Error("Identifier(\"btn-loeschen\") = false, want the German delete control")
+	}
+}
+
+// A removal word that a page also uses as prose is read as a label, the same
+// way the English "remove" is: /tools/background-remover is an article.
+func TestTranslatedRemovalWordsAreNotPathActions(t *testing.T) {
+	for _, target := range []string{
+		"/tools/background-remover",
+		"/docs/remover-duplicados-em-sql",
+		"/ratgeber/flecken-entfernen",
+	} {
+		if URL(target) {
+			t.Errorf("URL(%q) = true, want an ordinary path", target)
+		}
+	}
+	// the same words still name the action on a control
+	for _, label := range []string{"Entfernen", "Remover"} {
+		if !Label(label) {
+			t.Errorf("Label(%q) = false, want the removal control", label)
+		}
+	}
+}
+
+// A parameter whose name carries an action word inside it is what the
+// parameter filters on, not the action: only a name that is the action runs it.
+func TestAParameterNameThatOnlyCarriesAnActionWord(t *testing.T) {
+	for _, target := range []string{
+		"/reports?send_date=2024-05-01",
+		"/login?post_logout_redirect_uri=%2Fhome",
+	} {
+		if URL(target) {
+			t.Errorf("URL(%q) = true, want a listing filter", target)
+		}
+	}
+	// the name that is the action still runs it
+	for _, target := range []string{"/users?delete=1", "/users?delete", "/users?cancel_order=1"} {
+		if !URL(target) {
+			t.Errorf("URL(%q) = false, want the action the name is", target)
+		}
+	}
+}
+
+// An escaped action word in a url that does not parse is still the action: the
+// path is decoded on the fallback the same way url.Parse decodes it.
+func TestAnEscapedActionWordInAUrlThatDoesNotParse(t *testing.T) {
+	if !URL("/%64elete#%zz") {
+		t.Error("URL(\"/%64elete#%zz\") = false, want the delete it spells")
+	}
+	if URL("/search?q=delete+account#%zz") {
+		t.Error("URL(\"/search?q=delete+account#%zz\") = true, want a search")
+	}
+}

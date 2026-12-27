@@ -42,13 +42,13 @@ var labelWords = []string{
 // "loschen" here.
 var translatedActionWords = []string{
 	// German
-	`loschen`, `entfernen`, `stornieren`, `kundigen`, `abmelden`,
+	`loschen`, `loeschen`, `stornieren`, `kundigen`, `abmelden`,
 	// French
-	`supprimer`, `effacer`, `annuler`, `resilier`, `deconnecter`,
+	`supprimer`, `effacer`, `annuler`, `resilier`, `deconnecter`, `deconnexion`,
 	// Spanish
 	`eliminar`, `borrar`, `cancelar`, `anular`, `cerrar sesion`, `salir`,
 	// Portuguese
-	`excluir`, `apagar`, `remover`, `encerrar sessao`, `sair`,
+	`excluir`, `apagar`, `encerrar sessao`, `sair`,
 	// Italian
 	`eliminare`, `cancellare`, `annullare`, `disconnettersi`, `esci`,
 	// Dutch
@@ -65,9 +65,9 @@ var translatedActionWords = []string{
 // They name a payment or a removal, which a url path may carry as prose, so
 // they judge a label and an identifier but not the path of a link.
 var translatedLabelWords = []string{
-	`kaufen`, `bezahlen`, `abbrechen`, `kundigen`,
+	`kaufen`, `bezahlen`, `abbrechen`, `kundigen`, `entfernen`,
 	`acheter`, `payer`,
-	`comprar`, `pagar`,
+	`comprar`, `pagar`, `remover`,
 	`acquistare`, `pagare`,
 	`kopen`, `betalen`,
 	`kupic`, `zaplacic`,
@@ -147,6 +147,11 @@ var (
 	pathWords = actionPattern
 	// diacriticPattern matches the words whose diacritic carries the meaning.
 	diacriticPattern = wordsPattern(diacriticWords)
+	// wholeActionPattern matches a parameter name that is the action itself. A
+	// name that carries the word inside it, such as "send_date" or
+	// "post_logout_redirect_uri", is what the parameter filters on, the same
+	// way a name outside actionParams is.
+	wholeActionPattern = regexp.MustCompile(`^(?:` + strings.Join(append(append([]string{}, actionWords...), translatedActionWords...), `|`) + `)$`)
 )
 
 // targetSegments are path segments that, as a whole, name a payment or purchase
@@ -234,6 +239,11 @@ func splitTarget(raw string) (path, query, fragment string) {
 		query = rest[i+1:]
 		rest = rest[:i]
 	}
+	// the url did not parse, but its path may still be escaped: an escaped
+	// action word is the action it names, as it is when the url does parse
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
 	return rest, query, fragment
 }
 
@@ -297,7 +307,7 @@ func queryNamesAction(query string) bool {
 		foldedName := normalize(name, true)
 		// a parameter named after an irreversible action runs it, unless its
 		// value says the action is off
-		if actionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) ||
+		if wholeActionPattern.MatchString(foldedName) || hasJoinedWord(name, joinedActionWords) ||
 			diacriticPattern.MatchString(normalizeUnfolded(name, true)) {
 			if _, off := falseValues[strings.ToLower(strings.TrimSpace(value))]; !off {
 				return true
