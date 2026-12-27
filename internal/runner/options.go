@@ -64,6 +64,12 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps < 0 {
 		return errkit.New("max-scroll-steps cannot be negative")
 	}
+	// a limit reader of zero or fewer bytes reads nothing, so the run keeps the
+	// value and says what it will do. The browser engines still parse the page
+	// they hold, so the warning is about the body and not about the links.
+	if options.BodyReadSize <= 0 {
+		gologger.Warning().Msgf("max response size is not positive, so no response body is read or reported")
+	}
 
 	// Warn if -headless or -hh is used with -cwu (Chrome WebSocket URL)
 	// The ChromeWSUrl takes precedence and pure headless engine will be used
