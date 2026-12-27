@@ -883,10 +883,12 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		s.markVisited(queue, s.uniqueKey(root))
 	}
 
-	// a seed the scope or the network policy denies is not asked for its known
-	// files: the probe is a request of the crawl's own making, and the seed is
-	// only here because a library caller named it, which the CLI would have
-	// filtered out
+	// a seed the network policy denies is not asked for its known files: the
+	// probe is a request of the crawl's own making, and the seed is only here
+	// because a library caller named it, which the CLI would have filtered out.
+	// The scope is not part of this check: robots.txt and the entries it names
+	// belong to the seed whatever the crawl's scope is, so a crawl scoped to the
+	// login path still reads them
 	if s.KnownFiles != nil && resumeState == nil && s.seedAllowed(parsed.URL) {
 		navigationRequests, err := s.KnownFiles.RequestWithContext(parentCtx, URL)
 		if err != nil {
