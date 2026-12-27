@@ -476,21 +476,3 @@ type readError struct {
 func (r readError) Read([]byte) (int, error) {
 	return 0, r.err
 }
-
-// completeEntries cuts a body that stopped in the middle of an entry back to the
-// last whole one, so the entries before a broken read are still parsed and the
-// half-written last one is not read as a URL.
-func completeEntries(body []byte) []byte {
-	end := -1
-	for _, tag := range [][]byte{[]byte("</url>"), []byte("</sitemap>")} {
-		if i := bytes.LastIndex(body, tag); i >= 0 {
-			if stop := i + len(tag); stop > end {
-				end = stop
-			}
-		}
-	}
-	if end <= 0 {
-		return nil
-	}
-	return body[:end]
-}

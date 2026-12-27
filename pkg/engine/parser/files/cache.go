@@ -2,7 +2,6 @@ package files
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -68,6 +67,9 @@ type inflightFetch struct {
 	done chan struct{}
 	file *knownFile
 	err  error
+	// leaderCtxEnded is true when the seed that ran the fetch gave up on its
+	// own context, so its error or short read is not an answer for waiters
+	leaderCtxEnded bool
 }
 
 func newBodyCache() *bodyCache {
@@ -131,11 +133,11 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-running.done:
-				// the caller that fetched was canceled, or kept less of the
-				// file than this one needs: neither is this caller's answer, so
-				// it asks for the file itself
-				canceled := running.err != nil && ctx.Err() == nil &&
-					(errors.Is(running.err, context.Canceled) || errors.Is(running.err, context.DeadlineExceeded))
+				// the caller that fetched gave up on its own context, or kept
+				// less of the file than this one needs: neither is this
+				// caller's answer, so it asks for the file itself. A timeout or
+				// error from the host is shared with the waiters
+				canceled := running.leaderCtxEnded && ctx.Err() == nil
 				tooShort := running.file != nil && running.file.truncated && running.file.limit < sizeLimit
 				if canceled || tooShort {
 					// the finished fetch is not this caller's answer, and the
@@ -162,8 +164,10 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 			c.mu.Unlock()
 		}()
 		file, err := c.fetchOnce(ctx, client, hooks, limit, rawURL, sizeLimit)
+		leaderCtxEnded := ctx.Err() != nil
 		c.mu.Lock()
 		running.file, running.err = file, err
+		running.leaderCtxEnded = leaderCtxEnded
 		close(running.done)
 		c.mu.Unlock()
 		return file, err
