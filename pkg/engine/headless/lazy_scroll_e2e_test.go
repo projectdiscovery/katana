@@ -88,9 +88,10 @@ func TestE2E_Crawl_FollowsLazyLoadedLinks(t *testing.T) {
 				MaxBrowsers: 1,
 				MaxDepth:    3,
 				// the page timeout also covers the first navigation of a cold
-				// browser, and the crawl budget has to outlast the browser
-				// start, the scroll and the links the scroll reveals
-				MaxCrawlDuration:   90 * time.Second,
+				// browser, and the crawl budget has to outlast the browser start,
+				// the scroll and the links the scroll reveals: on a cold runner
+				// those alone can take the best part of two minutes
+				MaxCrawlDuration:   3 * time.Minute,
 				PageMaxTimeout:     30 * time.Second,
 				UseInstalledChrome: true,
 				NoSandbox:          true,

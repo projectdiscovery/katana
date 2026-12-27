@@ -92,6 +92,13 @@ func TestE2E_Crawl_RetriesAFailedNavigation(t *testing.T) {
 		}
 	}
 
+	// a crawl that ended before it requested the seed says so, rather than reading
+	// as a retry that did not happen: a first navigation cut by the page timeout is
+	// not retried, so the retry assertion has nothing to say about it
+	if attempts.Load() == 0 {
+		t.Fatalf("the crawl returned without requesting the seed (crawl error: %v)", crawlErr)
+	}
+
 	require.GreaterOrEqual(t, attempts.Load(), int32(2),
 		"the seed was requested %d time(s); -retry 1 should have retried the failed redirect navigation (crawl error: %v)", attempts.Load(), crawlErr)
 }
