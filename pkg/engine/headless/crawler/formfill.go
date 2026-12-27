@@ -377,6 +377,16 @@ func (c *Crawler) applyFormSuggestions(suggestions mapsutil.OrderedMap[string, s
 	return nil
 }
 
+// replaceText types value in place of the text a field already holds. Typing
+// alone inserts at the caret, after a preset value, so "Paris" became
+// "ParisParis".
+func replaceText(element *rod.Element, value string) error {
+	if err := element.SelectAllText(); err != nil {
+		return err
+	}
+	return element.Input(value)
+}
+
 // checkChoice ticks the option of a radio group or a checkbox whose own value
 // is the suggested one. A click on an already checked box would clear it, so
 // the state is read first.

@@ -1242,7 +1242,12 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
 	}
 	c.markLoggedIn(originOfURL(pageURL))
-	target := c.actionTarget(action)
+	target := ""
+	// a click the destructive guard refused was not followed, so its link is
+	// not loaded after sign-in either
+	if !c.refusesAction(action) {
+		target = c.actionTarget(action)
+	}
 	if target == "" || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
 		return nil
 	}
@@ -1365,16 +1370,13 @@ func loginFormListed(forms []*types.HTMLForm, err error, submitted *types.HTMLFo
 }
 
 // sameLoginForm matches the form the browser submits against a form on the
-// page after submit. The raw action and method stay stable when the response
-// changes the page URL or adds error styling.
+// page after submit. A rejected login can render the form again with a fresh
+// action on every response, so the method and field names identify it.
 func sameLoginForm(a, b *types.HTMLForm) bool {
 	if a == nil || b == nil {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(a.Method), strings.TrimSpace(b.Method)) {
-		return false
-	}
-	if a.Attributes["action"] != b.Attributes["action"] {
 		return false
 	}
 	return sameFormFieldNames(formFieldNames(a), formFieldNames(b))
@@ -1482,7 +1484,7 @@ func (c *Crawler) tryAutoLogin(ctx context.Context, page *browser.BrowserPage, h
 				c.logger.Debug("Could not find login field", slog.String("field", fieldName))
 				continue
 			}
-			if err := el.Input(value); err != nil {
+			if err := replaceText(el, value); err != nil {
 				c.logger.Debug("Could not fill login field", slog.String("field", fieldName))
 				continue
 			}

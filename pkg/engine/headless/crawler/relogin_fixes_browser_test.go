@@ -584,6 +584,133 @@ func TestSignInDoesNotRetryRejectedPassword(t *testing.T) {
 	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
 }
 
+// A login form that prefills the username sends the configured username
+// instead of typing it after the prefilled value.
+func TestSignInReplacesPrefilledUsername(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method != http.MethodPost {
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body>
+				<form method="post" action="/login">
+					<label>Email <input type="email" name="email" value="stale@example.com"></label>
+					<label>Password <input type="password" name="password"></label>
+					<button type="submit">Sign in</button>
+				</form>
+			</body></html>`)
+			return
+		}
+		_ = r.ParseForm()
+		mu.Lock()
+		loginPosts++
+		mu.Unlock()
+		if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+			return
+		}
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts)
+	require.True(t, c.loggedIn, "the prefilled username is replaced and the login accepted")
+}
+
+// A click the destructive guard refused is not loaded by signIn after login.
+func TestSignInDoesNotLoadRefusedClickTarget(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	deleteLoads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+		case r.URL.Path == "/account/delete":
+			mu.Lock()
+			deleteLoads++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Deleted</h1></body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{AllowDestructiveActions: false})
+	refused := &types.Action{
+		Type: types.ActionTypeLeftClick,
+		Element: &types.HTMLElement{
+			TagName:     "A",
+			TextContent: "Delete account",
+			Href:        server.URL + "/account/delete",
+			Attributes:  map[string]string{"href": server.URL + "/account/delete"},
+		},
+	}
+	require.NoError(t, c.signIn(context.Background(), page, refused, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.True(t, c.loggedIn)
+	require.Equal(t, 1, loginPosts)
+	require.Zero(t, deleteLoads, "the refused click target is not loaded after sign-in")
+}
+
+// A rejected login whose form action changes on each render still counts as
+// rejected, so the password is not submitted again.
+func TestSignInRejectsLoginWithChangingAction(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		render := 1
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			loginPosts++
+			render = loginPosts + 1
+			mu.Unlock()
+		}
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body>
+			<form method="post" action="/login?render=%d">
+				<label>Email <input type="email" name="email"></label>
+				<label>Password <input type="password" name="password"></label>
+				<button type="submit">Sign in</button>
+			</form>
+		</body></html>`, render)
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{PageMaxTimeout: 2 * time.Second})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.False(t, c.loggedIn)
+	require.True(t, c.loginRejected)
+	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+}
+
 // The credentials stay on the host that established the session, so another
 // in-scope login form does not receive them.
 func TestSignInStaysOnLoginHost(t *testing.T) {
