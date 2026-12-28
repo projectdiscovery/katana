@@ -514,7 +514,7 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 		// reading b.Page. The result travels on a buffered channel: the wait
 		// ends within 2*DOMStableWait, so a reader that comes after the poll
 		// costs nothing, and one that never comes does not hold the goroutine.
-		quiet, stop := b.Page.WithCancel()
+		quiet, stop := b.WithCancel()
 		defer stop()
 		settled := make(chan error, 1)
 		go func() {
