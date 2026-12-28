@@ -412,6 +412,18 @@ func TestValidatePageClassifyNeedsAnEngineThatClassifies(t *testing.T) {
 		require.Contains(t, err.Error(), "page-classify")
 	})
 
+	// -al and -rf switch the pure headless engine on themselves, after the
+	// engine flags are read, so a check that runs before them lets -pcl through
+	// to a run that will ignore it.
+	t.Run("rejected when -al switches the pure headless engine on", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.AuthCredentials = "user:pass"
+		opts.PageClassify = true
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "page-classify")
+	})
+
 	t.Run("accepted by the standard engine", func(t *testing.T) {
 		opts := newTestOptions()
 		opts.PageClassify = true
