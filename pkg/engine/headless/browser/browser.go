@@ -501,7 +501,18 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 			startURL = urlVal.Value.Str()
 		}
 
-		// 3. Poll for a different URL for up to URLPollTimeout.
+		// 3. Poll for a different URL for up to URLPollTimeout, while the
+		// page's own quiet window is watched at the same time. A click that
+		// navigates nothing - the common case in a crawl, where most elements
+		// are tried before one moves the page - used to spend the whole poll
+		// and then the idle and stability windows again, which is the largest
+		// single cost of a headless crawl and of this test suite.
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			_ = b.WaitNewStable(opts.DOMStableWait)
+		}()
+
 		urlChanged := false
 		if startURL != "" {
 			pollCount := int(opts.URLPollTimeout / opts.URLPollInterval)
@@ -521,7 +532,16 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 			return nil
 		}
 
-		// 4b. URL didn't change – fall back to broader heuristics.
+		// 4b. The URL did not change: the page is settled once its quiet
+		// window passed, which the wait above has been watching all along.
+		select {
+		case <-settled:
+			return nil
+		case <-time.After(opts.IdleWait):
+		}
+
+		// the page was still moving when the poll ended, so its quiet window
+		// is waited for here
 		_ = chained.WaitIdle(opts.IdleWait)
 		_ = b.WaitNewStable(opts.DOMStableWait)
 
