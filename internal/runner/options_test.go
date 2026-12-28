@@ -392,3 +392,31 @@ func TestValidateBlockResources(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
 	})
 }
+
+// TestValidateTimeout pins the request timeout: a negative value cannot mean
+// anything, and the engines read a non-positive one as "no timeout", so a
+// negative timeout silently removed the limit and one unresponsive host stalled
+// the crawl with no message.
+func TestValidateTimeout(t *testing.T) {
+	t.Run("a negative timeout is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = -5
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "timeout cannot be negative")
+	})
+
+	t.Run("a positive timeout is kept", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = 7
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 7, opts.Timeout)
+	})
+
+	t.Run("a zero timeout says the requests have no limit", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = 0
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 0, opts.Timeout)
+	})
+}

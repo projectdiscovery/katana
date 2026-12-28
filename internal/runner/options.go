@@ -64,6 +64,15 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps < 0 {
 		return errkit.New("max-scroll-steps cannot be negative")
 	}
+	if options.Timeout < 0 {
+		return errkit.New("timeout cannot be negative")
+	}
+	// the engines read a non-positive timeout as no limit at all, so a zero one
+	// is said out loud: without the notice the only sign is a crawl that never
+	// gives up on a host that never answers
+	if options.Timeout == 0 {
+		gologger.Info().Msgf("Request timeout is 0: requests wait with no limit, so a host that never answers stalls the crawl")
+	}
 
 	// Warn if -headless or -hh is used with -cwu (Chrome WebSocket URL)
 	// The ChromeWSUrl takes precedence and pure headless engine will be used
