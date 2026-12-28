@@ -193,3 +193,23 @@ func TestFormDataSetPostBody(t *testing.T) {
 	_, body := formSubmission(t, html)
 	require.Equal(t, "body=hello&c=1&c=2", body)
 }
+
+// TestFormDataSetShadowRootAndOptionText covers a control inside a declarative
+// shadow root, which the form outside it does not own, and the text of an
+// option that carries a space HTML does not collapse.
+func TestFormDataSetShadowRootAndOptionText(t *testing.T) {
+	t.Run("control in a declarative shadow root", func(t *testing.T) {
+		html := `<form action="/f"><template shadowrootmode="open"><input name="x" value="y"></template><input name="a" value="b"></form>`
+		require.Equal(t, "a=b", submittedQuery(t, html))
+	})
+
+	t.Run("no-break space in an option text", func(t *testing.T) {
+		html := "<form action=\"/f\"><select name=\"s\"><option>dark\u00a0blue</option></select></form>"
+		require.Equal(t, "s=dark%c2%a0blue", submittedQuery(t, html))
+	})
+
+	t.Run("a blank control under a name another control states", func(t *testing.T) {
+		html := `<form action="/f"><input name="q" value="one"><input name="q"></form>`
+		require.Equal(t, "q=one&q=katana", submittedQuery(t, html))
+	})
+}

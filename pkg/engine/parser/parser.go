@@ -1076,6 +1076,11 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 				}
 			}
 		}
+		// a shadow root between the control and the form means the form does not
+		// own it, whatever the template's inertness
+		if crossesShadowRoot(item, form) {
+			return
+		}
 		seen[item.Nodes[0]] = true
 		controls = append(controls, item)
 	}
@@ -1085,6 +1090,25 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 		}
 	})
 	return controls
+}
+
+// crossesShadowRoot reports whether a declarative shadow root sits between the
+// control and the form that would own it: the form outside that root does not
+// own a control inside it.
+func crossesShadowRoot(item, form *goquery.Selection) bool {
+	for node := item.Nodes[0].Parent; node != nil; node = node.Parent {
+		if node == form.Nodes[0] {
+			return false
+		}
+		if node.Type == html.ElementNode && node.Data == "template" {
+			for _, attr := range node.Attr {
+				if attr.Key == "shadowrootmode" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // isShadowedRadio reports whether a later checked radio of the same group and
@@ -1244,7 +1268,7 @@ func optionValue(option *goquery.Selection) string {
 	if value, ok := option.Attr("value"); ok {
 		return value
 	}
-	return strings.Join(strings.Fields(option.Text()), " ")
+	return strings.Join(strings.FieldsFunc(option.Text(), isASCIIWhitespace), " ")
 }
 
 // writeFormDataSet writes the entries a browser would submit for the form: the
@@ -1259,7 +1283,6 @@ func writeFormDataSet(ctx context.Context, d decider.Decider, body *formDataSet,
 	}
 	suggestions := utils.FormFillSuggestionsWithDecider(ctx, d, fields)
 
-	used := map[string]bool{}
 	for _, control := range controls {
 		name, _ := control.Attr("name")
 		if name == "" {
@@ -1275,15 +1298,10 @@ func writeFormDataSet(ctx context.Context, d decider.Decider, body *formDataSet,
 			for _, value := range values {
 				body.add(name, value)
 			}
-			used[name] = true
-			continue
-		}
-		if used[name] {
 			continue
 		}
 		if value, ok := suggestions.Get(name); ok {
 			body.add(name, value)
-			used[name] = true
 		}
 	}
 }
