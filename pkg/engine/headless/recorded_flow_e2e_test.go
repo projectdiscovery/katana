@@ -350,6 +350,49 @@ func TestE2E_Crawl_StaleRecordedFlowFallsBackToAutoLogin(t *testing.T) {
 		"auto-login fallback should unlock secret pages")
 }
 
+func TestE2E_Crawl_StaleRecordedFlowWrongPasswordWithoutFormFails(t *testing.T) {
+	t.Parallel()
+	skipIfNoBrowser(t)
+	browserlimit.Acquire(t)
+
+	lab, err := authlab.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lab.Close() })
+	classifier, err := dit.New()
+	require.NoError(t, err)
+
+	// The stale recording succeeds without a session, then the auto-login
+	// fallback posts a wrong password and lands on a 401 page without a form.
+	// No cookie or storage changed, so the fallback is not a session.
+	steps := []auth.LoginStep{
+		{Action: "navigate", Value: lab.URL + "/login"},
+		{Action: "click", Selector: "#email"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	c, err := crawler.New(crawler.Options{
+		Context:            ctx,
+		MaxBrowsers:        1,
+		MaxDepth:           1,
+		PageMaxTimeout:     15 * time.Second,
+		UseInstalledChrome: true,
+		NoSandbox:          true,
+		AuthUsername:       authlab.Username,
+		AuthPassword:       "wrong-password",
+		AuthSteps:          steps,
+		DitClassifier:      classifier,
+		Logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		ScopeValidator:     func(u string) bool { return strings.HasPrefix(u, lab.URL) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+
+	require.ErrorContains(t, c.Crawl(lab.URL+"/app/dashboard"), "did not establish authenticated browser state")
+	require.GreaterOrEqual(t, lab.LoginPosts.Load(), int64(1), "the wrong password was tried by the fallback")
+	require.Equal(t, int64(0), lab.DashboardHits.Load())
+}
+
 func TestE2E_Crawl_RecordedFlowRequiresNavigate(t *testing.T) {
 	t.Parallel()
 	skipIfNoBrowser(t)

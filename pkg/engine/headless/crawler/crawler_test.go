@@ -247,6 +247,29 @@ func TestLoginSubmitAllowedStaysOnLoginOrigin(t *testing.T) {
 	require.False(t, loginSubmitAllowed(form("https://app.example.com/login", "https://community.example.com/login"), pageURL, true, host), "a cross-origin formaction is kept off the credentials")
 }
 
+func TestLoginSubmitControlPrefersExplicitSubmit(t *testing.T) {
+	toggle := &types.HTMLElement{TagName: "BUTTON", Type: "submit", XPath: "//form/button[1]", Attributes: map[string]string{"id": "toggle"}}
+	explicit := &types.HTMLElement{TagName: "BUTTON", Type: "submit", XPath: "//form/button[2]", Attributes: map[string]string{"type": "submit"}}
+	form := &types.HTMLForm{Action: "https://app.example.com/login", Elements: []*types.HTMLElement{toggle, explicit}}
+	require.Same(t, explicit, loginSubmitControl(form), "the login form prefers the explicit submit control")
+	require.Same(t, toggle, firstSubmitControl(form), "ordinary form fill keeps the first submit control")
+
+	fallback := &types.HTMLForm{Action: "https://app.example.com/login", Elements: []*types.HTMLElement{toggle}}
+	require.Same(t, toggle, loginSubmitControl(fallback), "a login form without an explicit submit falls back to the first submit control")
+}
+
+func TestLoginSubmitAllowedUsesExplicitSubmitTarget(t *testing.T) {
+	form := &types.HTMLForm{
+		Action: "https://app.example.com/login",
+		Elements: []*types.HTMLElement{
+			{TagName: "BUTTON", Type: "submit", XPath: "//form/button[1]", Attributes: map[string]string{"id": "toggle"}},
+			{TagName: "BUTTON", Type: "submit", XPath: "//form/button[2]", Attributes: map[string]string{"type": "submit", "formaction": "https://community.example.com/login"}},
+		},
+	}
+	require.False(t, loginSubmitAllowed(form, "https://app.example.com/login", true, "https://app.example.com"),
+		"the explicit submit control's formaction decides whether the credentials may be sent")
+}
+
 func TestPostLoginOriginUsesCurrentPage(t *testing.T) {
 	require.Equal(t, "https://app.example.com", postLoginOrigin("https://app.example.com/home", "https://sso.example.com/login"))
 	require.Equal(t, "https://sso.example.com", postLoginOrigin("", "https://sso.example.com/login"))

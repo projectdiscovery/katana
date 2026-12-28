@@ -1229,3 +1229,54 @@ func TestSignInRejectionPageWithoutFormStopsSignIn(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
 }
+
+// An untyped button before the real submit, such as a show-password toggle,
+// does not take the login click: auto-login clicks the explicit submit control
+// and posts the credentials.
+func TestSignInPrefersExplicitSubmitOverUntypedToggle(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "live", Path: "/"})
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><head><title>Sign in</title></head><body>
+<h1>Sign in to your account</h1>
+<form method="post" action="/login">
+	<label>Email <input type="email" name="email"></label>
+	<label>Password <input id="password" type="password" name="password"></label>
+	<button id="toggle" onclick="event.preventDefault(); document.getElementById('password').type = 'text'">Show password</button>
+	<button type="submit">Sign in</button>
+</form></body></html>`)
+		case r.URL.Path == "/dashboard":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Dashboard</h1></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	loggedIn, rejected, _ := c.loginState()
+	require.True(t, loggedIn, "the explicit submit posted the credentials")
+	require.False(t, rejected)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts, "the untyped toggle did not take the click")
+}

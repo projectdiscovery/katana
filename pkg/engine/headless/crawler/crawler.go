@@ -1428,7 +1428,11 @@ func (c *Crawler) runRecordedAuthFlow(ctx context.Context) error {
 			if submittedForm != nil {
 				_ = page.WaitPageLoadHeurisitics()
 				c.waitForLoginResult(page, submittedForm)
-				if !loginFormPresent(page, submittedForm) {
+				fallback, cookieErr := auth.CaptureSessionState(page.Page)
+				if cookieErr != nil {
+					return cookieErr
+				}
+				if !loginFormPresent(page, submittedForm) && auth.SessionStateChanged(before, fallback) {
 					currentURL := ""
 					if info, infoErr := page.Info(); infoErr == nil {
 						currentURL = info.URL
@@ -1865,7 +1869,7 @@ func loginField(page *browser.BrowserPage, form *types.HTMLForm, fieldName strin
 // submitLoginForm submits the form whose fields were filled, unless the
 // destructive guard refuses it or its live target.
 func (c *Crawler) submitLoginForm(ctx context.Context, page *browser.BrowserPage, form *types.HTMLForm) (bool, error) {
-	submitter := firstSubmitControl(form)
+	submitter := loginSubmitControl(form)
 	if submitter == nil {
 		return false, nil
 	}
@@ -1898,7 +1902,7 @@ func (c *Crawler) submitLoginForm(ctx context.Context, page *browser.BrowserPage
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		host := hostOfURL(formSubmitTarget(form))
+		host := hostOfURL(formSubmitTargetFor(form, submitter))
 		if host == "" {
 			if info, infoErr := page.Info(); infoErr == nil {
 				host = hostOfURL(info.URL)

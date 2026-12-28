@@ -71,10 +71,13 @@ func (c *Crawler) navigationTarget(action *types.Action) string {
 // crawl submits the form with its first submit control, and a formaction on that
 // control overrides the form's action, so the control decides the destination.
 func formSubmitTarget(form *types.HTMLForm) string {
-	submitter := firstSubmitControl(form)
-	if submitter == nil {
-		// processForm fills the fields and clicks nothing, so a form without a
-		// submit control sends no request
+	return formSubmitTargetFor(form, firstSubmitControl(form))
+}
+
+// formSubmitTargetFor returns the URL submitting form through submitter sends
+// the browser to. A form without a submit control sends no request.
+func formSubmitTargetFor(form *types.HTMLForm, submitter *types.HTMLElement) string {
+	if form == nil || submitter == nil {
 		return ""
 	}
 	formAction, ok := submitter.Attributes["formaction"]
@@ -102,7 +105,7 @@ func loginSubmitAllowed(form *types.HTMLForm, pageURL string, loggedIn bool, log
 	if !loggedIn || loginHost == "" {
 		return true
 	}
-	target := formSubmitTarget(form)
+	target := formSubmitTargetFor(form, loginSubmitControl(form))
 	if target == "" {
 		target = pageURL
 	} else if parsed, err := url.Parse(target); err == nil && !parsed.IsAbs() {
@@ -134,4 +137,26 @@ func firstSubmitControl(form *types.HTMLForm) *types.HTMLElement {
 		}
 	}
 	return nil
+}
+
+// loginSubmitControl returns the control submitLoginForm clicks for a login
+// form: the first submit control with an explicit type=submit attribute, so an
+// untyped button such as a show-password toggle does not take the click, and
+// otherwise the first submit control.
+func loginSubmitControl(form *types.HTMLForm) *types.HTMLElement {
+	if form == nil {
+		return nil
+	}
+	for _, field := range form.Elements {
+		if field == nil || field.XPath == "" || field.Type != "submit" {
+			continue
+		}
+		if field.TagName != "INPUT" && field.TagName != "BUTTON" {
+			continue
+		}
+		if strings.EqualFold(field.Attributes["type"], "submit") {
+			return field
+		}
+	}
+	return firstSubmitControl(form)
 }
