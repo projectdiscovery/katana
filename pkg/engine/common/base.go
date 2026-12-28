@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -367,16 +366,6 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 			return false
 		}
 	}
-	if port := effectivePort(u); port > 0 && !np.ValidatePort(port) {
-		return false
-	}
-	if (np.DenyRanger != nil && np.DenyRanger.Size() > 0) || (np.AllowRanger != nil && np.AllowRanger.Size() > 0) {
-		if ip := net.ParseIP(hostname); ip != nil {
-			if !np.ValidateAddress(ip.String()) {
-				return false
-			}
-		}
-	}
 	// a rule can name the port the url leaves out, and the request goes to that
 	// port: the host is asked about with the scheme's default port too
 	if u.Port() == "" {
@@ -393,24 +382,6 @@ func ValidateNetworkPolicy(np *networkpolicy.NetworkPolicy, rawURL string) bool 
 		}
 	}
 	return true
-}
-
-// effectivePort returns the port a request to u reaches, including the default
-// port of http and https URLs.
-func effectivePort(u *url.URL) int {
-	if port := u.Port(); port != "" {
-		if n, err := strconv.Atoi(port); err == nil {
-			return n
-		}
-		return 0
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http":
-		return 80
-	case "https":
-		return 443
-	}
-	return 0
 }
 
 func (s *Shared) ValidateScope(URL string, root string) bool {
