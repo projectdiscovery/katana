@@ -1595,6 +1595,21 @@ func TestFormAssociatedControls(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-ancestor.found?mine=1", navigationRequests[0].URL, "a control whose form attribute names another form or no form must not join its ancestor's data set")
 		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-other.found?theirs=4&other=2", navigationRequests[1].URL, "the control belongs to the form its form attribute names")
 	})
+	t.Run("a control in a nested form is only submitted with the nearest form", func(t *testing.T) {
+		// a form end tag inside an open div lets the next form nest in the first
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form id="f5" action="/test/outer.found" method="GET">
+			<input type="text" name="outer" value="1">
+			<div></form>
+			<form id="f6" action="/test/inner.found" method="GET">
+				<input type="text" name="inner" value="2">
+			</form></div>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Equal(t, 1, documentReader.Find("form form").Length())
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		require.Equal(t, "https://security-crawl-maze.app/test/outer.found?outer=1", navigationRequests[0].URL)
+		require.Equal(t, "https://security-crawl-maze.app/test/inner.found?inner=2", navigationRequests[1].URL)
+	})
 }
 
 func TestFormSubmitterRules(t *testing.T) {
