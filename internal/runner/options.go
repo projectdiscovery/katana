@@ -64,16 +64,23 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps < 0 {
 		return errkit.New("max-scroll-steps cannot be negative")
 	}
-	// a limit reader of zero or fewer bytes reads nothing, so the run keeps the
-	// value and says what it will do. The browser engines still parse the page
-	// they hold, so the warning is about the body and not about the links.
-	if options.BodyReadSize <= 0 {
+	// A negative size is not a smaller limit, it is a size no reader can use:
+	// the standard engine reads nothing while CapResponseBody leaves the body
+	// whole for the browser engines, so the run would report one thing and do
+	// another. Zero does mean "read no body" everywhere, and that is kept.
+	if options.BodyReadSize < 0 {
+		return errkit.New("max-response-size cannot be negative, use 0 to read no body")
+	}
+	// A limit reader of zero bytes reads nothing, so the run keeps the value and
+	// says what it will do. The browser engines still parse the page they hold,
+	// so the notice is about the body and not about the links.
+	if options.BodyReadSize == 0 {
 		// Info, not Warning: a run without -v or -debug logs up to Info, and a
 		// notice the default level drops would leave the empty crawl unexplained.
 		// The wording stays with what the engines do: the standard engine reads no
 		// page body and finds no link in it, and the browser engines still parse
 		// the page they hold and only leave the body out of the result.
-		gologger.Info().Msgf("max response size is not positive: the standard engine reads no page body and finds no link in it, and the browser engines report no body although they still parse the page they loaded")
+		gologger.Info().Msgf("max response size is zero: the standard engine reads no page body and finds no link in it, and the browser engines report no body although they still parse the page they loaded")
 	}
 
 	// Warn if -headless or -hh is used with -cwu (Chrome WebSocket URL)

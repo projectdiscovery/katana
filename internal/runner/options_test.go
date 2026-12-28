@@ -164,6 +164,18 @@ func TestValidateHeadlessFlags(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "max-scroll-steps")
 	})
 
+	t.Run("negative max response size is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.BodyReadSize = -1
+		require.ErrorContains(t, validateOptions(opts), "max-response-size")
+	})
+
+	t.Run("zero max response size is accepted", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.BodyReadSize = 0
+		require.NoError(t, validateOptions(opts), "zero means read no body and stays allowed")
+	})
+
 	t.Run("negative lazy scroll limit is rejected", func(t *testing.T) {
 		opts := newTestOptions()
 		opts.Headless = true
