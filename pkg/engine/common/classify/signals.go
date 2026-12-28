@@ -2,6 +2,7 @@ package classify
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -106,7 +107,7 @@ var loginPhrases = []string{
 
 // challengeProtection returns the bot protection that answered in, or "" when
 // the response is not an interstitial.
-func challengeProtection(in Input, body string) string {
+func challengeProtection(in Input, body string, visibleWords func() int, document bool) string {
 	if in.Header != nil {
 		header := make(http.Header, len(in.Header))
 		for name, values := range in.Header {
@@ -136,12 +137,15 @@ func challengeProtection(in Input, body string) string {
 	// nothing else on it, so a marker counts when the request was rejected or
 	// when the title or heading says the page is a check and the page is short:
 	// an article titled "Security check" is still an article.
+	if !document {
+		return ""
+	}
 	lower := strings.ToLower(body)
 	for _, entry := range challengeBodyMarkers {
 		if !strings.Contains(lower, entry.marker) {
 			continue
 		}
-		if rejectedStatus(in.StatusCode) || (phraseInHeading(body, challengePhrases) != "" && shortPage(body)) {
+		if rejectedStatus(in.StatusCode) || (phraseInHeading(body, challengePhrases) != "" && shortPage(visibleWords())) {
 			return entry.name
 		}
 	}
@@ -241,24 +245,111 @@ func isDigitByte(b byte) bool {
 	return b >= '0' && b <= '9'
 }
 
-// loginWall reports whether the body carries a sign-in form: a password input
-// together with a title, heading or form action that names signing in. A
-// password field on its own is an account page, not a wall.
+// loginWall reports whether the page is a sign-in page: a form with a
+// password field, on a page that says it is the wall. A password field on its
+// own is an account page, not a wall, and a sign-in widget in the header of an
+// ordinary page is a link to the wall rather than the wall: reading the whole
+// page as one drops the forms the crawl came for, such as its search box.
 func loginWall(body string) bool {
 	if !hasPasswordInput(body) {
 		return false
 	}
-	if phraseInHeading(body, loginPhrases) != "" {
+	forms := pageForms(body)
+	passwordForm, signInForm, others := false, false, 0
+	for _, form := range forms {
+		switch {
+		case !form.hasPassword:
+			others++
+		case namesSignIn(form.action):
+			passwordForm, signInForm = true, true
+		default:
+			passwordForm = true
+			others++
+		}
+	}
+	if len(forms) == 0 {
+		// the markup carries a password field without a form around it, so
+		// there is no action to read: the page's own words decide
+		passwordForm = true
+	}
+	// The title or heading naming a sign-in is the page saying what it is,
+	// whatever else it carries.
+	if passwordForm && phraseInHeading(body, loginPhrases) != "" {
 		return true
 	}
-	lower := strings.ToLower(body)
-	for _, phrase := range loginPhrases {
-		if strings.Contains(lower, `action="`+phrase) || strings.Contains(lower, "action='/"+phrase) || strings.Contains(lower, `action="/`+phrase) {
+	// Without that, the sign-in form has to be the page.
+	return signInForm && others == 0
+}
+
+// formTag is one form of a page, read from the markup.
+type formTag struct {
+	action      string
+	hasPassword bool
+}
+
+// actionAttr reads the action attribute of a form tag.
+var actionAttr = regexp.MustCompile(`(?i)\baction\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
+
+// actionOf returns the action a form tag carries, or "".
+func actionOf(tag string) string {
+	match := actionAttr.FindStringSubmatch(tag)
+	if match == nil {
+		return ""
+	}
+	for _, group := range match[2:] {
+		if group != "" {
+			return group
+		}
+	}
+	return ""
+}
+
+// pageForms returns the forms in body in the order they appear. The classifier
+// has no document on the engines that only carry the body, so the forms are
+// read from the markup.
+func pageForms(body string) []formTag {
+	var forms []formTag
+	lower := lowerASCII(body)
+	for offset := 0; ; {
+		open := indexElement(lower, "<form", offset)
+		if open < 0 {
+			return forms
+		}
+		start := strings.IndexByte(lower[open:], '>')
+		if start < 0 {
+			return forms
+		}
+		start += open + 1
+		end := indexElement(lower, "</form", start)
+		if end < 0 {
+			return forms
+		}
+		forms = append(forms, formTag{
+			action:      actionOf(lower[open:start]),
+			hasPassword: hasPasswordInput(lower[start:end]),
+		})
+		offset = end
+	}
+}
+
+// namesSignIn reports whether a form action names signing in. The separators a
+// path may carry are dropped first, so Rails' /users/sign_in is read the same
+// as /login.
+func namesSignIn(action string) bool {
+	if action == "" {
+		return false
+	}
+	normalized := strings.NewReplacer("_", "", "-", "", "%5f", "", "%2d", "").Replace(strings.ToLower(action))
+	for _, word := range signInActions {
+		if strings.Contains(normalized, word) {
 			return true
 		}
 	}
 	return false
 }
+
+// signInActions are the words a sign-in form's action carries.
+var signInActions = []string{"signin", "login", "logon", "signon", "authenticate"}
 
 // hasPasswordInput reports whether the body carries a password field.
 func hasPasswordInput(body string) bool {
@@ -294,7 +385,11 @@ func elementText(body, tag string) string {
 	// the offsets come from the lower-cased copy and are applied to it: lower
 	// casing can change a character's byte length, so an offset found there
 	// does not index the original
-	text := lower[start : start+end]
+	//
+	// the tags inside the element are dropped before the text is read: a
+	// heading whose link points at /p/404 is a heading about a page, not a
+	// missing page, and its markup is not what a reader sees
+	text := strings.Join(strings.Fields(stripTags(lower[start:start+end])), " ")
 	if len(text) > maxHeading {
 		text = text[:maxHeading]
 	}

@@ -111,6 +111,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		mainFrameID = tree.FrameTree.Frame.ID
 	}
 	var blockedDoc atomic.Pointer[navigation.Response]
+	// landedDoc is the main-frame document the browser ended up on when the
+	// requested URL redirected: the response recorded for the requested URL is
+	// the hop, whose status is the redirect's and whose body is empty.
+	var landedDoc atomic.Pointer[navigation.Response]
 	// oosRedirect holds the in-scope main-document redirect whose target is
 	// out of scope: the browser is handed an empty document instead, so the
 	// external host is never requested and the redirect itself is the result
@@ -362,6 +366,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		response.ContentLength = resp.ContentLength
 		if isBlockedDoc {
 			blockedDoc.Store(resp)
+		}
+		if e.ResourceType == proto.NetworkResourceTypeDocument && e.FrameID == mainFrameID &&
+			!matchOriginalURL && !resp.IsRedirect() {
+			landedDoc.Store(resp)
 		}
 
 		// Rejected main docs still record response metadata so the crawl does
@@ -681,6 +689,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 	response.Resp.Request.URL = parsed.URL
 
+	// The document the browser landed on is the one that was served. The status
+	// is kept beside the recorded one rather than over it: the response for the
+	// requested URL is the redirect, and that is what the crawl reports.
+	if landed := landedDoc.Load(); landed != nil {
+		response.DocumentStatus = landed.StatusCode
+	}
+
 	// Create a copy of interpolated shadow DOM elements and parse them separately
 	if domResult != nil && domResult.Root != nil {
 		// Traverse twice. The escaped markup goes to the goquery reader so an
@@ -695,12 +710,15 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		responseCopy := *response
 		responseCopy.Body = bodyBuilder.String()
 
-		// The shadow DOM is part of the document that was fetched, so the
-		// verdict is the one the main document got: the synthesized body is a
-		// fragment and no longer carries the title, the status or the header
-		// the classifier read.
-		shadowVerdict := c.PageVerdict(request, response)
-		shadowSkip, _ := c.PageParsePlan(request, response, shadowVerdict)
+		// The shadow DOM is part of the document the browser rendered, so the
+		// verdict is taken on that document: the intercepted body is the source
+		// the page was served as, and a page a script built says nothing about
+		// what is on it from there. The synthesized body is a fragment and no
+		// longer carries the title, so the rendered document is what is read.
+		rendered := *response
+		rendered.Body = body
+		shadowVerdict := c.PageVerdict(request, &rendered)
+		shadowSkip, _ := c.PageParsePlan(request, &rendered, shadowVerdict)
 
 		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(htmlBuilder.String()))
 		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) && !shadowSkip {

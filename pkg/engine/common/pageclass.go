@@ -21,9 +21,15 @@ func (s *Shared) PageVerdict(req *navigation.Request, resp *navigation.Response)
 	if resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil {
 		url = resp.Resp.Request.URL.String()
 	}
+	status := resp.StatusCode
+	if resp.DocumentStatus > 0 {
+		// a redirect records its own status on the response the crawl reports,
+		// and the document behind it is the one classified
+		status = resp.DocumentStatus
+	}
 	return s.pageClassifier.Classify(classify.Input{
 		URL:         url,
-		StatusCode:  resp.StatusCode,
+		StatusCode:  status,
 		ContentType: contentType(resp),
 		Header:      responseHeader(resp),
 		Body:        resp.Body,

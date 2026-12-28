@@ -174,30 +174,50 @@ func (c *Classifier) Classify(in Input) Verdict {
 		body = body[:c.opts.ScanLimit]
 	}
 	host := hostOf(in.URL)
-
-	// A body that is not a document is not a challenge or an error page: a
-	// script or a JSON payload has no title and no heading, and reading one
-	// for markers only produces verdicts about text that is not a page.
-	if !isDocument(in.ContentType) {
-		return Verdict{Kind: KindPage, Reason: "not a document"}
+	// The words a reader sees are counted over the whole body when a check
+	// needs them: a body cut at the scan limit leaves a lower bound, not a
+	// count, and a page whose text starts past the cut is not a short one.
+	// It is counted once and only when something asks.
+	words, counted := 0, false
+	visibleWords := func() int {
+		if !counted {
+			words, counted = len(strings.Fields(visibleText(in.Body))), true
+		}
+		return words
 	}
+	document := isDocument(in.ContentType)
 
-	if protection := challengeProtection(in, body); protection != "" {
+	// The protection headers are read first: the interstitial a site serves
+	// carries its own status, and that status is often one the error branch
+	// below would take for the server's own error page.
+	if protection := challengeProtection(in, body, visibleWords, document); protection != "" {
 		return Verdict{Kind: KindChallenge, Reason: protection}
 	}
 
-	switch {
-	case in.StatusCode == http.StatusUnauthorized:
+	// The status is read before the media type: a 401 is a sign-in wall and a
+	// 5xx an error document whatever the body is, and a JSON error answer is
+	// still a document the crawl must not read the Link header of. Only the
+	// body markers below need a document, because only a document has a title
+	// and a heading to read them from.
+	if in.StatusCode == http.StatusUnauthorized {
 		return Verdict{Kind: KindLoginWall, Reason: "401"}
-	case isErrorStatus(in.StatusCode):
+	}
+	if isErrorStatus(in.StatusCode) {
 		// Only a document a host serves for a name it does not have, or for a
 		// server that failed, is a template a later 200 can be matched against:
 		// a 400 or a 403 answers a request, and a page that answers the same
 		// request with a 200 is not that host's missing page.
-		if learnsTemplate(in.StatusCode) {
+		if document && learnsTemplate(in.StatusCode) {
 			c.learn(host, in, in.Body, KindError)
 		}
 		return Verdict{Kind: KindError, Reason: statusReason(in.StatusCode)}
+	}
+
+	// A body that is not a document is not a challenge or an error page: a
+	// script or a JSON payload has no title and no heading, and reading one
+	// for markers only produces verdicts about text that is not a page.
+	if !document {
+		return Verdict{Kind: KindPage, Reason: "not a document"}
 	}
 
 	// A page whose own title says it is not there is a soft 404 even the first
@@ -205,12 +225,12 @@ func (c *Classifier) Classify(in Input) Verdict {
 	// shape rather than its words. The words alone are not enough: a reference
 	// page about 404s says the same thing, so the phrase has to be backed by a
 	// second signal.
-	if phrase := notFoundPhrase(body); phrase != "" && shortPage(body) {
-		c.learn(host, in, in.Body, KindSoftNotFound)
+	if phrase := notFoundPhrase(body); phrase != "" && shortPage(visibleWords()) {
+		c.learnFromBody(host, in, KindSoftNotFound)
 		return Verdict{Kind: KindSoftNotFound, Reason: "not found page: " + phrase}
 	}
-	if phrase := errorPhrase(body); phrase != "" {
-		c.learn(host, in, in.Body, KindError)
+	if phrase := errorPhrase(body); phrase != "" && shortErrorPage(visibleWords()) {
+		c.learnFromBody(host, in, KindError)
 		return Verdict{Kind: KindError, Reason: "error page: " + phrase}
 	}
 	if sample, ok := c.matchesTemplate(host, in, in.Body); ok {
@@ -251,11 +271,33 @@ func statusReason(status int) string {
 // 404 as its subject.
 const maxNotFoundWords = 300
 
+// maxErrorWords is how much text a page that carries an error template may
+// have and still be the error itself. It is larger than a missing page's
+// allowance because a framework error page carries a stack trace, and a
+// traceback is long; past this the page is a document about the error, and its
+// links are the site's.
+const maxErrorWords = 1000
+
 // shortPage reports whether the body carries little enough text to be the
 // missing page itself rather than a page about one: the second signal a heading
-// that names a missing page is backed by.
-func shortPage(body string) bool {
-	return len(strings.Fields(visibleText(body))) <= maxNotFoundWords
+// that names a missing page is backed by. A body that was cut at the scan limit
+// is not short: the words left in it are a lower bound, not a count.
+func shortPage(words int) bool {
+	return words <= maxNotFoundWords
+}
+
+// shortErrorPage is shortPage for a page carrying an error template.
+func shortErrorPage(words int) bool {
+	return words <= maxErrorWords
+}
+
+// learnFromBody remembers a body the classifier recognised as an error by its
+// words. A throttled or rejected answer is not a template: it answers this
+// request, and a later 200 that looks like it is not the host's error page.
+func (c *Classifier) learnFromBody(host string, in Input, kind Kind) {
+	if learnsTemplate(in.StatusCode) || in.StatusCode < http.StatusBadRequest {
+		c.learn(host, in, in.Body, kind)
+	}
 }
 
 // learn remembers the body of an error document for its host, so a later

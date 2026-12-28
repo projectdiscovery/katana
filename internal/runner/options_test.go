@@ -392,3 +392,36 @@ func TestValidateBlockResources(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
 	})
 }
+
+func TestValidatePageClassifyNeedsAnEngineThatClassifies(t *testing.T) {
+	t.Run("rejected with the pure headless engine", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Headless = true
+		opts.PageClassify = true
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "page-classify")
+	})
+
+	t.Run("rejected when -cwu forces the pure headless engine", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.ChromeWSUrl = "ws://127.0.0.1:9222/devtools/browser/x"
+		opts.PageClassify = true
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "page-classify")
+	})
+
+	t.Run("accepted by the standard engine", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.PageClassify = true
+		require.NoError(t, validateOptions(opts))
+	})
+
+	t.Run("accepted by the hybrid engine", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.HeadlessHybrid = true
+		opts.PageClassify = true
+		require.NoError(t, validateOptions(opts))
+	})
+}

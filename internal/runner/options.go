@@ -49,6 +49,17 @@ func validateOptions(options *types.Options) error {
 	if options.Headless && options.HeadlessHybrid {
 		return errkit.New("flags -hl (headless) and -hh (hybrid) are mutually exclusive")
 	}
+	// -pcl is read by the standard and hybrid engines. The pure headless engine
+	// parses what the browser rendered without classifying it, so the flag
+	// would be accepted and change nothing.
+	if options.PageClassify {
+		if options.Headless {
+			return errkit.New("flags -hl (headless) and -pcl (page-classify) are mutually exclusive: the headless engine does not classify responses")
+		}
+		if options.ChromeWSUrl != "" {
+			return errkit.New("flags -cwu (chrome-ws-url) and -pcl (page-classify) are mutually exclusive: -cwu forces the pure headless engine, which does not classify responses")
+		}
+	}
 	if err := options.ValidateAIProvider(); err != nil {
 		return err
 	}
