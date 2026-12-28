@@ -384,3 +384,61 @@ func TestRedirectDoesNotRestoreCredentialsTheChainLost(t *testing.T) {
 	require.Empty(t, req.Header.Get("Authorization"), "a credential the chain lost was put back")
 	require.Empty(t, req.Header.Get("Cookie"), "a cookie the chain lost was put back")
 }
+
+func TestRedirectDropsCredentialsOnHTTPSDowngrade(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client.HTTPClient.CheckRedirect)
+
+	makeReq := func(raw string) *http.Request {
+		r := &http.Request{
+			URL:    mustParseURL(t, raw),
+			Header: http.Header{},
+			Response: &http.Response{Header: http.Header{
+				"Location": []string{raw},
+			}},
+		}
+		r.Header.Set("Authorization", "Bearer secret")
+		r.Header.Set("Cookie", "session=1")
+		r.Header.Set("Proxy-Authorization", "Basic c2VjcmV0")
+		return r
+	}
+
+	t.Run("same-host https to http strips credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+		req := makeReq("http://example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	})
+
+	t.Run("subdomain https to http strips credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+		req := makeReq("http://www.example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+	})
+
+	t.Run("downgrade after upgrade hop strips credentials", func(t *testing.T) {
+		via := []*http.Request{
+			{URL: mustParseURL(t, "http://example.com/start")},
+			{URL: mustParseURL(t, "https://example.com/mid")},
+		}
+		req := makeReq("http://example.com/end")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+	})
+
+	t.Run("http to https upgrade keeps credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "http://example.com/start")}}
+		req := makeReq("https://example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+		require.Equal(t, "session=1", req.Header.Get("Cookie"))
+	})
+}

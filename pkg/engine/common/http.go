@@ -190,7 +190,9 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							// there.
 							resolvedURL := req.URL
 							req.URL = parsed
-							if chainLostCredentials(via) {
+							downgraded := (via[0].URL != nil && strings.EqualFold(via[0].URL.Scheme, "https") ||
+								strings.EqualFold(via[len(via)-1].URL.Scheme, "https")) && !strings.EqualFold(parsed.Scheme, "https")
+							if downgraded || chainLostCredentials(via) {
 								// net/http re-derives the headers of every hop from
 								// the first request, so a hop whose host it reads
 								// as the initial one carries the credentials again
