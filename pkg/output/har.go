@@ -577,6 +577,17 @@ func (w *harWriter) Close() error {
 
 func (w *harWriter) entry(result *Result) harEntry {
 	resp := result.Response.Resp
+	// a redirect chain leaves the hop's own answer on the request that
+	// followed it: the entry names the URL katana asked for, so that answer,
+	// not the final one, is the response to the request in the entry
+	hop := resp
+	if resp.Request != nil && resp.Request.Response != nil && resp.Request.URL != nil &&
+		result.Request.URL != "" && result.Request.URL != resp.Request.URL.String() {
+		hop = resp.Request.Response
+	}
+	// the Location is written as the server sent it, which is what the rest of
+	// this file does with a header value
+	redirectURL := harRedactURL(hop.Header.Get("Location"))
 	started := result.Timestamp
 	if started.IsZero() {
 		started = time.Now()
@@ -655,13 +666,13 @@ func (w *harWriter) entry(result *Result) harEntry {
 		StartedDateTime: started.Format(time.RFC3339Nano),
 		Request:         request,
 		Response: harResponse{
-			Status:      resp.StatusCode,
-			StatusText:  http.StatusText(resp.StatusCode),
+			Status:      hop.StatusCode,
+			StatusText:  http.StatusText(hop.StatusCode),
 			HTTPVersion: httpVersion,
 			Cookies:     []harNameValue{},
-			Headers:     harHeaders(resp.Header),
+			Headers:     harHeaders(hop.Header),
 			Content:     content,
-			RedirectURL: harRedactURL(resp.Header.Get("Location")),
+			RedirectURL: redirectURL,
 			HeadersSize: -1,
 			BodySize:    len(body),
 		},

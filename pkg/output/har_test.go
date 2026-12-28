@@ -657,3 +657,55 @@ func TestHAREntryNamesTheRequestedURLNotTheRedirectTarget(t *testing.T) {
 	require.Len(t, har.Log.Entries, 1)
 	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
 }
+
+// A redirect chain leaves the hop's own answer on the request that followed
+// it. The entry for the URL that was asked for carries that answer, with its
+// status and where it pointed, so a HAR shows the chain rather than three
+// final answers.
+func TestHAREntryRecordsTheRedirectHopItMade(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request  struct{ URL string `json:"url"` } `json:"request"`
+				Response struct {
+					Status      int    `json:"status"`
+					RedirectURL string `json:"redirectURL"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	require.Len(t, har.Log.Entries, 1)
+	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
+	require.Equal(t, http.StatusFound, har.Log.Entries[0].Response.Status, "the hop's own status")
+	require.Equal(t, "/final", har.Log.Entries[0].Response.RedirectURL, "the Location as the server sent it")
+}
