@@ -363,9 +363,8 @@ func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 // and including the blank line that ends the head, which is where the body
 // starts. The body is written twice, as the parsed field and inside the dump,
 // so omitting the field and keeping the dump would leave the same bytes in the
-// line. A string
-// with no such line is payload rather than a dump, and an omitted body is not
-// written, so it comes back empty.
+// line. A string with no such line is payload rather than a dump, and an
+// omitted body is not written, so it comes back empty.
 func headerBlock(dump string) string {
 	crlf := strings.Index(dump, "\r\n\r\n")
 	lf := strings.Index(dump, "\n\n")
