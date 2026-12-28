@@ -596,7 +596,18 @@ func (w *harWriter) entry(result *Result) harEntry {
 		request.URL = harRedactURL(resp.Request.URL.String())
 		request.Headers = harHeaders(resp.Request.Header)
 		request.QueryString = harQuery(resp.Request.URL.Query())
-	} else if len(result.Request.Headers) > 0 {
+	}
+	// the entry names the URL that was requested. A followed redirect leaves
+	// resp.Request on the destination, so reading the URL from it wrote the
+	// redirect's target as the request and lost the hop that was made.
+	if result.Request.URL != "" {
+		request.URL = harRedactURL(result.Request.URL)
+		request.Method = result.Request.Method
+		if parsed, err := url.Parse(result.Request.URL); err == nil {
+			request.QueryString = harQuery(parsed.Query())
+		}
+	}
+	if resp.Request == nil && len(result.Request.Headers) > 0 {
 		header := http.Header{}
 		for name, value := range result.Request.Headers {
 			header.Set(name, value)

@@ -615,3 +615,45 @@ func TestHARRedactURLFragmentNestedAndEncoded(t *testing.T) {
 		})
 	}
 }
+
+// A followed redirect leaves resp.Request on the destination. Reading the
+// entry's URL from there named the target as the request and lost the hop
+// that was actually made.
+func TestHAREntryNamesTheRequestedURLNotTheRedirectTarget(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	final, _ := url.Parse("http://example.com/final")
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response: &navigation.Response{
+			Resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Request:    &http.Request{Method: http.MethodGet, URL: final},
+			},
+		},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	require.Len(t, har.Log.Entries, 1)
+	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
+}
