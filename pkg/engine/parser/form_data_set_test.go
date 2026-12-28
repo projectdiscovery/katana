@@ -1,0 +1,154 @@
+package parser
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/navigation"
+	urlutil "github.com/projectdiscovery/utils/url"
+	"github.com/stretchr/testify/require"
+)
+
+// formSubmission runs the parser over one document and returns the request a
+// form submission produces: its URL for a GET form, its body for a POST one.
+func formSubmission(t *testing.T, html string) (string, string) {
+	t.Helper()
+	base, err := urlutil.Parse("https://example.com/dir/page.html")
+	require.NoError(t, err)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	require.NoError(t, err)
+	resp := &navigation.Response{
+		Resp:   &http.Response{Request: (&http.Request{URL: base.URL}).WithContext(context.Background())},
+		Reader: doc,
+	}
+	p := NewResponseParser()
+	p.InitWithOptions(&Options{AutomaticFormFill: true})
+	for _, req := range p.ParseResponse(resp) {
+		if req.Tag != "form" {
+			continue
+		}
+		return req.URL, req.Body
+	}
+	t.Fatalf("no form submission was produced for %s", html)
+	return "", ""
+}
+
+// submittedQuery returns the query of a GET submission.
+func submittedQuery(t *testing.T, html string) string {
+	t.Helper()
+	raw, _ := formSubmission(t, html)
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	return parsed.RawQuery
+}
+
+// TestFormDataSetSkipsControlsABrowserNeverSends covers the controls a form
+// never sends: a control in a disabled fieldset, one in an inert template, and
+// an unchecked choice control.
+func TestFormDataSetSkipsControlsABrowserNeverSends(t *testing.T) {
+	t.Run("disabled fieldset", func(t *testing.T) {
+		html := `<form action="/f">
+			<fieldset disabled>
+				<legend><input name="inlegend" value="v"></legend>
+				<input name="out" value="w">
+				<select name="s"><option value="1" selected>one</option></select>
+			</fieldset>
+		</form>`
+		require.Equal(t, "inlegend=v", submittedQuery(t, html))
+	})
+
+	t.Run("inert template", func(t *testing.T) {
+		html := `<form action="/f"><template><input name="tpl" value="t"></template><input name="live" value="l"></form>`
+		require.Equal(t, "live=l", submittedQuery(t, html))
+	})
+
+	t.Run("unchecked checkbox", func(t *testing.T) {
+		html := `<form action="/f"><input type="checkbox" name="c" value="1"><input name="q" value="x"></form>`
+		require.Equal(t, "q=x", submittedQuery(t, html))
+	})
+}
+
+// TestFormDataSetKeepsTextAreaText covers a text area whose text is the value
+// the page submits. The fill suggestions must not stand in for it.
+func TestFormDataSetKeepsTextAreaText(t *testing.T) {
+	html := `<form action="/f"><textarea name="body">hello world</textarea></form>`
+	require.Equal(t, "body=hello+world", submittedQuery(t, html))
+
+	t.Run("leading newline dropped and line breaks sent as CRLF", func(t *testing.T) {
+		html := "<form action=\"/f\"><textarea name=\"body\">\nfirst\nsecond</textarea></form>"
+		require.Equal(t, "body=first%0D%0Asecond", submittedQuery(t, html))
+	})
+
+	t.Run("an empty text area still takes a fill value", func(t *testing.T) {
+		html := `<form action="/f"><textarea name="body"></textarea></form>`
+		require.NotEqual(t, "", submittedQuery(t, html))
+	})
+}
+
+// TestFormDataSetKeepsEveryValueOfAName covers the controls that carry more
+// than one value under one name, which the submission used to collapse.
+func TestFormDataSetKeepsEveryValueOfAName(t *testing.T) {
+	t.Run("checked checkboxes", func(t *testing.T) {
+		html := `<form action="/f">
+			<input type="checkbox" name="c" value="1" checked>
+			<input type="checkbox" name="c" value="2" checked>
+		</form>`
+		require.Equal(t, "c=1&c=2", submittedQuery(t, html))
+	})
+
+	t.Run("multiple select", func(t *testing.T) {
+		html := `<form action="/f">
+			<select name="s" multiple>
+				<option value="1" selected>one</option>
+				<option value="2">two</option>
+				<option value="3" selected>three</option>
+			</select>
+		</form>`
+		require.Equal(t, "s=1&s=3", submittedQuery(t, html))
+	})
+}
+
+// TestFormDataSetPrefersTheChoiceThePageMarks covers a radio group: only the
+// option the page checks is submitted, not an arbitrary one of the group.
+func TestFormDataSetPrefersTheChoiceThePageMarks(t *testing.T) {
+	firstChecked := `<form action="/f"><input type="radio" name="r" value="1" checked><input type="radio" name="r" value="2"></form>`
+	require.Equal(t, "r=1", submittedQuery(t, firstChecked))
+
+	secondChecked := `<form action="/f"><input type="radio" name="r" value="1"><input type="radio" name="r" value="2" checked></form>`
+	require.Equal(t, "r=2", submittedQuery(t, secondChecked))
+}
+
+// TestFormDataSetSelectDefaults covers the option a single select submits when
+// the page marks none, and the value an option without a value attribute
+// carries.
+func TestFormDataSetSelectDefaults(t *testing.T) {
+	t.Run("first option", func(t *testing.T) {
+		html := `<form action="/f"><select name="s"><option value="1">one</option><option value="2">two</option></select></form>`
+		require.Equal(t, "s=1", submittedQuery(t, html))
+	})
+
+	t.Run("option text as value", func(t *testing.T) {
+		html := `<form action="/f"><select name="s"><option>  dark   blue </option></select></form>`
+		require.Equal(t, "s=dark+blue", submittedQuery(t, html))
+	})
+
+	t.Run("last selected wins in a single select", func(t *testing.T) {
+		html := `<form action="/f"><select name="s"><option value="1" selected>one</option><option value="2" selected>two</option></select></form>`
+		require.Equal(t, "s=2", submittedQuery(t, html))
+	})
+}
+
+// TestFormDataSetPostBody covers the same entries in a POST body.
+func TestFormDataSetPostBody(t *testing.T) {
+	html := `<form action="/f" method="post">
+		<textarea name="body">hello</textarea>
+		<input type="checkbox" name="c" value="1" checked>
+		<input type="checkbox" name="c" value="2" checked>
+	</form>`
+	_, body := formSubmission(t, html)
+	require.Equal(t, "body=hello&c=1&c=2", body)
+}

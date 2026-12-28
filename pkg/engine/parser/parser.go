@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -1047,38 +1048,191 @@ func (set *formDataSet) encode() (string, string) {
 	}
 }
 
-// collectFormControls returns the form field suggestions for the controls
-// associated with a form: its descendants plus any controls elsewhere in the
-// document linked via the form attribute
-func collectFormControls(doc, form *goquery.Selection) []interface{} {
-	formFields := []interface{}{}
+// formControlSelections returns the controls a form submits, in tree order:
+// its descendants plus any controls elsewhere in the document linked through
+// the form attribute. A control a browser never sends is left out here, so no
+// part of a submission can carry it: a disabled control (or one inside a
+// disabled fieldset, except in that fieldset's first legend), a control in an
+// inert template, a control in a shadow root the form does not own, and a
+// submit, button, reset or image control, which is only sent when activated.
+func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
+	var controls []*goquery.Selection
 	seen := map[*html.Node]bool{}
 	add := func(item *goquery.Selection) {
 		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
 		}
-		// submit/button/image/reset controls are only successful when
-		// activated, so they never join the data set here
+		if inInertTemplate(item) || isDisabledControl(item) {
+			return
+		}
 		if item.Is("input") {
-			switch strings.ToLower(item.AttrOr("type", "")) {
+			switch utils.LowerASCII(item.AttrOr("type", "")) {
 			case "submit", "button", "image", "reset":
 				return
 			}
 		}
 		seen[item.Nodes[0]] = true
-		formFields = append(formFields, utils.ConvertGoquerySelectionToFormField(item))
+		controls = append(controls, item)
 	}
-	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
-		add(item)
+	doc.Find("input, select, textarea").Each(func(_ int, item *goquery.Selection) {
+		if owner := formOwner(doc, item); owner != nil && owner.Nodes[0] == form.Nodes[0] {
+			add(item)
+		}
 	})
-	if id, ok := form.Attr("id"); ok && id != "" {
-		doc.Find("input[form], select[form], textarea[form]").Each(func(index int, item *goquery.Selection) {
-			if fid, _ := item.Attr("form"); fid == id {
-				add(item)
+	return controls
+}
+
+// inInertTemplate reports whether a control sits inside a template that is
+// never rendered. A template with shadowrootmode is a declarative shadow root
+// attached to its host, so a control inside it is live.
+func inInertTemplate(item *goquery.Selection) bool {
+	inert := false
+	item.ParentsFiltered("template").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		if _, ok := template.Attr("shadowrootmode"); ok {
+			return true
+		}
+		inert = true
+		return false
+	})
+	return inert
+}
+
+// statedFormControlValues returns the values a control carries on the page, in
+// the order a submission sends them, and whether the page states one at all.
+// A control the page leaves empty reports false, so the fill suggestions can
+// supply a value for it.
+func statedFormControlValues(item *goquery.Selection) ([]string, bool) {
+	switch goquery.NodeName(item) {
+	case "textarea":
+		return []string{textareaValue(item)}, true
+	case "select":
+		values := selectSubmissionValues(item)
+		return values, len(values) > 0
+	case "input":
+		switch utils.LowerASCII(item.AttrOr("type", "")) {
+		case "checkbox", "radio":
+			// a choice control submits only when it is checked
+			if _, checked := item.Attr("checked"); !checked {
+				return nil, false
 			}
-		})
+			if value, ok := item.Attr("value"); ok {
+				return []string{value}, true
+			}
+			return []string{utils.ChoiceValue}, true
+		}
+		if value, ok := item.Attr("value"); ok && value != "" {
+			return []string{value}, true
+		}
 	}
-	return formFields
+	return nil, false
+}
+
+// isUncheckedChoice reports whether a control is a checkbox or radio the page
+// leaves unchecked, which a submission never carries.
+func isUncheckedChoice(item *goquery.Selection) bool {
+	if !item.Is("input") {
+		return false
+	}
+	switch utils.LowerASCII(item.AttrOr("type", "")) {
+	case "checkbox", "radio":
+		_, checked := item.Attr("checked")
+		return !checked
+	}
+	return false
+}
+
+// textareaValue reads a text area's value from its text content, the way a
+// browser does: one newline right after the start tag is dropped, and the
+// remaining line breaks are submitted as CRLF.
+func textareaValue(item *goquery.Selection) string {
+	value := item.Text()
+	value = strings.TrimPrefix(value, "\r\n")
+	value = strings.TrimPrefix(value, "\n")
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+	return strings.ReplaceAll(value, "\n", "\r\n")
+}
+
+// selectSubmissionValues returns the option values a select submits. A select
+// that allows several selections sends every selected option and nothing when
+// none is selected, while a single select keeps only the last selected option
+// and falls back to its first option when the page marks none.
+func selectSubmissionValues(item *goquery.Selection) []string {
+	options := item.Find("option")
+	if options.Length() == 0 {
+		return nil
+	}
+	_, multiple := item.Attr("multiple")
+	size := 0
+	if raw, ok := item.Attr("size"); ok {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+			size = parsed
+		}
+	}
+	var selected []string
+	options.Each(func(_ int, option *goquery.Selection) {
+		if _, ok := option.Attr("selected"); ok {
+			selected = append(selected, optionValue(option))
+		}
+	})
+	if multiple || size > 1 {
+		return selected
+	}
+	if len(selected) > 0 {
+		return selected[len(selected)-1:]
+	}
+	return []string{optionValue(options.First())}
+}
+
+// optionValue is the value an option submits: its value attribute, or its text
+// with the surrounding whitespace removed and inner runs collapsed, as a
+// browser reads it.
+func optionValue(option *goquery.Selection) string {
+	if value, ok := option.Attr("value"); ok {
+		return value
+	}
+	return strings.Join(strings.Fields(option.Text()), " ")
+}
+
+// writeFormDataSet writes the entries a browser would submit for the form: the
+// controls it sends, in tree order, with the value each one carries on the
+// page. A control the page leaves empty takes the value the fill suggestions
+// give it, so the crawl still explores a form whose fields are blank.
+func writeFormDataSet(ctx context.Context, d decider.Decider, body *formDataSet, doc, form *goquery.Selection) {
+	controls := formControlSelections(doc, form)
+	fields := make([]interface{}, 0, len(controls))
+	for _, control := range controls {
+		fields = append(fields, utils.ConvertGoquerySelectionToFormField(control))
+	}
+	suggestions := utils.FormFillSuggestionsWithDecider(ctx, d, fields)
+
+	used := map[string]bool{}
+	for _, control := range controls {
+		name, _ := control.Attr("name")
+		if name == "" {
+			continue
+		}
+		// a choice control the page leaves unchecked is not part of the data
+		// set, and no fill suggestion stands in for it: the submission has to
+		// be one the page itself would make
+		if isUncheckedChoice(control) {
+			continue
+		}
+		if values, stated := statedFormControlValues(control); stated {
+			for _, value := range values {
+				body.add(name, value)
+			}
+			used[name] = true
+			continue
+		}
+		if used[name] {
+			continue
+		}
+		if value, ok := suggestions.Get(name); ok {
+			body.add(name, value)
+			used[name] = true
+		}
+	}
 }
 
 // formOwner resolves the form owner of a control: the form attribute,
@@ -1250,12 +1404,7 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				body := newFormDataSet(method, encType)
 				body.charset = formSubmissionCharset(form, resp)
 
-				formFields := collectFormControls(resp.Reader.Selection, form)
-				dataMap := utils.FormFillSuggestionsWithDecider(deciderContext(resp), d, formFields)
-				dataMap.Iterate(func(key, value string) bool {
-					body.set(key, value)
-					return true
-				})
+				writeFormDataSet(deciderContext(resp), d, body, resp.Reader.Selection, form)
 				// the activated submit button contributes its own name/value,
 				// appended to the data set without replacing existing fields
 				// (an image button submits coordinates instead, which are not simulated)
@@ -1445,14 +1594,9 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 		// accept-charset can override; the action reference is resolved in the
 		// charset of the page, which is why the two are separate
 		body.charset = formSubmissionCharset(item, resp)
-		// Get the form field suggestions for all controls associated with the form
-		formFields := collectFormControls(resp.Reader.Selection, item)
-
-		dataMap := utils.FormFillSuggestionsWithDecider(ctx, d, formFields)
-		dataMap.Iterate(func(key, value string) bool {
-			body.set(key, value)
-			return true
-		})
+		// the data set is what the page itself carries, in tree order, with a
+		// fill suggestion only where the page leaves a control empty
+		writeFormDataSet(ctx, d, body, resp.Reader.Selection, item)
 		// a plain form submission is made by its default submitter, which
 		// contributes its own name/value when it can be activated
 		if submitterEntry {
