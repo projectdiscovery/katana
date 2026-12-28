@@ -33,7 +33,12 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 		// on the request that carries it, so a result without it is dropped,
 		// as -output-template '{{email}} - {{url}}' expects.
 		if !ok && !slices.Contains(FieldNames, tag) {
-			w.warnTemplateTagOnce(tag)
+			// a registered custom field is a field: a result without a value
+			// for it is dropped as before, but its tag is not invalid and
+			// saying so once per run would be wrong
+			if !hasCustomField(tag) {
+				w.warnTemplateTagOnce(tag)
+			}
 			return 0, fmt.Errorf("%w %q", errUnknownTag, tag)
 		}
 		// A known field the result has no value for (file on a directory URL,
