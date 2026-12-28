@@ -139,6 +139,17 @@ func TestGraphQLOperations(t *testing.T) {
 			t.Fatal("each match in an unbalanced literal reread its document window")
 		}
 	})
+
+	t.Run("a stray quote after the reread budget hides no other quote's query", func(t *testing.T) {
+		block := strings.Repeat(`\"query a{`, (64<<10)/10) + `"`
+		body := strings.Repeat(block, 32) + `;x('a \"query X { a');z('query Z { c }');y("query Y { b }")`
+		operations := GraphQLOperations(body)
+		var names []string
+		for _, operation := range operations {
+			names = append(names, operation.Name)
+		}
+		require.ElementsMatch(t, []string{"Z", "Y"}, names)
+	})
 }
 
 func TestGraphQLOperationsDecodedOperationName(t *testing.T) {

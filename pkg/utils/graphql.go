@@ -72,9 +72,9 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	type document struct{ kind, name, text, header string }
 	var queries []document
 	fragments := map[string]string{}
-	// matches before coveredTo lie inside a valid string already read, or
-	// inside an unbalanced literal once the reread budget is spent, and readTo
-	// tracks failed scans per quote so an unmatched quote cannot hide valid
+	// matches before coveredTo lie inside a valid string already read, and
+	// readTo tracks failed scans, and unbalanced literals once the reread
+	// budget is spent, per quote so an unmatched quote cannot hide valid
 	// queries using a different quote character
 	coveredTo := 0
 	reread := 0
@@ -98,13 +98,13 @@ func GraphQLOperations(body string) []GraphQLOperation {
 		syntax := graphqlSyntax(text)
 		// only a literal that holds a document covers the text it spans: a
 		// stray quote, as in a comment, can pair with the opening quote of a
-		// later string and would hide every query in between. An unbalanced
-		// literal covers its span once the bytes reread from such literals
-		// exceed the budget, so repeated matches inside one cannot rescan its
-		// whole window each time
+		// later string and would hide every query in between. Once the bytes
+		// reread from such literals exceed the budget, an unbalanced literal
+		// covers its span for its own quote only, so repeated matches inside
+		// one cannot rescan its whole window each time
 		if !balancedBraces(syntax) {
-			if reread += stop - start; reread > rereadBudget && stop > coveredTo {
-				coveredTo = stop
+			if reread += stop - start; reread > rereadBudget && stop > readTo[quote] {
+				readTo[quote] = stop
 			}
 			continue
 		}
