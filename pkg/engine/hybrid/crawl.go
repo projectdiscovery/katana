@@ -697,25 +697,24 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 
 	finalDocURL := request.URL
-	if info, infoErr := sessionPage.Timeout(timeout).Info(); infoErr == nil && info != nil && info.URL != "" {
-		finalDocURL = info.URL
+	infoCtx, infoCancel := context.WithTimeout(s.Ctx, timeout)
+	info, infoErr := proto.TargetGetTargetInfo{TargetID: page.TargetID}.Call(s.Browser.Context(infoCtx))
+	infoCancel()
+	if infoErr == nil && info != nil && info.TargetInfo != nil && info.TargetInfo.URL != "" {
+		finalDocURL = info.TargetInfo.URL
 	}
 	parsedDocURL, _ := url.Parse(finalDocURL)
 
 	response.Body = body
 	response.BodyIsUTF8 = true
-	if response.Reader != nil {
-		response.Reader.Url = parsedDocURL
-		if c.Options.Options.FormExtraction {
-			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
-		}
-	}
-
 	response.Reader, err = goquery.NewDocumentFromReader(strings.NewReader(response.Body))
 	if err != nil {
 		return nil, errkit.Wrap(err, "hybrid: could not parse html")
 	}
 	response.Reader.Url = parsedDocURL
+	if c.Options.Options.FormExtraction {
+		response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+	}
 
 	response.XhrRequests = xhrRequests
 

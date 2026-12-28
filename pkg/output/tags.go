@@ -495,13 +495,16 @@ func isGraphQLJSONBody(body string) bool {
 	}
 	for _, kw := range []string{"query", "mutation", "subscription", "fragment"} {
 		if strings.HasPrefix(ql, kw) && len(ql) > len(kw) {
-			next := ql[len(kw)]
-			if next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == '{' || next == '(' {
+			if !isGraphQLNameChar(ql[len(kw)]) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func isGraphQLNameChar(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func isAPIEndpoint(segments []string, ext, method, reqCT, respCT, soapAction string, resp *navigation.Response) bool {
@@ -1026,6 +1029,8 @@ func classifyDocumentForms(doc *goquery.Document, docURL, baseURL *url.URL, page
 			add(TagUpload)
 		}
 	})
+
+	var tableFormPwCounts map[*html.Node]int
 	doc.Find("form").Each(func(_ int, form *goquery.Selection) {
 		if enctype, exists := form.Attr("enctype"); exists && containsLower(enctype, "multipart/form-data") {
 			add(TagUpload)
@@ -1037,16 +1042,15 @@ func classifyDocumentForms(doc *goquery.Document, docURL, baseURL *url.URL, page
 		pwCount := 0
 		if form.Children().Length() == 0 && isTableParent(form.Parent()) {
 			// HTML5 parsers foster-parent inputs when a <form> is opened directly
-			// inside <table>/<tr>, leaving the <form> element empty. Count password
-			// inputs in the closest enclosing table that have no <form> ancestor.
-			form.Closest("table").Find("input").Each(func(_ int, sel *goquery.Selection) {
-				if sel.ParentsFiltered("form").Length() > 0 {
-					return
-				}
-				if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
-					pwCount++
-				}
-			})
+			// inside <table>/<tr>, leaving the <form> element empty. Build a single
+			// O(N) ownership map in document order so each password input outside
+			// any <form> is credited only to its preceding empty table form.
+			if tableFormPwCounts == nil {
+				tableFormPwCounts = indexTableFormPasswordInputs(doc)
+			}
+			if formNode := form.Get(0); formNode != nil {
+				pwCount = tableFormPwCounts[formNode]
+			}
 		} else {
 			form.Find("input").Each(func(_ int, sel *goquery.Selection) {
 				if typ, exists := sel.Attr("type"); exists && strings.EqualFold(strings.TrimSpace(typ), "password") {
@@ -1058,6 +1062,89 @@ func classifyDocumentForms(doc *goquery.Document, docURL, baseURL *url.URL, page
 			add(TagLogin)
 		}
 	})
+}
+
+func indexTableFormPasswordInputs(doc *goquery.Document) map[*html.Node]int {
+	counts := make(map[*html.Node]int)
+	if doc == nil || len(doc.Nodes) == 0 {
+		return counts
+	}
+	activeOwner := make(map[*html.Node]*html.Node)
+	var tableStack []*html.Node
+	formDepth := 0
+
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n == nil {
+			return
+		}
+		pushedTable := false
+		enteredForm := false
+		if n.Type == html.ElementNode {
+			tag := strings.ToLower(n.Data)
+			switch tag {
+			case "table":
+				tableStack = append(tableStack, n)
+				pushedTable = true
+			case "form":
+				enteredForm = true
+				formDepth++
+				if len(tableStack) > 0 && !hasElementChild(n) && isTableTagNode(n.Parent) {
+					activeOwner[tableStack[len(tableStack)-1]] = n
+				}
+			case "input":
+				if formDepth == 0 && len(tableStack) > 0 && isPasswordInputNode(n) {
+					if owner := activeOwner[tableStack[len(tableStack)-1]]; owner != nil {
+						counts[owner]++
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+		if enteredForm {
+			formDepth--
+		}
+		if pushedTable {
+			tableStack = tableStack[:len(tableStack)-1]
+		}
+	}
+
+	for _, root := range doc.Nodes {
+		walk(root)
+	}
+	return counts
+}
+
+func hasElementChild(n *html.Node) bool {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode {
+			return true
+		}
+	}
+	return false
+}
+
+func isTableTagNode(n *html.Node) bool {
+	if n == nil || n.Type != html.ElementNode {
+		return false
+	}
+	switch strings.ToLower(n.Data) {
+	case "table", "thead", "tbody", "tfoot", "tr":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPasswordInputNode(n *html.Node) bool {
+	for _, attr := range n.Attr {
+		if strings.EqualFold(attr.Key, "type") && strings.EqualFold(strings.TrimSpace(attr.Val), "password") {
+			return true
+		}
+	}
+	return false
 }
 
 func isTableParent(parent *goquery.Selection) bool {

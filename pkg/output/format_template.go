@@ -28,7 +28,7 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 		// Only a built-in field renders empty. A custom field has a value only
 		// on the request that carries it, so a result without it is dropped,
 		// as -output-template '{{email}} - {{url}}' expects.
-		if !ok && !slices.Contains(FieldNames, tag) {
+		if !ok && (!slices.Contains(FieldNames, tag) || (tag == "tags" && hasCustomField("tags"))) {
 			return 0, fmt.Errorf("%w %q", errUnknownTag, tag)
 		}
 		// A known field the result has no value for (file on a directory URL,

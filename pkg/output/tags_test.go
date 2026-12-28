@@ -948,6 +948,41 @@ func TestClassifyEndpointTags_ReviewRegressions(t *testing.T) {
 			want: []string{TagLogin},
 		},
 		{
+			name: "table password input belongs only to its preceding empty form",
+			result: &Result{
+				Request: &navigation.Request{Method: "GET", URL: "https://example.com/portal"},
+				Response: &navigation.Response{
+					Headers: navigation.Headers{"Content-Type": "text/html"},
+					Reader:  mustGoqueryDoc(t, `<table><form action="/register"><tr><td><input type="password" name="p"></td></tr></form><form action="/session"></form></table>`),
+				},
+			},
+			want: []string{TagRegister},
+		},
+		{
+			name: "graphql body with comma or comment after query keyword is tagged graphql",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/rpc",
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    `{"query":"query,{me{id}}"}`,
+				},
+			},
+			want: []string{TagAPI, TagGraphQL},
+		},
+		{
+			name: "graphql body with comment after query keyword is tagged graphql",
+			result: &Result{
+				Request: &navigation.Request{
+					Method:  "POST",
+					URL:     "https://example.com/rpc",
+					Headers: map[string]string{"Content-Type": "application/json"},
+					Body:    "{\"query\":\"query#c\\n{me{id}}\"}",
+				},
+			},
+			want: []string{TagAPI, TagGraphQL},
+		},
+		{
 			name: "ordinary JSON search request starting with query or mutation is not graphql",
 			result: &Result{
 				Request: &navigation.Request{
@@ -1034,6 +1069,25 @@ func TestStandardWriter_ExistingCustomFieldNamedTagsStillWorks(t *testing.T) {
 	raw, err := os.ReadFile(outPath)
 	require.NoError(t, err)
 	require.Equal(t, "tag:beta", strings.TrimSpace(string(raw)))
+
+	// Template referencing custom "tags" field drops results without a custom match.
+	tmplOut := filepath.Join(dir, "tmpl.txt")
+	tw, err := New(Options{
+		OutputTemplate:     "{{tags}} - {{url}}",
+		OutputFile:         tmplOut,
+		FieldConfig:        cfgPath,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+	require.NoError(t, tw.Write(res))
+	require.Error(t, tw.Write(&Result{
+		Request: &navigation.Request{Method: "GET", URL: "https://example.com/no-match"},
+	}))
+	require.NoError(t, tw.Close())
+
+	tmplRaw, err := os.ReadFile(tmplOut)
+	require.NoError(t, err)
+	require.Equal(t, "tag:beta - https://example.com/login\n", string(tmplRaw))
 }
 
 func TestStandardWriter_ResponseHeaderNamedTagsWorksWhenTaggingOff(t *testing.T) {
