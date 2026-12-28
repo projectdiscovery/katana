@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
 )
@@ -15,7 +16,15 @@ func hostOfURL(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	return parsed.Hostname()
+	return canonicalHost(parsed.Hostname())
+}
+
+// canonicalHost is the name a host's page budget is kept under. A host name is
+// case insensitive, and a name written as an absolute one carries a trailing
+// dot: every form of the same host has to share one budget, or a page that
+// links the absolute name buys the host a second one.
+func canonicalHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(host, "."))
 }
 
 // navigationTarget returns the URL an action sends the browser to, or "" when

@@ -1586,7 +1586,7 @@ func (c *Crawler) releaseDomainPage(host string) {
 	if c.options.DomainPages != nil {
 		pages = c.options.DomainPages
 	}
-	if val, ok := pages.Load(strings.ToLower(host)); ok {
+	if val, ok := pages.Load(canonicalHost(host)); ok {
 		val.(*atomic.Int64).Add(-1)
 	}
 }
@@ -1620,7 +1620,7 @@ func (c *Crawler) reserveDomainPage(host string) bool {
 	if c.options.DomainPages != nil {
 		pages = c.options.DomainPages
 	}
-	val, _ := pages.LoadOrStore(strings.ToLower(host), &atomic.Int64{})
+	val, _ := pages.LoadOrStore(canonicalHost(host), &atomic.Int64{})
 	counter := val.(*atomic.Int64)
 	limit := int64(c.options.MaxDomainPages)
 	// a refusal leaves the count as it was: a refused page is not a page the
