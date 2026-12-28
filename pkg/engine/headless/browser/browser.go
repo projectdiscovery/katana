@@ -509,8 +509,11 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 		// single cost of a headless crawl and of this test suite.
 		settled := make(chan struct{})
 		go func() {
-			defer close(settled)
-			_ = b.WaitNewStable(opts.DOMStableWait)
+			// a wait that ran out while the page was still moving is not a
+			// quiet page, so it does not close the channel
+			if err := b.WaitNewStable(opts.DOMStableWait); err == nil {
+				close(settled)
+			}
 		}()
 
 		urlChanged := false
@@ -534,9 +537,14 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 
 		// 4b. The URL did not change: the page is settled once its quiet
 		// window passed, which the wait above has been watching all along.
+		// The window may have passed before the poll ended, and the page may
+		// have moved since, so the quiet is confirmed over a shorter window
+		// before the wait is cut short.
 		select {
 		case <-settled:
-			return nil
+			if err := b.WaitNewStable(opts.DOMStableWait / 2); err == nil {
+				return nil
+			}
 		case <-time.After(opts.IdleWait):
 		}
 
