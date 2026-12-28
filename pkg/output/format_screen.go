@@ -12,6 +12,11 @@ func (w *StandardWriter) formatScreen(output *Result) ([]byte, error) {
 	if w.fields != "" {
 		result := formatField(output, w.fields)
 		for _, fop := range result {
+			// a field the run was asked to leave out is not printed, whichever
+			// format the result is written in
+			if w.excludedField(fop.field) {
+				continue
+			}
 			if w.verbose {
 				builder.WriteRune('[')
 				builder.WriteString(w.aurora.Blue(fop.field).String())
@@ -20,6 +25,12 @@ func (w *StandardWriter) formatScreen(output *Result) ([]byte, error) {
 			}
 			fmt.Fprintf(builder, "%s\n", fop.value)
 		}
+		return builder.Bytes(), nil
+	}
+
+	// the screen prints the url and nothing else unless -f names fields, so
+	// leaving url out leaves the line with nothing on it
+	if w.excludedField("url") {
 		return builder.Bytes(), nil
 	}
 

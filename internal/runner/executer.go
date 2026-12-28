@@ -119,6 +119,20 @@ func (r *Runner) showCompletionStats(startTime time.Time) {
 
 	// Show clean completion message
 	gologger.Info().Msgf("Crawl completed in %s. %d endpoints found.", timeStr, endpointCount)
+
+	// A field selection can leave a result with nothing to print. The run says
+	// so once, with the count, rather than a line for every result it left out.
+	if reporter, ok := r.crawlerOptions.OutputWriter.(interface {
+		EmptyFieldResults() (int64, string)
+	}); ok {
+		if left, fields := reporter.EmptyFieldResults(); left > 0 {
+			noun := "results"
+			if left == 1 {
+				noun = "result"
+			}
+			gologger.Info().Msgf("%d %s produced no output: the fields %s had no value on them.", left, noun, fields)
+		}
+	}
 }
 
 // formatDuration formats a duration in human-readable format

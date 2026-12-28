@@ -23,7 +23,13 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 
 	errUnknownTag := errors.New("unknown tag")
 
+	writer := w
 	tagFn := fasttemplate.TagFunc(func(w io.Writer, tag string) (int, error) {
+		// -eof names a field to leave out, and the template can name the same
+		// field, so an excluded tag prints nothing rather than its value
+		if writer.excludedField(strings.TrimSpace(tag)) {
+			return 0, nil
+		}
 		value, ok := fieldsMap[tag]
 		// Only a built-in field renders empty. A custom field has a value only
 		// on the request that carries it, so a result without it is dropped,

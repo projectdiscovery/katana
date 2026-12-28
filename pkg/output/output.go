@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -74,6 +75,9 @@ type StandardWriter struct {
 	filterPageType        []string
 	// Result counting for completion stats
 	resultCount int64
+	// results whose field selection rendered nothing, so the run can say how
+	// many it left out without a line for each one
+	emptyFieldResults int64
 }
 
 // New returns a new output writer instance
@@ -275,6 +279,15 @@ func (w *StandardWriter) Write(result *Result) error {
 	}
 
 	if len(data) == 0 {
+		// A field selection can leave a result with nothing to print: the
+		// fields it names have no value on this result. The result is not
+		// written, and it is counted so the run can say how many it left out
+		// instead of dropping them without a word. A template that renders
+		// nothing is a drop the caller asked for, and stays an error.
+		if w.outputTemplate == nil {
+			atomic.AddInt64(&w.emptyFieldResults, 1)
+			return nil
+		}
 		return errors.New("result is empty")
 	}
 
@@ -295,6 +308,10 @@ func (w *StandardWriter) Write(result *Result) error {
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
 		}
+		// a format that ends its own line, as the field selection does, would
+		// otherwise get a second terminator from the file writer and leave a
+		// blank line between results
+		data = bytes.TrimSuffix(data, []byte("\n"))
 		if err := w.outputFile.Write(data); err != nil {
 			return errkit.Wrap(err, "output: could not write to output")
 		}
@@ -402,6 +419,32 @@ func (w *StandardWriter) Close() error {
 // GetResultCount returns the number of results written
 func (w *StandardWriter) GetResultCount() int64 {
 	return atomic.LoadInt64(&w.resultCount)
+}
+
+// EmptyFieldResults reports how many results a field selection rendered
+// empty, and the fields it selected. The run is over by the time the writer is
+// closed, so the count is read by the caller that prints the summary.
+func (w *StandardWriter) EmptyFieldResults() (int64, string) {
+	return atomic.LoadInt64(&w.emptyFieldResults), w.selectedFields()
+}
+
+// excludedField reports whether the run was asked to leave the field out.
+func (w *StandardWriter) excludedField(name string) bool {
+	for _, field := range w.excludeOutputFields {
+		if strings.EqualFold(field, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// selectedFields names the fields the run prints, for the line that says how
+// many results they left out.
+func (w *StandardWriter) selectedFields() string {
+	if w.fields != "" {
+		return w.fields
+	}
+	return "url"
 }
 
 // openOutputFile opens the file a run writes to and returns its name and the
