@@ -1069,6 +1069,11 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 			switch utils.LowerASCII(item.AttrOr("type", "")) {
 			case "submit", "button", "image", "reset":
 				return
+			case "radio":
+				// a group submits one value: the last radio of it the page checks
+				if _, checked := item.Attr("checked"); checked && isShadowedRadio(doc, form, item) {
+					return
+				}
 			}
 		}
 		seen[item.Nodes[0]] = true
@@ -1080,6 +1085,37 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 		}
 	})
 	return controls
+}
+
+// isShadowedRadio reports whether a later checked radio of the same group and
+// form carries the value, which is the one a browser submits.
+func isShadowedRadio(doc, form, item *goquery.Selection) bool {
+	name, ok := item.Attr("name")
+	if !ok || name == "" {
+		return false
+	}
+	shadowed, seenSelf := false, false
+	doc.Find("input").EachWithBreak(func(_ int, other *goquery.Selection) bool {
+		if other.Nodes[0] == item.Nodes[0] {
+			seenSelf = true
+			return true
+		}
+		if !seenSelf || utils.LowerASCII(other.AttrOr("type", "")) != "radio" {
+			return true
+		}
+		if otherName, _ := other.Attr("name"); otherName != name {
+			return true
+		}
+		if owner := formOwner(doc, other); owner == nil || owner.Nodes[0] != form.Nodes[0] {
+			return true
+		}
+		if _, checked := other.Attr("checked"); checked {
+			shadowed = true
+			return false
+		}
+		return true
+	})
+	return shadowed
 }
 
 // inInertTemplate reports whether a control sits inside a template that is

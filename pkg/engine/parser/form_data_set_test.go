@@ -145,6 +145,17 @@ func TestFormDataSetPrefersTheChoiceThePageMarks(t *testing.T) {
 
 	secondChecked := `<form action="/f"><input type="radio" name="r" value="1"><input type="radio" name="r" value="2" checked></form>`
 	require.Equal(t, "r=2", submittedQuery(t, secondChecked))
+
+	t.Run("two checked radios in one group", func(t *testing.T) {
+		html := `<form action="/f"><input type="radio" name="r" value="1" checked><input type="radio" name="r" value="2" checked></form>`
+		require.Equal(t, "r=2", submittedQuery(t, html))
+	})
+
+	t.Run("a group in another form does not shadow it", func(t *testing.T) {
+		html := `<form action="/f"><input type="radio" name="r" value="1" checked></form>
+			<form action="/g"><input type="radio" name="r" value="2" checked></form>`
+		require.Equal(t, "r=1", submittedQuery(t, html))
+	})
 }
 
 // TestFormDataSetSelectDefaults covers the option a single select submits when
