@@ -48,3 +48,25 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 
 	return []byte(out), nil
 }
+
+// collectRequestedFields combines custom field names requested via -field,
+// -store-field, and -output-template so loadCustomFields registers only the
+// fields this run actually consumes.
+func collectRequestedFields(fields, storeFields string, tmpl *fasttemplate.Template) string {
+	var parts []string
+	if fields != "" {
+		parts = append(parts, fields)
+	}
+	if storeFields != "" {
+		parts = append(parts, storeFields)
+	}
+	if tmpl != nil {
+		tmpl.ExecuteFuncString(func(_ io.Writer, tag string) (int, error) {
+			if tag != "" {
+				parts = append(parts, tag)
+			}
+			return 0, nil
+		})
+	}
+	return strings.Join(parts, ",")
+}
