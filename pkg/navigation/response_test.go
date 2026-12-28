@@ -26,3 +26,22 @@ func TestAbsoluteURLStripsWhitespaceLikeABrowser(t *testing.T) {
 		require.Equal(t, want, resp.AbsoluteURL(in), "input %q", in)
 	}
 }
+
+func TestAbsoluteURLNormalizesIDNHost(t *testing.T) {
+	base, err := url.Parse("https://example.com/")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	require.Equal(t,
+		"https://xn--fsqu00a.xn--fiqs8s/x",
+		resp.AbsoluteURL("https://例子.中国/x"),
+	)
+
+	baseIDN, err := url.Parse("https://xn--fsqu00a.xn--fiqs8s/")
+	require.NoError(t, err)
+	respIDN := Response{Resp: &http.Response{Request: &http.Request{URL: baseIDN}}}
+	require.Equal(t,
+		"https://xn--fsqu00a.xn--fiqs8s/x",
+		respIDN.AbsoluteURL("https://例子.中国/x"),
+	)
+}

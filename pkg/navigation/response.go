@@ -73,6 +73,7 @@ func (n Response) AbsoluteURL(path string) string {
 	if absURL.Scheme == "//" {
 		absURL.Scheme = n.Resp.Request.URL.Scheme
 	}
+	normalizeURLHost(absURL)
 	final := absURL.String()
 	return final
 }

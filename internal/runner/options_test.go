@@ -43,6 +43,14 @@ func TestValidatePageLoadStrategy(t *testing.T) {
 	})
 }
 
+func TestNormalizeInputNormalizesIDNHost(t *testing.T) {
+	require.Equal(t, "xn--fsqu00a.xn--fiqs8s", normalizeInput("例子.中国"))
+	require.Equal(t, "xn--fsqu00a.xn--fiqs8s", normalizeInput(" 例子.中国 "))
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", normalizeInput("https://例子.中国/x"))
+	require.Equal(t, "xn--fsqu00a.xn--fiqs8s/path", normalizeInput("例子.中国/path"))
+	require.Equal(t, "https://example.com/test", normalizeInput("https://example.com/test"))
+}
+
 func TestValidateHeadlessFlags(t *testing.T) {
 	t.Run("headless and hybrid are mutually exclusive", func(t *testing.T) {
 		opts := newTestOptions()

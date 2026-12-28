@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -70,9 +71,10 @@ func NewManager(inScope, outOfScope []string, fieldScope string, noScope bool) (
 // Validate returns true if the URL matches scope rules.
 // When noScope is true, DNS validation is skipped but URL-based scope rules still apply.
 func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
+	hostname := normalizeHost(URL.Hostname())
+	rootHostname = normalizeHost(rootHostname)
 	if !m.noScope {
 		// Only validate DNS if scope is enabled
-		hostname := URL.Hostname()
 		dnsValidated, err := m.validateDNS(hostname, rootHostname)
 		if err != nil || !dnsValidated {
 			return false, err
@@ -87,6 +89,19 @@ func (m *Manager) Validate(URL *url.URL, rootHostname string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// normalizeHost converts an internationalized hostname to ASCII so both
+// spellings match the same scope rule.
+func normalizeHost(host string) string {
+	if host == "" || net.ParseIP(host) != nil {
+		return host
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil {
+		return host
+	}
+	return ascii
 }
 
 // validateURL checks whether the given URL matches the configured inScope and outOfScope patterns.

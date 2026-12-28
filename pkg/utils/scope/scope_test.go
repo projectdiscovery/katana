@@ -186,3 +186,15 @@ func TestNoScopeWithOutOfScope(t *testing.T) {
 		require.False(t, validated, "CSS files should be excluded")
 	})
 }
+
+func TestValidateIDNHostMatchesPunycodeRoot(t *testing.T) {
+	manager, err := NewManager(nil, nil, "rdn", false)
+	require.NoError(t, err)
+
+	parsed, err := urlutil.Parse("https://例子.中国/x")
+	require.NoError(t, err)
+
+	validated, err := manager.Validate(parsed.URL, "xn--fsqu00a.xn--fiqs8s")
+	require.NoError(t, err)
+	require.True(t, validated)
+}

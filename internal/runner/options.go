@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/gologger/formatter"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/auth"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -239,7 +240,7 @@ func (r *Runner) parseInputs() []string {
 }
 
 func normalizeInput(value string) string {
-	return strings.TrimSpace(value)
+	return navigation.NormalizeURLHost(strings.TrimSpace(value))
 }
 
 func initExampleFormFillConfig() error {

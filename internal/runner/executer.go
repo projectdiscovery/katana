@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/remeh/sizedwaitgroup"
@@ -70,6 +71,7 @@ func (r *Runner) ExecuteCrawling() error {
 // scheme less urls are skipped and are required for headless mode and other purposes
 // this method adds scheme if given input does not have any
 func addSchemeIfNotExists(inputURL string) string {
+	inputURL = navigation.NormalizeURLHost(inputURL)
 	if strings.HasPrefix(inputURL, urlutil.HTTP) || strings.HasPrefix(inputURL, urlutil.HTTPS) {
 		return inputURL
 	}
