@@ -3,7 +3,9 @@
 package utils
 
 import (
+	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/projectdiscovery/jsluice"
 )
@@ -40,13 +42,87 @@ func ExtractJsluiceEndpoints(data string) []JSLuiceEndpoint {
 
 	var endpoints []JSLuiceEndpoint
 	foundURLs := analyzer.GetURLs()
+	// several matchers report the same URL for one call - a fetch("/x") is
+	// read by the fetch matcher and again as a string literal - so the same
+	// endpoint is kept once per matcher type
+	seen := make(map[string]struct{}, len(foundURLs))
 
-	for _, url := range foundURLs {
-		url := url
+	for _, found := range foundURLs {
+		found := found
+		endpoint, ok := resolvableJsluiceEndpoint(found.URL)
+		if !ok {
+			continue
+		}
+		key := found.Type + "\x00" + endpoint
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
 		endpoints = append(endpoints, JSLuiceEndpoint{
-			Endpoint: url.URL,
-			Type:     url.Type,
+			Endpoint: endpoint,
+			Type:     found.Type,
 		})
 	}
 	return endpoints
+}
+
+// ExpressionPlaceholder is the marker jsluice leaves where a JavaScript
+// expression it could not resolve stood in a URL, as in "/api/items/EXPR" for
+// fetch("/api/items/" + id). It is read from jsluice rather than written out
+// here, so a change there is followed.
+var ExpressionPlaceholder = jsluice.ExpressionPlaceholder
+
+// resolvableJsluiceEndpoint turns an endpoint jsluice reported into one a page
+// can serve, and reports false when nothing of the kind is left.
+//
+// The placeholder is not a path segment any target has: a crawl that queued
+// "/api/items/EXPR" asked for a URL no page ever names, and the request and its
+// row in the output were noise. What the page does name is the part before the
+// placeholder, so a path keeps the segments ahead of the one carrying it and a
+// query or fragment keeps the parameters that do not carry it.
+func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
+	if !strings.Contains(endpoint, ExpressionPlaceholder) {
+		return endpoint, true
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return "", false
+	}
+
+	// the path keeps the segments before the one the placeholder sits in
+	trimmed := false
+	kept := make([]string, 0, 4)
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		if strings.Contains(segment, ExpressionPlaceholder) {
+			trimmed = true
+			break
+		}
+		kept = append(kept, segment)
+	}
+	path := strings.Join(kept, "/")
+	if trimmed && path != "" && !strings.HasSuffix(path, "/") {
+		// the last kept segment is a directory of the placeholder's path
+		path += "/"
+	}
+	if path == "" || path == "/" {
+		// a placeholder at the root of the path names no page of its own
+		return "", false
+	}
+	parsed.Path = path
+	parsed.RawPath = ""
+
+	if parsed.RawQuery != "" {
+		parameters := make([]string, 0, 4)
+		for _, parameter := range strings.Split(parsed.RawQuery, "&") {
+			if strings.Contains(parameter, ExpressionPlaceholder) {
+				continue
+			}
+			parameters = append(parameters, parameter)
+		}
+		parsed.RawQuery = strings.Join(parameters, "&")
+	}
+	if strings.Contains(parsed.Fragment, ExpressionPlaceholder) {
+		parsed.Fragment = ""
+	}
+	return parsed.String(), true
 }
