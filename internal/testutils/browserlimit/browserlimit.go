@@ -13,16 +13,7 @@ import (
 // Windows job ran out of its ten minutes on a suite that never used the other
 // half. Four is the ceiling, and two the floor, so a small machine keeps the
 // headroom the short page timeouts need.
-var maxParallel = func() int {
-	cores := runtime.NumCPU()
-	if cores < 2 {
-		return 2
-	}
-	if cores > 4 {
-		return 4
-	}
-	return cores
-}()
+var maxParallel = min(max(runtime.NumCPU(), 2), 4)
 
 var slots = make(chan struct{}, maxParallel)
 
