@@ -1114,6 +1114,17 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			)
 			return nil
 		}
+		// an element inside a shadow root has no XPath from the document, so
+		// it is clicked through the path the collector recorded
+		if action.Element != nil && action.Element.ShadowRoot {
+			if err := page.ClickShadowPath(action.Element.ShadowPath); err != nil {
+				return err
+			}
+			if err = page.WaitPageLoadHeurisitics(); err != nil {
+				return err
+			}
+			return nil
+		}
 		pTimeout := page.Timeout(c.options.PageMaxTimeout)
 		element, err := pTimeout.ElementX(action.Element.XPath)
 		if err != nil {

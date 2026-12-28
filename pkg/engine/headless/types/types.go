@@ -148,6 +148,9 @@ type HTMLElement struct {
 	// ShadowRoot marks an element found inside an open shadow root, which an
 	// XPath cannot reach from the document
 	ShadowRoot bool `json:"shadowRoot,omitempty"`
+	// ShadowPath is the way back to a shadow element: the XPath of each host
+	// inside its own root, then the element's own
+	ShadowPath string `json:"shadowPath,omitempty"`
 }
 
 func (e *HTMLElement) String() string {

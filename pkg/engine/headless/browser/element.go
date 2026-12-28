@@ -409,6 +409,23 @@ func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, err
 	return elements, nil
 }
 
+// ClickShadowPath clicks the element a shadow path names. An element inside a
+// shadow root has no XPath from the document, so the click runs in the page
+// against the path the collector recorded.
+func (b *BrowserPage) ClickShadowPath(path string) error {
+	if path == "" {
+		return errors.New("empty shadow path")
+	}
+	clicked, err := b.Eval(`() => window.clickShadowPath(` + strconv.Quote(path) + `)`)
+	if err != nil {
+		return err
+	}
+	if clicked == nil || !clicked.Value.Bool() {
+		return errors.New("no element at the shadow path")
+	}
+	return nil
+}
+
 func (b *BrowserPage) GetInteractiveElements(selector, exclude string) ([]*types.HTMLElement, error) {
 	objects, err := b.Eval(`() => window.getInteractiveElements(` + strconv.Quote(selector) + `, ` + strconv.Quote(exclude) + `)`)
 	if err != nil {
