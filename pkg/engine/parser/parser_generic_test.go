@@ -96,3 +96,24 @@ func TestInitWithOptionsJsluiceParsesNextBuildManifest(t *testing.T) {
 	}
 	require.Equal(t, 1, adminCount)
 }
+
+// An engine that loads each request as a page sends no body, so a GraphQL
+// operation would go out as a GET without its query.
+func TestNavigationOnlyLeavesOutGraphQLOperations(t *testing.T) {
+	const bundle = `a.uri="/api/graphql";q("query viewer { me { id } }")`
+	posts := func(options *Options) int {
+		p := NewResponseParser()
+		p.InitWithOptions(options)
+		parsed, err := urlutil.Parse("https://app.example/assets/main.js")
+		require.NoError(t, err)
+		count := 0
+		for _, req := range p.ParseResponse(&navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}, Header: http.Header{}}, Body: bundle}) {
+			if req.Tag == "graphql" {
+				count++
+			}
+		}
+		return count
+	}
+	require.Equal(t, 1, posts(&Options{ScrapeJSResponses: true}))
+	require.Zero(t, posts(&Options{ScrapeJSResponses: true, NavigationOnly: true}))
+}

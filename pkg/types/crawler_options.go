@@ -101,6 +101,7 @@ func NewCrawlerOptions(options *Options) (*CrawlerOptions, error) {
 		ScrapeJSResponses:       options.ScrapeJSResponses,
 		DisableRedirects:        options.DisableRedirects,
 		AllowDestructiveActions: options.AllowDestructiveActions,
+		NavigationOnly:          options.HeadlessHybrid,
 	}
 
 	responseParser := parser.NewResponseParser()

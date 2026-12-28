@@ -14,6 +14,9 @@ type Options struct {
 	// AllowDestructiveActions lets a form be submitted to a target the
 	// destructive gate refuses, as -allow-destructive-actions does in headless
 	AllowDestructiveActions bool
+	// NavigationOnly is set for an engine that loads every request as a page,
+	// which cannot send a request body, so GraphQL operations are left out
+	NavigationOnly bool
 }
 
 func (p *Parser) InitWithOptions(options *Options) {
@@ -32,7 +35,9 @@ func (p *Parser) InitWithOptions(options *Options) {
 		*p = append(*p, responseParser{contentParser, scriptJSFileRegexParser})
 		*p = append(*p, responseParser{contentParser, nextBuildManifestParser})
 		*p = append(*p, responseParser{contentParser, webpackChunkParser})
-		*p = append(*p, responseParser{contentParser, graphQLOperationParser})
+		if !options.NavigationOnly {
+			*p = append(*p, responseParser{contentParser, graphQLOperationParser})
+		}
 		*p = append(*p, responseParser{contentParser, viteMapDepsParser})
 		*p = append(*p, responseParser{contentParser, sourceMapParser})
 		*p = append(*p, responseParser{contentParser, bodyScrapeEndpointsParser})
