@@ -252,6 +252,13 @@ func TestFormDataSetShadowRootAndOptionText(t *testing.T) {
 		require.Equal(t, "a=b", submittedQuery(t, html))
 	})
 
+	// A declarative shadow root is a template, but it holds the form and its
+	// select together: it does not separate an option from its select.
+	t.Run("a select in a declarative shadow root keeps its options", func(t *testing.T) {
+		html := `<div><template shadowrootmode="open"><form action="/f"><select name="s" multiple><option value="one" selected>One</option><option value="two" selected>Two</option></select></form></template></div>`
+		require.Equal(t, "s=one&s=two", submittedQuery(t, html))
+	})
+
 	t.Run("no-break space in an option text", func(t *testing.T) {
 		html := "<form action=\"/f\"><select name=\"s\"><option>dark\u00a0blue</option></select></form>"
 		require.Equal(t, "s=dark%c2%a0blue", submittedQuery(t, html))

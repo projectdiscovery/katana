@@ -1220,9 +1220,11 @@ func textareaValue(item *goquery.Selection) string {
 func selectSubmissionValues(item *goquery.Selection) []string {
 	// Template contents are a document fragment of their own, so an option in
 	// one is never an option of the select around it: the browser cannot
-	// select it, and it must not win the select or the fallback.
+	// select it, and it must not win the select or the fallback. The check
+	// stops at the select, because a template that holds the select too - a
+	// declarative shadow root - separates nothing.
 	options := item.Find("option").FilterFunction(func(_ int, option *goquery.Selection) bool {
-		return option.ParentsFiltered("template").Length() == 0
+		return option.ParentsFilteredUntil("template", "select").Length() == 0
 	})
 	if options.Length() == 0 {
 		return nil
