@@ -114,7 +114,6 @@ func GraphQLOperations(body string) []GraphQLOperation {
 		if interpolated {
 			continue
 		}
-		kind, name := body[loc[4]:loc[5]], body[loc[6]:loc[7]]
 		// take the names from the decoded document, since escapes in the raw
 		// script can cut a name short or spell another operation, and send
 		// each query a document defines under its own operation name
@@ -122,8 +121,6 @@ func GraphQLOperations(body string) []GraphQLOperation {
 			for _, query := range defined {
 				queries = append(queries, document{kind: "query", name: query.name, text: text, header: text[query.offset:]})
 			}
-		} else if kind == "query" {
-			queries = append(queries, document{kind: kind, name: name, text: text, header: text})
 		}
 		for _, def := range graphqlFragmentDefinitions(text, syntax) {
 			if _, seen := fragments[def.name]; !seen {
@@ -140,6 +137,11 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	for _, query := range queries {
 		key := query.name + "\x00" + query.text
 		if seenQuery[key] {
+			// a repeat builds and hashes a key as long as its literal, so it
+			// is charged like a failed query
+			if total += len(query.text); total > maxGraphQLOperationsLen {
+				break
+			}
 			continue
 		}
 		seenQuery[key] = true
@@ -284,7 +286,7 @@ func graphqlSyntax(text string) string {
 	b := []byte(text)
 	blank := func(from, to int) {
 		for j := from; j < to && j < len(b); j++ {
-			if b[j] != '\n' {
+			if b[j] != '\n' && b[j] != '\r' {
 				b[j] = ' '
 			}
 		}
@@ -292,7 +294,7 @@ func graphqlSyntax(text string) string {
 	for i := 0; i < len(b); i++ {
 		switch {
 		case b[i] == '#':
-			end := strings.IndexByte(text[i:], '\n')
+			end := strings.IndexAny(text[i:], "\r\n")
 			if end < 0 {
 				end = len(text) - i
 			}
@@ -301,8 +303,10 @@ func graphqlSyntax(text string) string {
 		case strings.HasPrefix(text[i:], `"""`):
 			end := i + 3
 			for end < len(text) && !strings.HasPrefix(text[end:], `"""`) {
-				if text[end] == '\\' {
-					end++
+				// the only escape in a block string is a backslash directly
+				// before three quotes
+				if strings.HasPrefix(text[end:], `\"""`) {
+					end += 3
 				}
 				end++
 			}
@@ -310,8 +314,8 @@ func graphqlSyntax(text string) string {
 			i = end + 2
 		case b[i] == '"':
 			end := i + 1
-			for end < len(text) && text[end] != '"' && text[end] != '\n' {
-				if text[end] == '\\' {
+			for end < len(text) && text[end] != '"' && text[end] != '\n' && text[end] != '\r' {
+				if text[end] == '\\' && end+1 < len(text) && text[end+1] != '\n' && text[end+1] != '\r' {
 					end++
 				}
 				end++
@@ -354,11 +358,22 @@ func topLevelQueries(syntax string) []graphqlQueryDefinition {
 				depth--
 			}
 		}
-		if depth == 0 {
+		if depth == 0 && startsDefinition(syntax[:loc[0]]) {
 			defs = append(defs, graphqlQueryDefinition{name: syntax[loc[2]:loc[3]], offset: loc[0]})
 		}
 	}
 	return defs
+}
+
+// startsDefinition reports whether a query keyword with this text before it
+// starts a definition: it is the first token of the document or follows the
+// closing brace of the definition before it. A name after another keyword, as
+// in a fragment named query, is no operation.
+func startsDefinition(before string) bool {
+	before = strings.TrimRightFunc(before, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == ',' || r == '\uFEFF'
+	})
+	return before == "" || before[len(before)-1] == '}'
 }
 
 // interpolatedArgument reports whether a template interpolation sits inside an

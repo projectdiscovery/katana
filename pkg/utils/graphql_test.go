@@ -423,3 +423,46 @@ func TestGraphQLEndpoint(t *testing.T) {
 		require.False(t, ok, nonEndpoint)
 	}
 }
+
+// scriptLiteral spells doc as a JavaScript string literal call
+func scriptLiteral(doc string) string {
+	return `q("` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", `\r`, "\n", `\n`).Replace(doc) + `")`
+}
+
+func TestGraphQLOperationsOnlyDefinitionsStartQueries(t *testing.T) {
+	for name, doc := range map[string]string{
+		"fragment named query":      "fragment query on Mutation { b } mutation on { ...query }",
+		"byte order mark":           "fragment\uFEFF query on Mutation { b } mutation on { ...query }",
+		"byte order mark after":     "fragment \uFEFFquery on Mutation { b } mutation on { ...query }",
+		"block string escape":       "fragment F on T { a } \"\"\"\\\\\"\"\" query M { b } \"\"\" mutation M { c }",
+		"lone carriage return":      "fragment F on T { a } mutation M # c\r{\n query Q }",
+		"query after another name":  "fragment F on T { a } mutation query on { b }",
+		"query after a field value": "fragment F on T { a } mutation M($v: Int = 1) query on { b }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Empty(t, topLevelQueries(graphqlSyntax(doc)))
+			require.Empty(t, GraphQLOperations(scriptLiteral(doc)))
+		})
+	}
+
+	t.Run("real queries still start after a definition", func(t *testing.T) {
+		operations := GraphQLOperations(scriptLiteral("fragment query on Query { id } query Real { ...query } query Two { f(a: \"\"\"\\\"\"\" x\"\"\") }"))
+		require.Len(t, operations, 2)
+		require.Equal(t, "Real", operations[0].Name)
+		require.Equal(t, "Two", operations[1].Name)
+	})
+
+	t.Run("a comment ends at a lone carriage return", func(t *testing.T) {
+		operations := GraphQLOperations(scriptLiteral("fragment F on T { a } # c\rquery Q { ...F }"))
+		require.Len(t, operations, 1)
+		require.Equal(t, "Q", operations[0].Name)
+	})
+}
+
+func TestGraphQLOperationsChargeRepeatedQueries(t *testing.T) {
+	big := `q("query a{a ` + strings.Repeat("x", 60<<10) + `}");`
+	body := strings.Repeat(big, (4<<20)/len(big)+2) + `q("query b{b}");`
+	for _, operation := range GraphQLOperations(body) {
+		require.NotEqual(t, "b", operation.Name, "repeats are charged to the total")
+	}
+}
