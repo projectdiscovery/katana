@@ -55,3 +55,17 @@ func TestLowerSchemeLeavesTheRestOfTheURLAlone(t *testing.T) {
 		require.Equal(t, tc.want, lowerScheme(tc.in), "input %q", tc.in)
 	}
 }
+
+// A fragment is never requested, so an input that carries one is the same
+// page as the input without it, and the reported URL should be the one that
+// was fetched.
+func TestAddSchemeIfNotExistsDropsTheFragment(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"http://example.com/#frag", "http://example.com/"},
+		{"http://example.com/a#frag", "http://example.com/a"},
+		{"example.com/a#frag", "https://example.com/a"},
+		{"http://example.com/a", "http://example.com/a"},
+	} {
+		require.Equal(t, tc.want, addSchemeIfNotExists(tc.in), "input %q", tc.in)
+	}
+}

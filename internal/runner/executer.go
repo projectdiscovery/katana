@@ -81,6 +81,9 @@ func addSchemeIfNotExists(inputURL string) string {
 	// the same URL as http://example.com, but the parser refuses the upper
 	// case spelling and the input crawls nothing while the run still exits 0
 	inputURL = lowerScheme(inputURL)
+	// a fragment is never sent to the server, so the URL that is crawled and
+	// the URL that is reported name the same page only when it is gone
+	inputURL = stripFragment(inputURL)
 	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}
@@ -162,4 +165,12 @@ func lowerScheme(raw string) string {
 		}
 	}
 	return strings.ToLower(raw[:i]) + raw[i:]
+}
+
+// stripFragment drops the fragment of an input URL.
+func stripFragment(raw string) string {
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		return raw[:i]
+	}
+	return raw
 }
