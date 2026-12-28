@@ -33,6 +33,11 @@ var (
 	graphqlRelativeEndpointRegex = regexp.MustCompile("(?i)[\"'`](?:\\$\\{[^{}]*\\})?((?:/(?:[\\w.~-]+/)*|(?:\\.\\./)+(?:[\\w.~-]+/)*)(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
 )
 
+// interpolationMark stands in for a template interpolation in a decoded
+// document, so one inside an argument list can be told from a fragment
+// embedded between definitions.
+const interpolationMark = "\x00"
+
 // maxGraphQLDocumentLen bounds the string literal read for one document, so a
 // stray quote cannot make it read the rest of a bundle.
 const maxGraphQLDocumentLen = 64 << 10
@@ -54,7 +59,9 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	if !strings.Contains(body, "query") {
 		return nil
 	}
-	type document struct{ kind, name, text string }
+	// header is the text from the operation's definition on, which its
+	// variables are read from
+	type document struct{ kind, name, text, header string }
 	var queries []document
 	fragments := map[string]string{}
 	// matches before coveredTo lie inside a valid string already read, and
@@ -62,35 +69,59 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	// valid queries using a different quote character
 	coveredTo := 0
 	readTo := map[byte]int{}
-	for _, loc := range graphqlDocumentStartRegex.FindAllStringSubmatchIndex(body, -1) {
-		quote := body[loc[2]]
-		if loc[2] < coveredTo || loc[2] < readTo[quote] {
+	for pos := 0; pos < len(body); {
+		loc := graphqlDocumentStartRegex.FindStringSubmatchIndex(body[pos:])
+		if loc == nil {
+			break
+		}
+		for i := range loc {
+			loc[i] += pos
+		}
+		start := loc[2]
+		quote := body[start]
+		// a comment before the operation that runs past its own quote, as a
+		// literal such as "#app" does, ends that literal: the document can only
+		// start at or after the quote that closed it
+		if closing := strings.IndexByte(body[start+1:loc[4]], quote); closing >= 0 {
+			pos = start + 1 + closing
 			continue
 		}
-		text, stop, ok := jsStringLiteral(body, loc[2])
+		pos = loc[1]
+		if start < coveredTo || start < readTo[quote] {
+			continue
+		}
+		text, stop, ok := jsStringLiteral(body, start)
 		if !ok {
 			if stop > readTo[quote] {
 				readTo[quote] = stop
 			}
 			continue
 		}
-		if stop > coveredTo {
-			coveredTo = stop
-		}
-		text = strings.TrimSpace(text)
+		interpolated := strings.Contains(text, interpolationMark) && interpolatedArgument(graphqlSyntax(text))
+		text = strings.TrimSpace(strings.ReplaceAll(text, interpolationMark, ""))
 		syntax := graphqlSyntax(text)
+		// only a literal that holds a document covers the text it spans: a
+		// stray quote, as in a comment, can pair with the opening quote of a
+		// later string and would hide every query in between
 		if !balancedBraces(syntax) {
 			continue
 		}
-		doc := document{kind: body[loc[4]:loc[5]], name: body[loc[6]:loc[7]], text: text}
-		// take the name from the decoded document, since escapes in the raw
-		// script can cut a name short or spell another operation
-		if name, ok := topLevelQueryName(syntax); ok {
-			doc.kind = "query"
-			doc.name = name
+		if stop > coveredTo {
+			coveredTo = stop
 		}
-		if doc.kind == "query" {
-			queries = append(queries, doc)
+		if interpolated {
+			continue
+		}
+		kind, name := body[loc[4]:loc[5]], body[loc[6]:loc[7]]
+		// take the names from the decoded document, since escapes in the raw
+		// script can cut a name short or spell another operation, and send
+		// each query a document defines under its own operation name
+		if defined := topLevelQueries(syntax); len(defined) > 0 {
+			for _, query := range defined {
+				queries = append(queries, document{kind: "query", name: query.name, text: text, header: text[query.offset:]})
+			}
+		} else if kind == "query" {
+			queries = append(queries, document{kind: kind, name: name, text: text, header: text})
 		}
 		for _, def := range graphqlFragmentDefinitions(text, syntax) {
 			if _, seen := fragments[def.name]; !seen {
@@ -105,10 +136,11 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	failedFragments := map[string]bool{}
 	total := 0
 	for _, query := range queries {
-		if seenQuery[query.text] {
+		key := query.name + "\x00" + query.text
+		if seenQuery[key] {
 			continue
 		}
-		seenQuery[query.text] = true
+		seenQuery[key] = true
 		full, ok, charged := withFragments(query.text, fragments, failedFragments)
 		if charged > 0 {
 			total += charged
@@ -116,14 +148,14 @@ func GraphQLOperations(body string) []GraphQLOperation {
 				break
 			}
 		}
-		if !ok || seen[full] {
+		if !ok || seen[query.name+"\x00"+full] {
 			continue
 		}
 		if total += len(full); total > maxGraphQLOperationsLen {
 			break
 		}
-		seen[full] = true
-		operations = append(operations, GraphQLOperation{Name: query.name, Query: full, Variables: placeholderVariables(query.text)})
+		seen[query.name+"\x00"+full] = true
+		operations = append(operations, GraphQLOperation{Name: query.name, Query: full, Variables: placeholderVariables(query.header)})
 	}
 	return operations
 }
@@ -168,6 +200,7 @@ func jsStringLiteral(body string, start int) (string, int, bool) {
 			if depth > 0 {
 				return "", end, false
 			}
+			b.WriteString(interpolationMark)
 			i--
 			continue
 		case c != '\\':
@@ -298,9 +331,16 @@ func definedFragments(text string) []string {
 
 type graphqlFragmentDefinition struct{ name, text string }
 
-// topLevelQueryName returns the name of the first query operation defined at
-// top-level brace depth in syntax, ignoring fields named query inside a body.
-func topLevelQueryName(syntax string) (string, bool) {
+type graphqlQueryDefinition struct {
+	name   string
+	offset int
+}
+
+// topLevelQueries lists the query operations defined at top-level depth in
+// syntax, with the offset each definition starts at, ignoring fields named
+// query inside a body.
+func topLevelQueries(syntax string) []graphqlQueryDefinition {
+	var defs []graphqlQueryDefinition
 	depth := 0
 	pos := 0
 	for _, loc := range graphqlQueryRegex.FindAllStringSubmatchIndex(syntax, -1) {
@@ -313,10 +353,30 @@ func topLevelQueryName(syntax string) (string, bool) {
 			}
 		}
 		if depth == 0 {
-			return syntax[loc[2]:loc[3]], true
+			defs = append(defs, graphqlQueryDefinition{name: syntax[loc[2]:loc[3]], offset: loc[0]})
 		}
 	}
-	return "", false
+	return defs
+}
+
+// interpolatedArgument reports whether a template interpolation sits inside an
+// argument list or a variable default, where removing it leaves a value out
+// and the server would only answer with a syntax error.
+func interpolatedArgument(syntax string) bool {
+	depth := 0
+	for i := 0; i < len(syntax); i++ {
+		switch syntax[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case interpolationMark[0]:
+			if depth > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // graphqlFragmentDefinitions lists each top-level fragment a document defines
@@ -456,6 +516,9 @@ func placeholderVariables(query string) map[string]any {
 			value = 1.5
 		case typ == "Boolean":
 			value = true
+		case strings.HasSuffix(typ, "UUID"), strings.HasSuffix(typ, "GUID"):
+			// a scalar that checks the UUID format rejects "1"
+			value = "00000000-0000-0000-0000-000000000000"
 		case strings.HasSuffix(typ, "ID"):
 			value = "1"
 		default:

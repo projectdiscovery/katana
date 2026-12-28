@@ -305,6 +305,42 @@ func TestGraphQLOperationsReadsDocumentSyntax(t *testing.T) {
 	})
 }
 
+func TestGraphQLOperationsReviewCases(t *testing.T) {
+	names := func(operations []GraphQLOperation) []string {
+		var out []string
+		for _, operation := range operations {
+			out = append(out, operation.Name)
+		}
+		return out
+	}
+	t.Run("a literal starting with # before a query does not hide it", func(t *testing.T) {
+		body := `document.querySelector("#app");q("\nquery GetUser { user { id } }")`
+		require.Equal(t, []string{"GetUser"}, names(GraphQLOperations(body)))
+	})
+	t.Run("an apostrophe in a comment does not pair with a later quote", func(t *testing.T) {
+		body := "// users' query helper\nconst a = \"query GetUser { user { id } }\";\nconst b = 'query ListUsers { users { id } }';"
+		require.ElementsMatch(t, []string{"GetUser", "ListUsers"}, names(GraphQLOperations(body)))
+	})
+	t.Run("a query with an interpolated argument value is left out", func(t *testing.T) {
+		body := "gql`query GetUser { user(id: ${id}) { id } }`; gql`query ListUsers { users { ...F } } ${F}`; gql`fragment F on User { id }`"
+		require.Equal(t, []string{"ListUsers"}, names(GraphQLOperations(body)))
+	})
+	t.Run("every named query in one literal is sent", func(t *testing.T) {
+		body := `q("query ListUsers { users { id } }\nquery GetUser($id: ID!) { user(id: $id) { id } }")`
+		operations := GraphQLOperations(body)
+		require.Equal(t, []string{"ListUsers", "GetUser"}, names(operations))
+		require.Empty(t, operations[0].Variables)
+		require.Equal(t, map[string]any{"id": "1"}, operations[1].Variables)
+		require.Equal(t, operations[0].Query, operations[1].Query)
+	})
+	t.Run("a UUID variable gets a UUID", func(t *testing.T) {
+		operations := GraphQLOperations(`q("query Q($a: UUID, $b: GUID!, $c: UserID) { q(a: $a, b: $b, c: $c) { id } }")`)
+		require.Len(t, operations, 1)
+		nilUUID := "00000000-0000-0000-0000-000000000000"
+		require.Equal(t, map[string]any{"a": nilUUID, "b": nilUUID, "c": "1"}, operations[0].Variables)
+	})
+}
+
 func TestGraphQLEndpoint(t *testing.T) {
 	endpoint, ok := GraphQLEndpoint(`fetch("https://api.example.com/v2/graphql",{}),u="/gql"`)
 	require.True(t, ok)
