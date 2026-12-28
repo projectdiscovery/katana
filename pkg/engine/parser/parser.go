@@ -94,6 +94,9 @@ func NewResponseParser() *Parser {
 		// reads only the URL, so it runs on a service that answers with no body
 		{headerParser, soapServiceParser},
 
+		// references a fetched stylesheet declares, as a browser requests them
+		{contentParser, cssStyleSheetParser},
+
 		// WebSocket endpoints in page and script content
 		{contentParser, webSocketURLParser},
 	}
