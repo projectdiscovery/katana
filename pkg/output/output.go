@@ -367,11 +367,15 @@ func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 // with no such line is payload rather than a dump, and an omitted body is not
 // written, so it comes back empty.
 func headerBlock(dump string) string {
-	if i := strings.Index(dump, "\r\n\r\n"); i >= 0 {
-		return dump[:i+4]
-	}
-	if i := strings.Index(dump, "\n\n"); i >= 0 {
-		return dump[:i+2]
+	crlf := strings.Index(dump, "\r\n\r\n")
+	lf := strings.Index(dump, "\n\n")
+	// the head ends at whichever terminator comes first: an LF dump whose
+	// body happens to hold a CRLF pair would otherwise be cut inside the body
+	switch {
+	case crlf >= 0 && (lf < 0 || crlf <= lf):
+		return dump[:crlf+4]
+	case lf >= 0:
+		return dump[:lf+2]
 	}
 	return ""
 }

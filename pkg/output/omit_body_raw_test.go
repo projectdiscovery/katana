@@ -121,3 +121,28 @@ func TestOmitBodyDoesNotTruncateTheCallersRawDump(t *testing.T) {
 	require.Equal(t, raw, result.Response.Raw)
 	require.Equal(t, "<html>keep</html>", result.Response.Body)
 }
+
+// The head of a dump ends at whichever blank line comes first. An LF dump
+// whose body happens to contain a CRLF pair is cut at its own terminator, not
+// inside the body at the pair.
+func TestOmitBodyCutsAnLFHeadAtItsOwnTerminator(t *testing.T) {
+	for _, tc := range []struct{ name, dump, want string }{
+		{
+			name: "lf head, crlf inside the body",
+			dump: "HTTP/1.1 200 OK\n\nBODY\r\n\r\nTAIL",
+			want: "HTTP/1.1 200 OK\n\n",
+		},
+		{
+			name: "crlf head",
+			dump: "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nBODY",
+			want: "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n",
+		},
+		{
+			name: "lf head, lf inside the body",
+			dump: "HTTP/1.1 200 OK\n\nBODY\n\nTAIL",
+			want: "HTTP/1.1 200 OK\n\n",
+		},
+	} {
+		require.Equal(t, tc.want, headerBlock(tc.dump), tc.name)
+	}
+}
