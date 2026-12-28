@@ -113,6 +113,32 @@ func TestGraphQLOperations(t *testing.T) {
 			t.Fatal("each escaped quote rescanned the document window")
 		}
 	})
+
+	t.Run("a comment before a query stops at its own quote", func(t *testing.T) {
+		body := strings.Repeat("\"#", 1<<19) + "\nquery a { id }\""
+		done := make(chan []GraphQLOperation, 1)
+		go func() { done <- GraphQLOperations(body) }()
+		select {
+		case operations := <-done:
+			require.Len(t, operations, 1)
+			require.Equal(t, "a", operations[0].Name)
+		case <-time.After(30 * time.Second):
+			t.Fatal("each quote in a comment rescanned to the end of the body")
+		}
+	})
+
+	t.Run("matches in a long unbalanced literal do not reread their window", func(t *testing.T) {
+		block := strings.Repeat(`\"query a{`, (64<<10)/10) + `"`
+		body := strings.Repeat(block, 32)
+		done := make(chan []GraphQLOperation, 1)
+		go func() { done <- GraphQLOperations(body) }()
+		select {
+		case operations := <-done:
+			require.Empty(t, operations)
+		case <-time.After(10 * time.Second):
+			t.Fatal("each match in an unbalanced literal reread its document window")
+		}
+	})
 }
 
 func TestGraphQLOperationsDecodedOperationName(t *testing.T) {

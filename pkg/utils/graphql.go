@@ -18,8 +18,9 @@ type GraphQLOperation struct {
 var (
 	// a document starts a string literal, after the whitespace a template
 	// literal or a pretty-printed source keeps before it, or comments and
-	// template parts before the operation
-	graphqlDocumentStartRegex = regexp.MustCompile("([\"'`])(?:\\s|\\\\[nrt]|#[^\\n\\r\\\\]*(?:\\\\[nrt]|[\\n\\r])|\\$\\{[^{}]*\\})*(query|fragment)\\s+([A-Za-z_]\\w*)")
+	// template parts before the operation; a comment stops before the quote
+	// that closes the JavaScript literal
+	graphqlDocumentStartRegex = regexp.MustCompile("(\"" + graphqlDocumentPrefixPattern(`"`) + "|'" + graphqlDocumentPrefixPattern(`'`) + "|`" + graphqlDocumentPrefixPattern("`") + ")(query|fragment)\\s+([A-Za-z_]\\w*)")
 	graphqlQueryRegex         = regexp.MustCompile(`\bquery\s+([A-Za-z_]\w*)`)
 	graphqlSpreadRegex        = regexp.MustCompile(`\.\.\.\s*([A-Za-z_]\w*)`)
 	graphqlFragmentRegex      = regexp.MustCompile(`\bfragment\s+([A-Za-z_]\w*)\s+on\b`)
@@ -32,6 +33,13 @@ var (
 	// ../, avoiding MIME types like application/graphql and ./ module imports
 	graphqlRelativeEndpointRegex = regexp.MustCompile("(?i)[\"'`](?:\\$\\{[^{}]*\\})?((?:/(?:[\\w.~-]+/)*|(?:\\.\\./)+(?:[\\w.~-]+/)*)(?:graphql|gql)/?(?:\\?[^\"'`\\s]*)?)[\"'`]")
 )
+
+// graphqlDocumentPrefixPattern matches the whitespace, comments and template
+// parts a document keeps before its first keyword, stopping a comment at the
+// quote that closes its JavaScript literal.
+func graphqlDocumentPrefixPattern(quote string) string {
+	return "(?:\\s|\\\\[nrt]|#(?:[^" + quote + "\\n\\r\\\\]|\\\\.)*(?:\\\\[nrt]|[\\n\\r])|\\$\\{[^{}]*\\})*"
+}
 
 // interpolationMark stands in for a template interpolation in a decoded
 // document, so one inside an argument list can be told from a fragment
@@ -64,29 +72,17 @@ func GraphQLOperations(body string) []GraphQLOperation {
 	type document struct{ kind, name, text, header string }
 	var queries []document
 	fragments := map[string]string{}
-	// matches before coveredTo lie inside a valid string already read, and
-	// readTo tracks failed scans per quote so an unmatched quote cannot hide
-	// valid queries using a different quote character
+	// matches before coveredTo lie inside a valid string already read, or
+	// inside an unbalanced literal once the reread budget is spent, and readTo
+	// tracks failed scans per quote so an unmatched quote cannot hide valid
+	// queries using a different quote character
 	coveredTo := 0
+	reread := 0
+	rereadBudget := 4 * len(body)
 	readTo := map[byte]int{}
-	for pos := 0; pos < len(body); {
-		loc := graphqlDocumentStartRegex.FindStringSubmatchIndex(body[pos:])
-		if loc == nil {
-			break
-		}
-		for i := range loc {
-			loc[i] += pos
-		}
+	for _, loc := range graphqlDocumentStartRegex.FindAllStringSubmatchIndex(body, -1) {
 		start := loc[2]
 		quote := body[start]
-		// a comment before the operation that runs past its own quote, as a
-		// literal such as "#app" does, ends that literal: the document can only
-		// start at or after the quote that closed it
-		if closing := strings.IndexByte(body[start+1:loc[4]], quote); closing >= 0 {
-			pos = start + 1 + closing
-			continue
-		}
-		pos = loc[1]
 		if start < coveredTo || start < readTo[quote] {
 			continue
 		}
@@ -102,8 +98,14 @@ func GraphQLOperations(body string) []GraphQLOperation {
 		syntax := graphqlSyntax(text)
 		// only a literal that holds a document covers the text it spans: a
 		// stray quote, as in a comment, can pair with the opening quote of a
-		// later string and would hide every query in between
+		// later string and would hide every query in between. An unbalanced
+		// literal covers its span once the bytes reread from such literals
+		// exceed the budget, so repeated matches inside one cannot rescan its
+		// whole window each time
 		if !balancedBraces(syntax) {
+			if reread += stop - start; reread > rereadBudget && stop > coveredTo {
+				coveredTo = stop
+			}
 			continue
 		}
 		if stop > coveredTo {
