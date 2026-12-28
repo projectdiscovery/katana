@@ -202,11 +202,7 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							// there.
 							resolvedURL := req.URL
 							req.URL = parsed
-							downgraded := isDowngraded(parsed, via)
-							if downgraded {
-								withSuppressJarCookies(req)
-							}
-							if downgraded || chainLostCredentials(via) {
+							if chainLostCredentials(via) {
 								// net/http re-derives the headers of every hop from
 								// the first request, so a hop whose host it reads
 								// as the initial one carries the credentials again
@@ -235,6 +231,12 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							}
 						}
 					}
+				}
+			}
+			if isDowngraded(req.URL, via) {
+				withSuppressJarCookies(req)
+				for _, name := range redirectCredentials {
+					req.Header.Del(name)
 				}
 			}
 			// A redirect to a host that is out of scope is not followed: the

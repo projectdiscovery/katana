@@ -479,6 +479,40 @@ func TestRedirectDropsCredentialsOnHTTPSDowngrade(t *testing.T) {
 		require.Equal(t, "session=from-jar", sentCookie)
 	})
 
+	t.Run("https-http-fragment-only strips credentials and suppresses jar", func(t *testing.T) {
+		jar, err := httputil.NewCookieJar()
+		require.NoError(t, err)
+		httpsURL := mustParseURL(t, "https://example.com/start")
+		jar.SetCookies(httpsURL, []*http.Cookie{{Name: "session", Value: "from-jar"}})
+
+		var sentCookie string
+		tr := newCookieTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sentCookie = r.Header.Get("Cookie")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}), jar)
+
+		via := []*http.Request{
+			{URL: httpsURL},
+			{URL: mustParseURL(t, "http://example.com/plain")},
+		}
+		req := &http.Request{
+			URL:    mustParseURL(t, "http://example.com/plain#again"),
+			Header: http.Header{},
+			Response: &http.Response{Header: http.Header{
+				"Location": []string{"#again"},
+			}},
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Cookie", "session=from-header")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Empty(t, sentCookie)
+	})
+
 	t.Run("http to https upgrade keeps credentials", func(t *testing.T) {
 		via := []*http.Request{{URL: mustParseURL(t, "http://example.com/start")}}
 		req := makeReq("https://example.com/landing")
