@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	jsoniter "github.com/json-iterator/go"
@@ -50,6 +51,10 @@ type Response struct {
 	XhrRequests        []Request      `json:"xhr_requests,omitempty"`
 	StoredResponsePath string         `json:"stored_response_path,omitempty"`
 	KnowledgeBase      map[string]any `json:"knowledgebase,omitempty"`
+	// Duration is how long the request that produced this response took, as
+	// measured by the engine that made it. It is zero when the engine does not
+	// measure it, and it is not part of the JSON result.
+	Duration time.Duration `json:"-"`
 	// Extra carries caller-defined data attached to the result by a library
 	// user, e.g. from the hybrid engine's AfterLoad hook. katana never sets
 	// or reads it.

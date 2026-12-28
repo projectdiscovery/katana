@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/gologger"
@@ -65,7 +66,11 @@ func (c *Crawler) makeRequest(s *common.CrawlSession, request *navigation.Reques
 	// sends: the hop of a redirect carries the jar as it is at that moment, not
 	// the copy this request was built with.
 
+	requestStart := time.Now()
 	resp, err := s.HttpClient.Do(req)
+	// the HAR entry records how long the request took, and this is the one
+	// place the client's own work is timed
+	response.Duration = time.Since(requestStart)
 	if resp != nil {
 		respBody := resp.Body
 		defer func() {

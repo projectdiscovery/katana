@@ -615,3 +615,66 @@ func TestHARRedactURLFragmentNestedAndEncoded(t *testing.T) {
 		})
 	}
 }
+
+// A HAR entry carries how long the request took. Every entry used to say
+// zero, so the timing half of the file was empty and every request in a
+// viewer read as instantaneous.
+func TestHAREntryRecordsTheRequestDuration(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/p", Method: http.MethodGet},
+		Response: &navigation.Response{
+			Resp:     &http.Response{StatusCode: http.StatusOK, Header: http.Header{}},
+			Duration: 150 * time.Millisecond,
+		},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Time    float64 `json:"time"`
+				Timings struct {
+					Wait float64 `json:"wait"`
+				} `json:"timings"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	require.Len(t, har.Log.Entries, 1)
+	require.InDelta(t, 150, har.Log.Entries[0].Time, 0.001, "the entry records the duration in milliseconds")
+	require.InDelta(t, 150, har.Log.Entries[0].Timings.Wait, 0.001)
+}
+
+// A response nobody timed still writes a valid entry.
+func TestHAREntryWithoutADurationStaysValid(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/p", Method: http.MethodGet},
+		Response: &navigation.Response{
+			Resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{}},
+		},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"time":0`)
+}

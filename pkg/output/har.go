@@ -640,8 +640,13 @@ func (w *harWriter) entry(result *Result) harEntry {
 		}
 	}
 
+	// a HAR entry carries how long the request took; without it every request
+	// in the file reads as instantaneous
+	elapsed := float64(result.Response.Duration.Microseconds()) / 1000
 	return harEntry{
 		StartedDateTime: started.Format(time.RFC3339Nano),
+		Time:            elapsed,
+		Timings:         harTimings{Wait: elapsed},
 		Request:         request,
 		Response: harResponse{
 			Status:      resp.StatusCode,
