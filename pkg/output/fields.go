@@ -84,6 +84,27 @@ func storeFields(output *Result, storeFields []string, dir string) {
 	}
 }
 
+// storeCustomFields writes only requested custom-field values from a carrier
+// without duplicating built-in URL fields already stored on the page visit.
+func storeCustomFields(output *Result, storeFields []string, dir string) bool {
+	parsed, err := urlutil.Parse(output.Request.URL)
+	if err != nil {
+		gologger.Warning().Msgf("storeFields: failed to parse url %v got %v", output.Request.URL, err)
+		return false
+	}
+
+	stored := false
+	for _, field := range storeFields {
+		if hasCustomField(field) {
+			for _, value := range output.Request.CustomFields[field] {
+				appendToFileField(dir, parsed.URL, field, value)
+				stored = true
+			}
+		}
+	}
+	return stored
+}
+
 var (
 	storedFieldFilesMu sync.Mutex
 	storedFieldFiles   = map[string]struct{}{}

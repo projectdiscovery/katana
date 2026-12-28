@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -27,6 +28,13 @@ func setCustomField(cfg CustomFieldConfig) {
 	customFieldsMu.Lock()
 	defer customFieldsMu.Unlock()
 	CustomFieldsMap[cfg.Name] = cfg
+}
+
+// setCustomFields replaces the registered custom fields atomically.
+func setCustomFields(fields map[string]CustomFieldConfig) {
+	customFieldsMu.Lock()
+	defer customFieldsMu.Unlock()
+	CustomFieldsMap = fields
 }
 
 // hasCustomField reports whether a custom field with the given name is registered.
@@ -119,8 +127,6 @@ func parseCustomFieldName(filePath string) error {
 }
 
 func loadCustomFields(filePath string, fields string) error {
-	var err error
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		return errkit.Wrap(err, "customfield: could not read field config")
@@ -136,6 +142,15 @@ func loadCustomFields(filePath string, fields string) error {
 	if err := yaml.NewDecoder(file).Decode(&data); err != nil {
 		return errkit.Wrap(err, "customfield: could not decode field config")
 	}
+
+	requested := make(map[string]struct{})
+	for _, field := range strings.Split(fields, ",") {
+		if field = strings.TrimSpace(field); field != "" {
+			requested[field] = struct{}{}
+		}
+	}
+
+	loaded := make(map[string]CustomFieldConfig, len(requested))
 	for _, item := range data {
 		if item.Group < 0 {
 			return errkit.Newf("customfield: invalid negative group %d for custom field %q", item.Group, item.Name)
@@ -147,11 +162,15 @@ func loadCustomFields(filePath string, fields string) error {
 			}
 			item.SetCompiledRegexp(regex)
 		}
+		if _, ok := requested[item.Name]; !ok {
+			continue
+		}
 		if item.Part == "" {
 			item.Part = Response.ToString()
 		}
-		setCustomField(item)
+		loaded[item.Name] = item
 	}
+	setCustomFields(loaded)
 	return nil
 }
 

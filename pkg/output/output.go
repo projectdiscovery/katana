@@ -3,6 +3,7 @@ package output
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -101,6 +102,13 @@ func New(options Options) (Writer, error) {
 	if writer.storeFieldDir == "" {
 		writer.storeFieldDir = defaultStoreFieldDir
 	}
+	if options.OutputTemplate != "" {
+		var err error
+		writer.outputTemplate, err = fasttemplate.NewTemplate(options.OutputTemplate, "{{", "}}")
+		if err != nil {
+			return nil, errkit.Wrap(err, "output: could not create output format template")
+		}
+	}
 	// if fieldConfig empty get the default file
 	if options.FieldConfig == "" {
 		var err error
@@ -113,7 +121,7 @@ func New(options Options) (Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = loadCustomFields(options.FieldConfig, fmt.Sprintf("%s,%s", options.Fields, options.StoreFields))
+	err = loadCustomFields(options.FieldConfig, collectRequestedFields(options.Fields, options.StoreFields, writer.outputTemplate))
 	if err != nil {
 		return nil, err
 	}
@@ -197,13 +205,29 @@ func New(options Options) (Writer, error) {
 		}
 		writer.har = har
 	}
-	if options.OutputTemplate != "" {
-		writer.outputTemplate, err = fasttemplate.NewTemplate(options.OutputTemplate, "{{", "}}")
-		if err != nil {
-			return nil, errkit.Wrap(err, "output: could not create output format template")
-		}
-	}
 	return writer, nil
+}
+
+// collectRequestedFields combines custom field names requested via -field,
+// -store-field, and -output-template so loadCustomFields registers only the
+// fields this run actually consumes.
+func collectRequestedFields(fields, storeFields string, tmpl *fasttemplate.Template) string {
+	var parts []string
+	if fields != "" {
+		parts = append(parts, fields)
+	}
+	if storeFields != "" {
+		parts = append(parts, storeFields)
+	}
+	if tmpl != nil {
+		tmpl.ExecuteFuncString(func(_ io.Writer, tag string) (int, error) {
+			if tag != "" {
+				parts = append(parts, tag)
+			}
+			return 0, nil
+		})
+	}
+	return strings.Join(parts, ",")
 }
 
 // Write writes the result to file and/or screen.
@@ -253,6 +277,18 @@ func (w *StandardWriter) Write(result *Result) error {
 
 	if w.omitRaw || w.omitBody {
 		result = w.withOmittedFields(result)
+	}
+
+	// A custom-fields carrier holds only extracted fields (no response) for a
+	// page already reported by its own visit. Plain screen output ignores
+	// CustomFields and would otherwise print the page URL a second time, so
+	// store any requested custom fields and skip screen output.
+	if result.Response == nil && result.Request != nil && len(result.Request.CustomFields) > 0 &&
+		w.outputTemplate == nil && !w.json && w.fields == "" {
+		if len(w.storeFields) > 0 && storeCustomFields(result, w.storeFields, w.storeFieldDir) {
+			return nil
+		}
+		return errors.New("result is empty")
 	}
 
 	var outputKind string

@@ -227,6 +227,82 @@ func TestCarriersWithDifferentFieldsAtOneURLEachReport(t *testing.T) {
 	}
 }
 
+func TestCustomFieldsCarrierDeduplicatesPerValue(t *testing.T) {
+	shared, writer := newTestShared(3)
+	q, _ := queue.New("depth-first")
+
+	// Simulates hybrid mode: network body and rendered DOM share an already
+	// reported email while differing in another value or field on the same URL.
+	first := &navigation.Request{
+		Method: http.MethodGet,
+		URL:    "https://example.com/page",
+		Depth:  2,
+		CustomFields: map[string][]string{
+			"email": {"a@example.com", "a@example.com"},
+			"token": {"net-1"},
+		},
+	}
+	shared.Enqueue(q, first)
+
+	second := &navigation.Request{
+		Method: http.MethodGet,
+		URL:    "https://example.com/page",
+		Depth:  2,
+		CustomFields: map[string][]string{
+			"email": {"a@example.com", "b@example.com"},
+			"token": {"net-1", "dom-2"},
+		},
+	}
+	shared.Enqueue(q, second)
+
+	// Re-emitting only values already seen produces no output.
+	shared.Enqueue(q, &navigation.Request{
+		Method: http.MethodGet,
+		URL:    "https://example.com/page",
+		Depth:  2,
+		CustomFields: map[string][]string{
+			"email": {"a@example.com", "b@example.com"},
+			"token": {"dom-2"},
+		},
+	})
+
+	// The same value discovered on a different URL still reports.
+	shared.Enqueue(q, &navigation.Request{
+		Method: http.MethodGet,
+		URL:    "https://example.com/other",
+		Depth:  2,
+		CustomFields: map[string][]string{
+			"email": {"a@example.com"},
+		},
+	})
+
+	if q.Len() != 0 {
+		t.Fatalf("carriers must not be queued: queue len = %d", q.Len())
+	}
+	if len(writer.results) != 3 {
+		t.Fatalf("results = %d, want 3 (network, unseen DOM delta, other URL)", len(writer.results))
+	}
+	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@example.com" {
+		t.Fatalf("first carrier email = %v, want [a@example.com]", got)
+	}
+	if got := writer.results[0].Request.CustomFields["token"]; len(got) != 1 || got[0] != "net-1" {
+		t.Fatalf("first carrier token = %v, want [net-1]", got)
+	}
+	if got := writer.results[1].Request.CustomFields["email"]; len(got) != 1 || got[0] != "b@example.com" {
+		t.Fatalf("second carrier re-emitted reported email: %v, want [b@example.com]", got)
+	}
+	if got := writer.results[1].Request.CustomFields["token"]; len(got) != 1 || got[0] != "dom-2" {
+		t.Fatalf("second carrier re-emitted reported token: %v, want [dom-2]", got)
+	}
+	if got := writer.results[2].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@example.com" {
+		t.Fatalf("other URL carrier email = %v, want [a@example.com]", got)
+	}
+	// Caller's carrier maps must not be mutated in place.
+	if len(second.CustomFields["email"]) != 2 || len(second.CustomFields["token"]) != 2 {
+		t.Fatalf("caller CustomFields mutated in place: %v", second.CustomFields)
+	}
+}
+
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
 	shared, writer := newTestShared(1)
 	sm, _ := scope.NewManager(nil, nil, "rdn", false)

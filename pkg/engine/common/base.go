@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,8 +171,9 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// A custom-fields carrier exists only to deliver the fields the
 		// parser extracted from a fetched page, at that page's own URL and
 		// the child depth. It is never queued, so the page is not fetched
-		// again and the visit of that URL does not swallow it; it dedupes on
-		// its own key so repeated discoveries of the same fields report once.
+		// again and the visit of that URL does not swallow it; it dedupes per
+		// (field, value) so repeated discoveries of an already reported value
+		// do not print again even when another value on the page differs.
 		if len(nr.CustomFields) > 0 {
 			if !s.ValidateScope(nr.URL, nr.RootHostname) {
 				if s.Options.Options.DisplayOutScope {
@@ -187,8 +187,10 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			if nr.Depth > s.Options.Options.MaxDepth {
 				err = ErrMaxDepthReached
 			}
-			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
-				s.Output(nr, nil, err)
+			if unseen := s.unseenCustomFields(depthIdentity(nr, reqUrl), nr.CustomFields); len(unseen) > 0 {
+				carrier := *nr
+				carrier.CustomFields = unseen
+				s.Output(&carrier, nil, err)
 			}
 			continue
 		}
@@ -1257,23 +1259,25 @@ func depthIdentity(nr *navigation.Request, reqUrl string) string {
 	return nr.Method + "\x00" + nr.URL + "\x00" + nr.Body
 }
 
-// customFieldsIdentity keys a custom-fields carrier by its values as well as
-// its URL: a page and a form submitted to it can yield carriers at the same
-// URL with different values, and each must be reported.
-func customFieldsIdentity(fields map[string][]string) string {
-	names := make([]string, 0, len(fields))
-	for name := range fields {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var b strings.Builder
-	for _, name := range names {
-		b.WriteString(strconv.Quote(name))
-		for _, value := range fields[name] {
-			b.WriteByte(' ')
-			b.WriteString(strconv.Quote(value))
+// unseenCustomFields filters a carrier's custom fields down to the
+// (field, value) pairs not yet reported for identity. Deduplicating per value
+// rather than over the whole map ensures hybrid mode does not re-emit an
+// already reported value when another value on the page differs between the
+// network body and the DOM.
+func (s *Shared) unseenCustomFields(identity string, fields map[string][]string) map[string][]string {
+	var unseen map[string][]string
+	for name, values := range fields {
+		quotedName := strconv.Quote(name)
+		for _, value := range values {
+			key := "fields\x00" + identity + "\x00" + quotedName + "\x00" + strconv.Quote(value)
+			if !s.Options.UniqueFilter.UniqueURL(key) {
+				continue
+			}
+			if unseen == nil {
+				unseen = make(map[string][]string)
+			}
+			unseen[name] = append(unseen[name], value)
 		}
-		b.WriteByte('\n')
 	}
-	return b.String()
+	return unseen
 }
