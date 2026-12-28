@@ -168,6 +168,10 @@ func TestEagerFormSubmitResolvesRoutesBeforeLaterFormNavigation(t *testing.T) {
 		ChromiumPath: chromium,
 		MaxBrowsers:  1,
 		NoSandbox:    true,
+		// the launcher reads the response body on its own budget, so it needs
+		// the same one the crawler is given: its fallback is 15s, which would
+		// cut a slow script off before the callback sees it
+		PageMaxTimeout: pageWait,
 		ScopeValidator: func(string) bool {
 			return true
 		},

@@ -170,9 +170,12 @@ func TestCloseFromOnResultDoesNotHang(t *testing.T) {
 		_ = crawler.Crawl(site.URL + "/")
 	}()
 
+	// The first deadline covers the crawl reaching its first result, which now
+	// includes a page the crawl is allowed to spend the whole page budget on;
+	// the close itself is judged by the second deadline below.
 	select {
 	case <-closeDone:
-	case <-time.After(15 * time.Second):
+	case <-time.After(pageWait + 5*time.Second):
 		t.Fatal("Headless.Close hung when called from OnResult")
 	}
 
