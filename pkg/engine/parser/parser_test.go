@@ -584,7 +584,7 @@ func TestResponseParserSkipsConnectionHints(t *testing.T) {
 	documentReader, err := goquery.NewDocumentFromReader(strings.NewReader(body))
 	require.NoError(t, err)
 	header := http.Header{}
-	header.Set("Link", `<https://cdn.example.com>; rel="preconnect", </style.css>; rel=preload, </dns.example.com>; rel="dns-prefetch"`)
+	header.Set("Link", `<https://cdn.example.com>; rel="preconnect", </style.css>; rel=preload, </dns.example.com>; rel="dns-prefetch", </empty.css>; rel=""; rel=preconnect`)
 	resp := &navigation.Response{
 		Resp:   &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header},
 		Reader: documentReader,
@@ -597,6 +597,7 @@ func TestResponseParserSkipsConnectionHints(t *testing.T) {
 		"https://example.com/app.css",
 		"https://example.com/app.js",
 		"https://example.com/dir/next",
+		"https://example.com/empty.css",
 		"https://example.com/style.css",
 	}, got)
 }

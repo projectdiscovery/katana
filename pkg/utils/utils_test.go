@@ -60,6 +60,18 @@ func TestParseLinkTagValues(t *testing.T) {
 			want:  []LinkValue{{Target: "/a", Rel: "preconnect"}},
 		},
 		{
+			// an empty first rel is still the rel a reader takes, so the
+			// second rel does not make the target a connection hint
+			name:  "empty first rel wins",
+			value: `</a>; rel=""; rel=preconnect`,
+			want:  []LinkValue{{Target: "/a"}},
+		},
+		{
+			name:  "empty unquoted first rel wins",
+			value: `</a>; rel=; rel=preconnect`,
+			want:  []LinkValue{{Target: "/a"}},
+		},
+		{
 			// a quoted-pair keeps the byte the backslash escaped
 			name:  "quoted pair",
 			value: `</a>; rel="pre\connect"`,

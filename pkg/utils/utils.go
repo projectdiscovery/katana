@@ -71,15 +71,18 @@ func ParseLinkTagValues(value string) []LinkValue {
 		// ignoring commas inside quoted strings
 		i = end + 1
 		rel := ""
+		relSeen := false
 		paramStart := i
 		flushParam := func(stop int) {
 			// the first rel is the one a reader takes; a second one is not
-			// defined by the header, so it is ignored
-			if rel != "" {
+			// defined by the header, so it is ignored. An empty rel is still
+			// the first one, and it leaves the target without a rel.
+			if relSeen {
 				return
 			}
-			if param := linkParam(value[paramStart:stop], "rel"); param != "" {
+			if param, ok := linkParam(value[paramStart:stop], "rel"); ok {
 				rel = param
+				relSeen = true
 			}
 		}
 		closed := false
@@ -118,23 +121,24 @@ func ParseLinkTagValues(value string) []LinkValue {
 	return values
 }
 
-// linkParam returns the value of the named parameter of one link-value, or ""
-// when the parameter is absent. The value may be quoted, and a quoted value
-// carries backslash escapes.
-func linkParam(segment, name string) string {
+// linkParam returns the value of the named parameter of one link-value, and
+// whether the parameter is there at all: a parameter can name an empty value,
+// and an empty value is not the same as a missing one. The value may be
+// quoted, and a quoted value carries backslash escapes.
+func linkParam(segment, name string) (string, bool) {
 	segment = strings.TrimSpace(segment)
 	if segment == "" {
-		return ""
+		return "", false
 	}
 	key, value, ok := strings.Cut(segment, "=")
 	if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
-		return ""
+		return "", false
 	}
 	value = strings.TrimSpace(value)
 	if len(value) >= 2 && value[0] == '"' {
-		return unquoteHTTP(value)
+		return unquoteHTTP(value), true
 	}
-	return value
+	return value, true
 }
 
 // unquoteHTTP removes the quotes of a quoted-string and the backslash of every
