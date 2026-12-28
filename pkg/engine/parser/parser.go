@@ -187,11 +187,54 @@ func isValidNavigationRequest(req *navigation.Request) bool {
 	if url == "" {
 		return false
 	}
-	lc := strings.ToLower(url)
-	return !strings.HasPrefix(lc, "data:") &&
-		!strings.HasPrefix(lc, "mailto:") &&
-		!strings.HasPrefix(lc, "javascript:") &&
-		!strings.HasPrefix(lc, "vbscript:")
+	return !hasUnloadableScheme(url)
+}
+
+// unloadableSchemes are the URL schemes a browser never loads a document
+// from: a script or a style is not a page, a data URL is decoded in place, a
+// mail address or a phone number opens another program, and a blob or an
+// about URL names something inside the page that wrote it. A crawl that
+// requested one of them asked the target for a path it does not serve, and
+// reported a row for a URL no page names.
+//
+// ws and wss are not here: they are reported as endpoints of their own.
+var unloadableSchemes = map[string]struct{}{
+	"javascript":  {},
+	"vbscript":    {},
+	"data":        {},
+	"mailto":      {},
+	"tel":         {},
+	"sms":         {},
+	"blob":        {},
+	"about":       {},
+	"file":        {},
+	"chrome":      {},
+	"view-source": {},
+	"ftp":         {},
+}
+
+// hasUnloadableScheme reports whether raw names a scheme a browser never loads
+// a document from. A reference without a scheme is a path on the target, and
+// is loaded like any other.
+func hasUnloadableScheme(raw string) bool {
+	reference := strings.TrimSpace(raw)
+	colon := strings.IndexByte(reference, ':')
+	if colon <= 0 {
+		return false
+	}
+	scheme := reference[:colon]
+	// a scheme is a letter followed by letters, digits, '+', '-' and '.', and
+	// a reference that names a path with a colon in it is not a scheme
+	for i, r := range scheme {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'):
+		default:
+			return false
+		}
+	}
+	_, unloadable := unloadableSchemes[strings.ToLower(scheme)]
+	return unloadable
 }
 
 // documentBaseKey is the request context key holding the base URL of the
@@ -1179,6 +1222,9 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				return
 			}
 			tag := goquery.NodeName(item)
+			if hasUnloadableScheme(src) {
+				return
+			}
 			actionURL := documentURL(src, resp)
 			if actionURL == "" {
 				return
@@ -1409,6 +1455,13 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			requestURL.Fragment = ""
 			actionURL = requestURL.String()
 		} else {
+			// a form whose action names a scheme the browser never loads is
+			// not submitted at all: resolving it against the document would
+			// turn "javascript:..." into a path on the target and the crawl
+			// would request a page no browser asks for
+			if hasUnloadableScheme(href) {
+				return
+			}
 			actionURL = documentURL(href, resp)
 		}
 		if actionURL == "" {
