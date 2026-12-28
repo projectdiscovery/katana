@@ -1582,6 +1582,51 @@ func TestFormAssociatedControls(t *testing.T) {
 	})
 }
 
+// Template contents are inert: the browser keeps them in a fragment of their
+// own, so a control or a form inside one is not part of the page and never
+// reaches a submission. A template that carries shadowrootmode is a declarative
+// shadow root, whose contents the browser does build.
+func TestTemplateContentsAreInert(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
+	run := func(html string) []string {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(html))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		var urls []string
+		for _, request := range bodyFormTagParser(nil, false)(resp) {
+			urls = append(urls, request.URL)
+		}
+		return urls
+	}
+
+	t.Run("a control a form attribute names from inside a template", func(t *testing.T) {
+		urls := run(`<template><input name="t" value="9" form="f"></template><form id="f" action="/a"><input name="x" value="1"></form>`)
+		require.Equal(t, []string{"https://security-crawl-maze.app/a?x=1"}, urls, "a control in a template is not in the document, so the form does not send it")
+	})
+
+	t.Run("a form inside a template", func(t *testing.T) {
+		urls := run(`<template><form id="g" action="/b"><input name="y" value="2"></form></template>`)
+		require.Empty(t, urls, "the browser has no such form")
+	})
+
+	t.Run("a control inside a template that sits in a form", func(t *testing.T) {
+		urls := run(`<form id="f" action="/c"><input name="x" value="1"><template><input name="t" value="9"></template></form>`)
+		require.Equal(t, []string{"https://security-crawl-maze.app/c?x=1"}, urls, "the control is not in the form, it is in a fragment the form does not own")
+	})
+
+	t.Run("a formaction submission does not carry a control from a template", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form id="f"><button formaction="/e" type="submit">GO</button></form><template><input name="t" value="9" form="f"></template>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyButtonFormactionTagParser(true, nil, false)(resp)
+		require.Len(t, navigationRequests, 1)
+		require.Equal(t, "https://security-crawl-maze.app/e", navigationRequests[0].URL, "the control in the template is not in the form")
+	})
+
+	t.Run("a form in a declarative shadow root is still submitted", func(t *testing.T) {
+		urls := run(`<div><template shadowrootmode="open"><form id="h" action="/d"><input name="z" value="3"></form></template></div>`)
+		require.Equal(t, []string{"https://security-crawl-maze.app/d?z=3"}, urls, "a declarative shadow root is built by the browser, so its form is real")
+	})
+}
+
 func TestFormSubmitterRules(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
 	t.Run("unactivated submit inputs are excluded from button submissions", func(t *testing.T) {
