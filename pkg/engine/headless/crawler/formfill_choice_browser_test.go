@@ -80,7 +80,7 @@ func fillCrawler() *Crawler {
 		logger: slog.Default(),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 		},
 	}
 }
@@ -96,7 +96,7 @@ func TestFormFillSubmitsPlainTextInputs(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the text input is filled")
 }
@@ -115,7 +115,7 @@ func TestFormFillChecksChoiceInputs(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 	values, _ := site.submitted()
 	t.Logf("submitted: %v", values)
 	require.NotEmpty(t, values.Get("q"), "an input without a type attribute is a text input")

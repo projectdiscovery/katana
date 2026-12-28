@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/adrianbrad/queue"
 	"github.com/happyhackingspace/dit"
@@ -97,7 +96,7 @@ func TestEagerFormDestinationAutoLogin(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 			AuthUsername:      "tester@katana.test",
 			AuthPassword:      "katana-rocks",
 			DitClassifier:     classifier,
@@ -192,7 +191,7 @@ func TestEagerFormSubmitResolvesRoutesBeforeLaterFormNavigation(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 		},
 	}
 	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
