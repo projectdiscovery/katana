@@ -211,6 +211,13 @@ func TestFormDataSetSelectDefaults(t *testing.T) {
 		require.Empty(t, selectValues(t, html))
 	})
 
+	// Template contents are a document fragment of their own, so an option in
+	// one is not an option of the select around it and cannot win it.
+	t.Run("an option inside a template does not win the select", func(t *testing.T) {
+		html := `<form action="/f"><select name="s"><option value="live" selected>Live</option><template><option value="inert" selected>Inert</option></template></select></form>`
+		require.Equal(t, "s=live", submittedQuery(t, html))
+	})
+
 	t.Run("a disabled selected option is not submitted by a multiple select", func(t *testing.T) {
 		html := `<select name="s" multiple><option value="1" selected disabled>one</option><option value="2" selected>two</option></select>`
 		require.Equal(t, []string{"2"}, selectValues(t, html))

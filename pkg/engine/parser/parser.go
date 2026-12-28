@@ -1218,7 +1218,12 @@ func textareaValue(item *goquery.Selection) string {
 // none is selected, while a single select keeps only the last selected option
 // and falls back to its first option when the page marks none.
 func selectSubmissionValues(item *goquery.Selection) []string {
-	options := item.Find("option")
+	// Template contents are a document fragment of their own, so an option in
+	// one is never an option of the select around it: the browser cannot
+	// select it, and it must not win the select or the fallback.
+	options := item.Find("option").FilterFunction(func(_ int, option *goquery.Selection) bool {
+		return option.ParentsFiltered("template").Length() == 0
+	})
 	if options.Length() == 0 {
 		return nil
 	}
