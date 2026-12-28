@@ -1,11 +1,13 @@
 package output
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/katana/pkg/navigation"
@@ -45,11 +47,10 @@ func TestOmitBodyAlsoLeavesTheBodyOutOfTheRawDump(t *testing.T) {
 	require.Contains(t, string(data), "Content-Type: text/html", "the headers are not the body")
 }
 
-// A request that carried a body (a form submission) is a second copy of it,
-// and it sits in that request's raw dump. The flag names the response body,
-// so the structured request body stays; the dump is a dump of the exchange
-// and its payload is cut like the response's.
-func TestOmitBodyLeavesARequestPayloadOutOfItsRawDump(t *testing.T) {
+// The flag names the response body, so the request and its raw dump stay as
+// they were (nuclei reads request.raw from the jsonl), and the response dump
+// keeps the blank line that ends its head so it still parses as a response.
+func TestOmitBodyKeepsTheRequestDumpAndTheResponseHead(t *testing.T) {
 	outFile := filepath.Join(t.TempDir(), "out.jsonl")
 	writer, err := New(Options{
 		JSON:               true,
@@ -88,8 +89,11 @@ func TestOmitBodyLeavesARequestPayloadOutOfItsRawDump(t *testing.T) {
 		} `json:"response"`
 	}
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(data), &line))
-	require.Equal(t, "POST /login HTTP/1.1\r\nHost: example.com", line.Request.Raw, "the request dump keeps its head and loses its payload")
-	require.Equal(t, "HTTP/1.1 200 OK", line.Response.Raw)
+	require.Equal(t, "POST /login HTTP/1.1\r\nHost: example.com\r\n\r\nuser=formvalue", line.Request.Raw, "the flag names the response body, so the request dump stays")
+	require.Equal(t, "HTTP/1.1 200 OK\r\n\r\n", line.Response.Raw, "the response head keeps its terminator")
+	resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(line.Response.Raw)), nil)
+	require.NoError(t, err, "the cut response dump still parses")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "user=formvalue", line.Request.Body, "the flag names the response body, so the request field stays")
 	require.Empty(t, line.Response.Body)
 }

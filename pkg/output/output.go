@@ -338,15 +338,9 @@ func (w *StandardWriter) storeResult(result *Result) error {
 // original response after writing it.
 func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 	omitted := *result
-	if w.omitRaw || w.omitBody {
+	if w.omitRaw {
 		request := *omitted.Request
-		switch {
-		case w.omitRaw:
-			request.Raw = ""
-		case w.omitBody:
-			// a form submission carries its fields in its own dump as well
-			request.Raw = headerBlock(request.Raw)
-		}
+		request.Raw = ""
 		omitted.Request = &request
 	}
 	if omitted.Response != nil {
@@ -366,17 +360,18 @@ func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 }
 
 // headerBlock returns an HTTP dump with its payload cut off: everything up to
-// the blank line that ends the head, which is where the body starts. The body
-// is written twice, as the parsed field and inside the dump, so omitting the
-// field and keeping the dump would leave the same bytes in the line. A string
+// and including the blank line that ends the head, which is where the body
+// starts. The body is written twice, as the parsed field and inside the dump,
+// so omitting the field and keeping the dump would leave the same bytes in the
+// line. A string
 // with no such line is payload rather than a dump, and an omitted body is not
 // written, so it comes back empty.
 func headerBlock(dump string) string {
 	if i := strings.Index(dump, "\r\n\r\n"); i >= 0 {
-		return dump[:i]
+		return dump[:i+4]
 	}
 	if i := strings.Index(dump, "\n\n"); i >= 0 {
-		return dump[:i]
+		return dump[:i+2]
 	}
 	return ""
 }
