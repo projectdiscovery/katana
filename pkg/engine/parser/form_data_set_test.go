@@ -83,9 +83,14 @@ func TestFormDataSetKeepsTextAreaText(t *testing.T) {
 		require.Equal(t, "body=first%0D%0Asecond", submittedQuery(t, html))
 	})
 
+	t.Run("only the parser's newline is dropped", func(t *testing.T) {
+		html := "<form action=\"/f\"><textarea name=\"body\">\n\nfirst</textarea></form>"
+		require.Equal(t, "body=%0D%0Afirst", submittedQuery(t, html))
+	})
+
 	t.Run("an empty text area still takes a fill value", func(t *testing.T) {
 		html := `<form action="/f"><textarea name="body"></textarea></form>`
-		require.NotEqual(t, "", submittedQuery(t, html))
+		require.Equal(t, "body=katana", submittedQuery(t, html))
 	})
 }
 
@@ -109,6 +114,26 @@ func TestFormDataSetKeepsEveryValueOfAName(t *testing.T) {
 			</select>
 		</form>`
 		require.Equal(t, "s=1&s=3", submittedQuery(t, html))
+	})
+
+	t.Run("disabled selected option in a multiple select", func(t *testing.T) {
+		html := `<form action="/f">
+			<select name="s" multiple>
+				<option value="a" selected>a</option>
+				<option value="b" selected disabled>b</option>
+			</select>
+		</form>`
+		require.Equal(t, "s=a", submittedQuery(t, html))
+	})
+
+	t.Run("selected option in a disabled optgroup", func(t *testing.T) {
+		html := `<form action="/f">
+			<select name="s" multiple>
+				<option value="a" selected>a</option>
+				<optgroup disabled><option value="b" selected>b</option></optgroup>
+			</select>
+		</form>`
+		require.Equal(t, "s=a", submittedQuery(t, html))
 	})
 }
 
@@ -138,6 +163,11 @@ func TestFormDataSetSelectDefaults(t *testing.T) {
 
 	t.Run("last selected wins in a single select", func(t *testing.T) {
 		html := `<form action="/f"><select name="s"><option value="1" selected>one</option><option value="2" selected>two</option></select></form>`
+		require.Equal(t, "s=2", submittedQuery(t, html))
+	})
+
+	t.Run("a sized select is still single", func(t *testing.T) {
+		html := `<form action="/f"><select name="s" size="2"><option value="1" selected>one</option><option value="2" selected>two</option></select></form>`
 		require.Equal(t, "s=2", submittedQuery(t, html))
 	})
 }

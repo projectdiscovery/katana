@@ -1104,7 +1104,8 @@ func inInertTemplate(item *goquery.Selection) bool {
 func statedFormControlValues(item *goquery.Selection) ([]string, bool) {
 	switch goquery.NodeName(item) {
 	case "textarea":
-		return []string{textareaValue(item)}, true
+		value := textareaValue(item)
+		return []string{value}, value != ""
 	case "select":
 		values := selectSubmissionValues(item)
 		return values, len(values) > 0
@@ -1145,9 +1146,8 @@ func isUncheckedChoice(item *goquery.Selection) bool {
 // browser does: one newline right after the start tag is dropped, and the
 // remaining line breaks are submitted as CRLF.
 func textareaValue(item *goquery.Selection) string {
+	// the parser already drops the newline right after the start tag
 	value := item.Text()
-	value = strings.TrimPrefix(value, "\r\n")
-	value = strings.TrimPrefix(value, "\n")
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\r", "\n")
 	return strings.ReplaceAll(value, "\n", "\r\n")
@@ -1171,17 +1171,34 @@ func selectSubmissionValues(item *goquery.Selection) []string {
 	}
 	var selected []string
 	options.Each(func(_ int, option *goquery.Selection) {
-		if _, ok := option.Attr("selected"); ok {
-			selected = append(selected, optionValue(option))
+		if _, ok := option.Attr("selected"); !ok {
+			return
 		}
+		if isDisabledOption(option) {
+			return
+		}
+		selected = append(selected, optionValue(option))
 	})
-	if multiple || size > 1 {
+	if multiple {
 		return selected
 	}
 	if len(selected) > 0 {
 		return selected[len(selected)-1:]
 	}
+	if size > 1 {
+		return nil
+	}
 	return []string{optionValue(options.First())}
+}
+
+// isDisabledOption reports whether an option is disabled, either itself or
+// through the optgroup that holds it.
+func isDisabledOption(option *goquery.Selection) bool {
+	if _, disabled := option.Attr("disabled"); disabled {
+		return true
+	}
+	_, disabled := option.ParentsFiltered("optgroup").Attr("disabled")
+	return disabled
 }
 
 // optionValue is the value an option submits: its value attribute, or its text
