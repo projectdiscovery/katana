@@ -64,9 +64,10 @@ func validateOptions(options *types.Options) error {
 	if options.MaxScrollSteps < 0 {
 		return errkit.New("max-scroll-steps cannot be negative")
 	}
-	// Only a negative timeout is refused. Zero is not "no limit": BuildHttpClient
-	// sets the value only when it is positive, so the client keeps the default
-	// timeout it is built with, and the browser engines keep their own.
+	// Only a negative timeout is refused. Zero is not "no limit": the standard
+	// engine's client keeps the 30 second timeout it is built with, and the
+	// headless and hybrid engines bound a page with that same default, since a
+	// zero one would give them an already expired page context.
 	if options.Timeout < 0 {
 		return errkit.New("timeout cannot be negative")
 	}
