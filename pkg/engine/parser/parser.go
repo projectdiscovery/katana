@@ -814,7 +814,10 @@ func bodyObjectTagParser(resp *navigation.Response) (navigationRequests []*navig
 		}
 		item.Find("param").Each(func(i int, s *goquery.Selection) {
 			srcValue, ok := s.Attr("value")
-			if ok && srcValue != "" {
+			// a parameter value is a setting as often as it is a reference:
+			// allowfullscreen=true and wmode=opaque are not URLs, and asking
+			// for them requested a path on the target no page names
+			if ok && looksLikeURLValue(srcValue) {
 				navigationRequests = append(navigationRequests, newDocumentRequest(srcValue, "src", "value", resp))
 			}
 		})

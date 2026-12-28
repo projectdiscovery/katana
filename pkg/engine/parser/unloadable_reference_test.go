@@ -90,3 +90,22 @@ func TestReferencesABrowserNeverLoadsAreNotRequested(t *testing.T) {
 		require.Contains(t, urls, "wss://example.com/socket")
 	})
 }
+
+// TestObjectParametersThatAreNotReferences covers the parameter values an
+// embed carries as settings: only a value that reads as a reference is
+// requested, so allowfullscreen=true does not become a path on the target.
+func TestObjectParametersThatAreNotReferences(t *testing.T) {
+	html := `<object data="/movie.swf">
+		<param name="allowfullscreen" value="true">
+		<param name="wmode" value="opaque">
+		<param name="quality" value="1000">
+		<param name="movie" value="/movie.swf">
+		<param name="src" value="player.swf">
+	</object>`
+	urls := parseDocument(t, html)
+	require.Equal(t, []string{
+		"https://example.com/movie.swf",
+		"https://example.com/movie.swf",
+		"https://example.com/dir/player.swf",
+	}, urls)
+}
