@@ -362,6 +362,12 @@ func TestBodyParsers(t *testing.T) {
 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
 		require.Equal(t, []string{"https://security-crawl-maze.app/next", "https://security-crawl-maze.app/html/body/xyz/pricing", "https://security-crawl-maze.app/docs/start"}, urls(bodySpeculationRulesParser(resp)))
 	})
+	t.Run("base", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<base href="/test/html/head/base/href.found">`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyBaseHrefTagParser(resp)
+		require.Equal(t, "https://security-crawl-maze.app/test/html/head/base/href.found", navigationRequests[0].URL, "could not get correct url")
+	})
 	t.Run("manifest", func(t *testing.T) {
 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<html xmlns="http://www.w3.org/1999/xhtml" manifest="/test/html/manifest.found">`))
 		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
