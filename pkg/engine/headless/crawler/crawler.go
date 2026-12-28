@@ -1465,6 +1465,14 @@ func (c *Crawler) markLoggedIn(origin string) {
 	}
 }
 
+// clearLoggedIn forgets a session that was not confirmed as signed in.
+func (c *Crawler) clearLoggedIn() {
+	c.loginMu.Lock()
+	c.loggedIn = false
+	c.loginHost = ""
+	c.loginMu.Unlock()
+}
+
 func (c *Crawler) markLoginConfirmed() {
 	c.loginMu.Lock()
 	c.loginConfirmed = true
@@ -1537,6 +1545,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	if err != nil {
 		return nil
 	}
+	before, beforeErr := auth.CaptureSessionState(page.Page)
 	submittedForm, err := c.tryAutoLogin(ctx, page, html)
 	if err != nil {
 		return err
@@ -1546,6 +1555,7 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	}
 	_ = page.WaitPageLoadHeurisitics()
 	c.waitForLoginResult(page, submittedForm)
+	after, afterErr := auth.CaptureSessionState(page.Page)
 	if loginFormPresent(page, submittedForm) {
 		c.markLoginRejected()
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
@@ -1617,6 +1627,19 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		}
 		// the app sent the target to its login page again, so the form that
 		// vanished was a rejection page, not a session: stop sending the password
+		c.markLoginRejected()
+		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
+		return nil
+	}
+	// the target is the page the login form was on and it still lists the
+	// submitted form: only a session state change proves the login was accepted
+	if beforeErr != nil || afterErr != nil {
+		c.clearLoggedIn()
+		c.logger.Warn("Could not verify auto-login session state", slog.String("url", pageURL))
+		return nil
+	}
+	if !auth.SessionStateChanged(before, after) {
+		c.clearLoggedIn()
 		c.markLoginRejected()
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		return nil

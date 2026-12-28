@@ -1193,41 +1193,80 @@ func TestSignInLandingOnTargetConfirmsLogin(t *testing.T) {
 func TestSignInRejectionPageWithoutFormStopsSignIn(t *testing.T) {
 	classifier := reloginFixClassifier(t)
 
-	var mu sync.Mutex
-	loginPosts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		switch {
-		case r.URL.Path == "/login" && r.Method == http.MethodPost:
-			mu.Lock()
-			loginPosts++
-			mu.Unlock()
-			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Invalid credentials</h1></body></html>`)
-		case r.URL.Path == "/login":
-			_, _ = fmt.Fprint(w, reloginFixLoginPage)
-		case r.URL.Path == "/report":
-			http.Redirect(w, r, "/login", http.StatusFound)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
+	t.Run("redirect to login", func(t *testing.T) {
+		var mu sync.Mutex
+		loginPosts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			switch {
+			case r.URL.Path == "/login" && r.Method == http.MethodPost:
+				mu.Lock()
+				loginPosts++
+				mu.Unlock()
+				_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Invalid credentials</h1></body></html>`)
+			case r.URL.Path == "/login":
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+			case r.URL.Path == "/report":
+				http.Redirect(w, r, "/login", http.StatusFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
 
-	page := reloginFixPage(t, server.URL+"/report")
-	c := reloginFixCrawler(t, classifier, Options{})
-	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
-	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
+		page := reloginFixPage(t, server.URL+"/report")
+		c := reloginFixCrawler(t, classifier, Options{})
+		action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
+		require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
 
-	_, rejected, _ := c.loginState()
-	require.True(t, rejected, "the target still shows the login form after sign-in")
+		_, rejected, _ := c.loginState()
+		require.True(t, rejected, "the target still shows the login form after sign-in")
 
-	require.NoError(t, page.Navigate(server.URL+"/report"))
-	require.NoError(t, page.WaitLoad())
-	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
+		require.NoError(t, page.Navigate(server.URL+"/report"))
+		require.NoError(t, page.WaitLoad())
+		require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/login"))
 
-	mu.Lock()
-	defer mu.Unlock()
-	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+	})
+
+	t.Run("form served in place", func(t *testing.T) {
+		var mu sync.Mutex
+		loginPosts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			switch {
+			case r.URL.Path == "/login" && r.Method == http.MethodPost:
+				mu.Lock()
+				loginPosts++
+				mu.Unlock()
+				_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Invalid credentials</h1></body></html>`)
+			case r.URL.Path == "/report":
+				_, _ = fmt.Fprint(w, reloginFixLoginPage)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		page := reloginFixPage(t, server.URL+"/report")
+		c := reloginFixCrawler(t, classifier, Options{})
+		action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
+		require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/report"))
+
+		loggedIn, rejected, _ := c.loginState()
+		require.False(t, loggedIn, "the unchanged session state is not counted as signed in")
+		require.True(t, rejected, "the target still shows the login form after sign-in")
+
+		require.NoError(t, page.Navigate(server.URL+"/report"))
+		require.NoError(t, page.WaitLoad())
+		require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/report"))
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+	})
 }
 
 // An untyped button before the real submit, such as a show-password toggle,
