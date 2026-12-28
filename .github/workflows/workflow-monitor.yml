@@ -54,10 +54,9 @@ jobs:
             // The cutoff is the exact instant, not the date it falls on: a bare
             // date starts at midnight UTC, so it counts issues from up to a day
             // before the week the discussions are filtered to.
-            const created = oneWeekAgo.toISOString();
             const issues = await github.paginate(
               github.rest.search.issuesAndPullRequests,
-              { q: `repo:${context.repo.owner}/${context.repo.repo} is:issue created:>=${created}`, per_page: 100 }
+              { q: `repo:${context.repo.owner}/${context.repo.repo} is:issue created:>=${since}`, per_page: 100 }
             );
             
             // Filter discussions created in the last week
