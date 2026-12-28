@@ -1057,6 +1057,12 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
 		}
+		// a control with a form attribute belongs to the form it names, not to
+		// the form it sits in; an empty or unmatched value leaves it with no
+		// form owner at all
+		if owner := formOwner(doc, item); owner == nil || owner.Nodes[0] != form.Nodes[0] {
+			return
+		}
 		// submit/button/image/reset controls are only successful when
 		// activated, so they never join the data set here
 		if item.Is("input") {

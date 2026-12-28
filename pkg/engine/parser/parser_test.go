@@ -1580,6 +1580,21 @@ func TestFormAssociatedControls(t *testing.T) {
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/assoc-form.found?ext=9", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("a descendant control reassociated by form is not submitted with its ancestor", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form id="f3" action="/test/reassoc-ancestor.found" method="GET">
+			<input type="text" name="mine" value="1">
+			<input type="text" name="other" value="2" form="f4">
+			<input type="text" name="orphan" value="3" form="">
+		</form>
+		<form id="f4" action="/test/reassoc-other.found" method="GET">
+			<input type="text" name="theirs" value="4">
+		</form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-ancestor.found?mine=1", navigationRequests[0].URL, "a control whose form attribute names another form or no form must not join its ancestor's data set")
+		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-other.found?theirs=4&other=2", navigationRequests[1].URL, "the control belongs to the form its form attribute names")
+	})
 }
 
 func TestFormSubmitterRules(t *testing.T) {
