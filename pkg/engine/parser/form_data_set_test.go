@@ -181,6 +181,48 @@ func TestFormDataSetSelectDefaults(t *testing.T) {
 		html := `<form action="/f"><select name="s" size="2"><option value="1" selected>one</option><option value="2" selected>two</option></select></form>`
 		require.Equal(t, "s=2", submittedQuery(t, html))
 	})
+
+	// The fallback for a select the page marks nothing in skips the disabled
+	// options, as the browser's own auto-selection does.
+	t.Run("a disabled first option is skipped by the fallback", func(t *testing.T) {
+		html := `<form action="/f"><select name="s"><option value="" disabled>Choose</option><option value="1">One</option></select></form>`
+		require.Equal(t, "s=1", submittedQuery(t, html))
+	})
+
+	// A select the page marks nothing in carries no stated value, so these
+	// cases assert the values the select itself states: the crawl then fills
+	// its own suggestion, which is a different step from what a browser sends.
+	//
+	// A disabled option still carries selectedness, so it wins the single
+	// select and then states nothing: the browser does not fall back to the
+	// enabled option before it.
+	t.Run("a disabled last selected states nothing", func(t *testing.T) {
+		html := `<select name="s"><option value="1" selected>one</option><option value="2" selected disabled>two</option></select>`
+		require.Empty(t, selectValues(t, html))
+	})
+
+	t.Run("a select with every option disabled states nothing", func(t *testing.T) {
+		html := `<select name="s"><option value="1" disabled>one</option><option value="2" disabled>two</option></select>`
+		require.Empty(t, selectValues(t, html))
+	})
+
+	t.Run("a list box with nothing selected states nothing", func(t *testing.T) {
+		html := `<select name="s" size="3"><option value="1">one</option><option value="2">two</option></select>`
+		require.Empty(t, selectValues(t, html))
+	})
+
+	t.Run("a disabled selected option is not submitted by a multiple select", func(t *testing.T) {
+		html := `<select name="s" multiple><option value="1" selected disabled>one</option><option value="2" selected>two</option></select>`
+		require.Equal(t, []string{"2"}, selectValues(t, html))
+	})
+}
+
+// selectValues returns the values the select in html states for a submission.
+func selectValues(t *testing.T, html string) []string {
+	t.Helper()
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	require.NoError(t, err)
+	return selectSubmissionValues(doc.Find("select"))
 }
 
 // TestFormDataSetPostBody covers the same entries in a POST body.

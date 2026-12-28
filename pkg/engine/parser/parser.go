@@ -1229,26 +1229,55 @@ func selectSubmissionValues(item *goquery.Selection) []string {
 			size = parsed
 		}
 	}
-	var selected []string
-	options.Each(func(_ int, option *goquery.Selection) {
-		if _, ok := option.Attr("selected"); !ok {
-			return
-		}
-		if isDisabledOption(option) {
-			return
-		}
-		selected = append(selected, optionValue(option))
-	})
 	if multiple {
+		// a disabled option is never submitted, even when the page marks it
+		// selected
+		var selected []string
+		options.Each(func(_ int, option *goquery.Selection) {
+			if _, ok := option.Attr("selected"); !ok {
+				return
+			}
+			if isDisabledOption(option) {
+				return
+			}
+			selected = append(selected, optionValue(option))
+		})
 		return selected
 	}
-	if len(selected) > 0 {
-		return selected[len(selected)-1:]
+	// A single select keeps the last option the page marks selected, disabled
+	// or not: a disabled option still carries selectedness, and it wins over
+	// the options before it. It then submits nothing, rather than handing the
+	// submission to an option the page did not select.
+	var winner *goquery.Selection
+	options.Each(func(_ int, option *goquery.Selection) {
+		if _, ok := option.Attr("selected"); ok {
+			winner = option
+		}
+	})
+	if winner != nil {
+		if isDisabledOption(winner) {
+			return nil
+		}
+		return []string{optionValue(winner)}
 	}
 	if size > 1 {
+		// a list box the page marks nothing in has nothing selected, and a
+		// list box submits only what is selected
 		return nil
 	}
-	return []string{optionValue(options.First())}
+	// the page marks nothing, so the browser selects the first option it can:
+	// the fallback skips the disabled ones instead of taking the first option
+	options.EachWithBreak(func(_ int, option *goquery.Selection) bool {
+		if isDisabledOption(option) {
+			return true
+		}
+		winner = option
+		return false
+	})
+	if winner == nil {
+		return nil
+	}
+	return []string{optionValue(winner)}
 }
 
 // isDisabledOption reports whether an option is disabled, either itself or
