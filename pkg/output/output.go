@@ -19,9 +19,11 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils/extensions"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
+	"github.com/projectdiscovery/utils/structs"
 	"github.com/stoewer/go-strcase"
 	"github.com/valyala/fasttemplate"
 )
@@ -99,6 +101,15 @@ func New(options Options) (Writer, error) {
 		filterPageType:        options.FilterPageType,
 	}
 
+	if len(writer.excludeOutputFields) > 0 {
+		known := outputFieldNames()
+		for _, field := range writer.excludeOutputFields {
+			if field == "" || slices.Contains(known, field) {
+				continue
+			}
+			gologger.Warning().Msgf("-eof %q names no output field and was ignored; -lof lists the fields", field)
+		}
+	}
 	if writer.storeFieldDir == "" {
 		writer.storeFieldDir = defaultStoreFieldDir
 	}
@@ -741,4 +752,21 @@ func ignoreErr(err error) bool {
 		return true
 	}
 	return false
+}
+
+// outputFieldNames returns every field name -eof accepts: the fields of the
+// result and of the request and response it carries, which is the list -lof
+// prints.
+func outputFieldNames() []string {
+	var names []string
+	if top, err := structs.GetStructFields(Result{}); err == nil {
+		names = append(names, top...)
+	}
+	if req, err := structs.GetStructFields(navigation.Request{}); err == nil {
+		names = append(names, req...)
+	}
+	if resp, err := structs.GetStructFields(navigation.Response{}); err == nil {
+		names = append(names, resp...)
+	}
+	return names
 }
