@@ -17,6 +17,11 @@ func withSuppressJarCookies(req *http.Request) {
 	*req = *req.WithContext(context.WithValue(req.Context(), suppressJarCookiesKey{}, true))
 }
 
+func suppressJarCookies(ctx context.Context) bool {
+	suppress, _ := ctx.Value(suppressJarCookiesKey{}).(bool)
+	return suppress
+}
+
 type sentCookiesRecorder struct {
 	mu        sync.Mutex
 	targetURL string
@@ -77,7 +82,7 @@ func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// make the next attempt read its own automatic cookies as explicit ones and
 	// keep a session the jar has already rotated.
 	outbound := req.Clone(req.Context())
-	if suppress, _ := req.Context().Value(suppressJarCookiesKey{}).(bool); !suppress {
+	if !suppressJarCookies(req.Context()) {
 		mergeCookies(outbound, t.jar.Cookies(req.URL))
 	}
 	if rec, ok := req.Context().Value(sentCookiesKey{}).(*sentCookiesRecorder); ok {

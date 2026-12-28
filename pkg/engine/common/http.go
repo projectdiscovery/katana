@@ -44,7 +44,11 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		return t.base.RoundTrip(req)
 	}
 	req = req.Clone(req.Context())
+	skipCredentials := suppressJarCookies(req.Context())
 	for name, value := range headers {
+		if skipCredentials && isRedirectCredential(name) {
+			continue
+		}
 		req.Header.Set(name, utils.MergeHeaderValue(name, req.Header.Get(name), value))
 		// net/http only honors a Host override on req.Host
 		if strings.EqualFold(name, "Host") {
@@ -58,6 +62,15 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // on a redirect, listed here because this client decides the destination of a
 // hop after net/http has made that decision.
 var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
+
+func isRedirectCredential(name string) bool {
+	for _, cred := range redirectCredentials {
+		if strings.EqualFold(name, cred) {
+			return true
+		}
+	}
+	return false
+}
 
 func isDowngraded(target *url.URL, via []*http.Request) bool {
 	if target == nil || strings.EqualFold(target.Scheme, "https") {

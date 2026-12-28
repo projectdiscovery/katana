@@ -527,3 +527,66 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+func TestRedirectChainStripsCredentialsOnHTTPSDowngrade(t *testing.T) {
+	runChain := func(t *testing.T, hostHeaders []string, reqHeaders map[string]string) (httpsHdr, httpHdr http.Header) {
+		t.Helper()
+		var httpHit atomic.Bool
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpHdr = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpsHdr = r.Header.Clone()
+			http.Redirect(w, r, plain.URL+"/landing", http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{
+			Timeout:     5,
+			HostHeaders: hostHeaders,
+		}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodGet, tlsSrv.URL+"/start", nil)
+		require.NoError(t, err)
+		for k, v := range reqHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.True(t, httpHit.Load(), "expected client to follow redirect to plain HTTP server")
+		return httpsHdr, httpHdr
+	}
+
+	t.Run("request_level", func(t *testing.T) {
+		httpsHdr, httpHdr := runChain(t, nil, map[string]string{
+			"Authorization": "Bearer req-secret",
+			"Cookie":        "req_sess=1",
+		})
+		require.Equal(t, "Bearer req-secret", httpsHdr.Get("Authorization"))
+		require.Equal(t, "req_sess=1", httpsHdr.Get("Cookie"))
+		require.Empty(t, httpHdr.Get("Authorization"), "Authorization leaked on HTTPS-to-HTTP downgrade")
+		require.Empty(t, httpHdr.Get("Cookie"), "Cookie leaked on HTTPS-to-HTTP downgrade")
+	})
+
+	t.Run("host_headers", func(t *testing.T) {
+		httpsHdr, httpHdr := runChain(t, []string{
+			"127.0.0.1=Authorization: Bearer host-secret",
+			"127.0.0.1=Cookie: host_sess=1",
+			"127.0.0.1=X-Tenant: acme",
+		}, nil)
+		require.Equal(t, "Bearer host-secret", httpsHdr.Get("Authorization"))
+		require.Equal(t, "host_sess=1", httpsHdr.Get("Cookie"))
+		require.Equal(t, "acme", httpsHdr.Get("X-Tenant"))
+		require.Empty(t, httpHdr.Get("Authorization"), "host-header Authorization leaked on HTTPS-to-HTTP downgrade")
+		require.Empty(t, httpHdr.Get("Cookie"), "host-header Cookie leaked on HTTPS-to-HTTP downgrade")
+		require.Equal(t, "acme", httpHdr.Get("X-Tenant"), "non-credential host header should still be sent")
+	})
+}
