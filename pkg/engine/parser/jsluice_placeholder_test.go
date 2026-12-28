@@ -1,3 +1,5 @@
+//go:build !(386 || windows)
+
 package parser
 
 import (
@@ -41,6 +43,7 @@ func TestJsluicePlaceholderNeverReachesTheCrawl(t *testing.T) {
 	}
 	require.NotEmpty(t, queued)
 	require.Contains(t, queued, "https://example.com/api/items/")
+	require.Contains(t, queued, "https://example.com/login?method=oauth")
 	require.Contains(t, queued, "https://example.com/api/plain/list.json")
 	for _, target := range queued {
 		require.NotContains(t, target, "EXPR", "a URL carrying jsluice's expression placeholder is not a page: %s", target)

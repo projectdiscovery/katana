@@ -91,3 +91,25 @@ func TestJsluiceEndpointsAreNotRepeated(t *testing.T) {
 	}
 	require.NotEmpty(t, endpoints)
 }
+
+// TestJsluicePlaceholderKeepsWhatItDidNotTrim covers the endpoints where only
+// the query or the fragment carries the placeholder: the path is the page's
+// own and stays exactly as written, escaped separators included.
+func TestJsluicePlaceholderKeepsWhatItDidNotTrim(t *testing.T) {
+	tests := []struct {
+		endpoint string
+		want     string
+	}{
+		{endpoint: "/?a=EXPR&b=1", want: "/?b=1"},
+		{endpoint: "https://example.com/?a=EXPR", want: "https://example.com/"},
+		{endpoint: "/api/a%2Fb?q=EXPR", want: "/api/a%2Fb"},
+		{endpoint: "/page?x=1#EXPR", want: "/page?x=1"},
+	}
+	for _, test := range tests {
+		t.Run(test.endpoint, func(t *testing.T) {
+			got, ok := resolvableJsluiceEndpoint(test.endpoint)
+			require.True(t, ok)
+			require.Equal(t, test.want, got)
+		})
+	}
+}

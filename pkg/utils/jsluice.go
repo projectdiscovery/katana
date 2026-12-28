@@ -100,16 +100,21 @@ func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
 		kept = append(kept, segment)
 	}
 	path := strings.Join(kept, "/")
-	if trimmed && path != "" && !strings.HasSuffix(path, "/") {
-		// the last kept segment is a directory of the placeholder's path
-		path += "/"
+	if trimmed {
+		if path == "" {
+			// a placeholder at the root of the path names no page of its own
+			return "", false
+		}
+		if !strings.HasSuffix(path, "/") {
+			// the last kept segment is a directory of the placeholder's path
+			path += "/"
+		}
+		parsed.Path = path
+		// the escaped form described the old path, so it is rebuilt from the
+		// one kept; an untouched path keeps it, since a %2F inside a segment
+		// is not a separator
+		parsed.RawPath = ""
 	}
-	if path == "" || path == "/" {
-		// a placeholder at the root of the path names no page of its own
-		return "", false
-	}
-	parsed.Path = path
-	parsed.RawPath = ""
 
 	if parsed.RawQuery != "" {
 		parameters := make([]string, 0, 4)
