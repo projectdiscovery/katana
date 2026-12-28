@@ -695,7 +695,9 @@ func TestHAREntryRecordsTheRedirectHopItMade(t *testing.T) {
 	var har struct {
 		Log struct {
 			Entries []struct {
-				Request  struct{ URL string `json:"url"` } `json:"request"`
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
 				Response struct {
 					Status      int    `json:"status"`
 					RedirectURL string `json:"redirectURL"`
@@ -708,4 +710,142 @@ func TestHAREntryRecordsTheRedirectHopItMade(t *testing.T) {
 	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
 	require.Equal(t, http.StatusFound, har.Log.Entries[0].Response.Status, "the hop's own status")
 	require.Equal(t, "/final", har.Log.Entries[0].Response.RedirectURL, "the Location as the server sent it")
+}
+
+// harEntriesOf writes one result to a HAR file and reads the entries back.
+func harEntriesOf(t *testing.T, result *Result) []struct {
+	Request struct {
+		Method string `json:"method"`
+		URL    string `json:"url"`
+	} `json:"request"`
+	Response struct {
+		Status      int    `json:"status"`
+		RedirectURL string `json:"redirectURL"`
+		BodySize    int    `json:"bodySize"`
+		Content     struct {
+			Size     int    `json:"size"`
+			MimeType string `json:"mimeType"`
+			Text     string `json:"text"`
+		} `json:"content"`
+	} `json:"response"`
+} {
+	t.Helper()
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					Method string `json:"method"`
+					URL    string `json:"url"`
+				} `json:"request"`
+				Response struct {
+					Status      int    `json:"status"`
+					RedirectURL string `json:"redirectURL"`
+					BodySize    int    `json:"bodySize"`
+					Content     struct {
+						Size     int    `json:"size"`
+						MimeType string `json:"mimeType"`
+						Text     string `json:"text"`
+					} `json:"content"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	return har.Log.Entries
+}
+
+// The answer to the request in an entry is the one whose request names that
+// URL. A chain of two redirects left the last redirect's answer on the seed,
+// so a 301 recorded as the 302 that followed it.
+func TestHAREntryAnswersWithTheHopThatNamesTheRequest(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	middleURL, _ := url.Parse("http://example.com/a")
+	finalURL, _ := url.Parse("http://example.com/final")
+	first := &http.Response{
+		StatusCode: http.StatusMovedPermanently,
+		Header:     http.Header{"Location": []string{"/a"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: middleURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.StatusMovedPermanently, entries[0].Response.Status, "the answer to the seed, not the second redirect")
+	require.Equal(t, "/a", entries[0].Response.RedirectURL)
+}
+
+// A request that follows a 307 keeps its method, and the entry that names that
+// request keeps it too rather than the GET the redirect target was parsed with.
+func TestHAREntryKeepsTheMethodTheFinalRequestUsed(t *testing.T) {
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusTemporaryRedirect,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodPost, URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/start"}},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodPost, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/final", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.MethodPost, entries[0].Request.Method, "the method the request was sent with")
+}
+
+// The status, headers and body of an entry belong to one response. The hop's
+// answer was never read, so its body is unknown and the final page's body and
+// content type do not stand in for it.
+func TestHAREntryKeepsTheHopBodyAndMetadataTogether(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}, "Content-Type": []string{"text/plain"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: `{"a":1}`},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.StatusFound, entries[0].Response.Status)
+	require.Equal(t, "text/plain", entries[0].Response.Content.MimeType, "the hop's own content type")
+	require.Empty(t, entries[0].Response.Content.Text, "the final page's body is not the hop's")
+	require.Equal(t, -1, entries[0].Response.Content.Size, "a body that was not read is unknown")
+	require.Equal(t, -1, entries[0].Response.BodySize)
 }

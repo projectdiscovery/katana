@@ -575,16 +575,27 @@ func (w *harWriter) Close() error {
 	return w.file.Close()
 }
 
+// harAnsweringResponse returns the response of the redirect chain whose
+// request names url, and whether that response is the final one. A chain that
+// does not name url at all answers with the final response, which is the only
+// one whose body was read.
+func harAnsweringResponse(resp *http.Response, url string) (*http.Response, bool) {
+	for answer := resp; answer != nil; answer = answer.Request.Response {
+		if answer.Request == nil || answer.Request.URL == nil || url == "" ||
+			answer.Request.URL.String() == url {
+			return answer, answer == resp
+		}
+	}
+	return resp, true
+}
+
 func (w *harWriter) entry(result *Result) harEntry {
 	resp := result.Response.Resp
-	// a redirect chain leaves the hop's own answer on the request that
-	// followed it: the entry names the URL katana asked for, so that answer,
-	// not the final one, is the response to the request in the entry
-	hop := resp
-	if resp.Request != nil && resp.Request.Response != nil && resp.Request.URL != nil &&
-		result.Request.URL != "" && result.Request.URL != resp.Request.URL.String() {
-		hop = resp.Request.Response
-	}
+	// a redirect chain leaves each hop's own answer on the request that
+	// followed it: the entry names the URL katana asked for, so the answer to
+	// look for is the one whose request names that URL, wherever in the chain
+	// it sits
+	hop, answered := harAnsweringResponse(resp, result.Request.URL)
 	// the Location is written as the server sent it, which is what the rest of
 	// this file does with a header value
 	redirectURL := harRedactURL(hop.Header.Get("Location"))
@@ -602,23 +613,30 @@ func (w *harWriter) entry(result *Result) harEntry {
 		HeadersSize: -1,
 		BodySize:    len(result.Request.Body),
 	}
-	if resp.Request != nil {
-		request.Method = resp.Request.Method
-		request.URL = harRedactURL(resp.Request.URL.String())
-		request.Headers = harHeaders(resp.Request.Header)
-		request.QueryString = harQuery(resp.Request.URL.Query())
+	// the request in the entry is the one the answer belongs to, so its
+	// method and headers are the ones that were sent: a request that follows a
+	// redirect is not the method the redirect's target was parsed with
+	if hop.Request != nil {
+		request.Method = hop.Request.Method
+		request.Headers = harHeaders(hop.Request.Header)
+		if hop.Request.URL != nil {
+			request.URL = harRedactURL(hop.Request.URL.String())
+			request.QueryString = harQuery(hop.Request.URL.Query())
+		}
 	}
 	// the entry names the URL that was requested. A followed redirect leaves
-	// resp.Request on the destination, so reading the URL from it wrote the
+	// the request on the destination, so reading the URL from it wrote the
 	// redirect's target as the request and lost the hop that was made.
 	if result.Request.URL != "" {
 		request.URL = harRedactURL(result.Request.URL)
-		request.Method = result.Request.Method
+		if request.Method == "" {
+			request.Method = result.Request.Method
+		}
 		if parsed, err := url.Parse(result.Request.URL); err == nil {
 			request.QueryString = harQuery(parsed.Query())
 		}
 	}
-	if resp.Request == nil && len(result.Request.Headers) > 0 {
+	if hop.Request == nil && len(result.Request.Headers) > 0 {
 		header := http.Header{}
 		for name, value := range result.Request.Headers {
 			header.Set(name, value)
@@ -645,14 +663,22 @@ func (w *harWriter) entry(result *Result) harEntry {
 		}
 	}
 
-	httpVersion := resp.Proto
+	httpVersion := hop.Proto
 	if httpVersion == "" {
 		httpVersion = "HTTP/1.1"
 	}
 	request.HTTPVersion = httpVersion
 
+	// the body that was read is the final answer's. A hop the entry answers
+	// with was never read, so its body is unknown rather than the body of the
+	// page the chain ended on, and -1 is how a HAR says that.
 	body := result.Response.Body
-	content := harContent{Size: len(body), MimeType: resp.Header.Get("Content-Type")}
+	bodySize := len(body)
+	content := harContent{Size: bodySize, MimeType: hop.Header.Get("Content-Type")}
+	if !answered {
+		body, bodySize = "", -1
+		content.Size = -1
+	}
 	if !w.omitBody {
 		if utf8.ValidString(body) {
 			content.Text = body
@@ -674,7 +700,7 @@ func (w *harWriter) entry(result *Result) harEntry {
 			Content:     content,
 			RedirectURL: redirectURL,
 			HeadersSize: -1,
-			BodySize:    len(body),
+			BodySize:    bodySize,
 		},
 	}
 }
