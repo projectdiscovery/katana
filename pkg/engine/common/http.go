@@ -59,6 +59,18 @@ func (t *hostHeaderTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // hop after net/http has made that decision.
 var redirectCredentials = []string{"Authorization", "Www-Authenticate", "Cookie", "Cookie2", "Proxy-Authorization"}
 
+func isDowngraded(target *url.URL, via []*http.Request) bool {
+	if target == nil || strings.EqualFold(target.Scheme, "https") {
+		return false
+	}
+	for _, hop := range via {
+		if hop.URL != nil && strings.EqualFold(hop.URL.Scheme, "https") {
+			return true
+		}
+	}
+	return false
+}
+
 // chainLostCredentials reports whether a hop of the chain is missing a
 // credential the first request carried, which is how net/http says it stopped
 // forwarding that credential.
@@ -190,8 +202,10 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 							// there.
 							resolvedURL := req.URL
 							req.URL = parsed
-							downgraded := (via[0].URL != nil && strings.EqualFold(via[0].URL.Scheme, "https") ||
-								strings.EqualFold(via[len(via)-1].URL.Scheme, "https")) && !strings.EqualFold(parsed.Scheme, "https")
+							downgraded := isDowngraded(parsed, via)
+							if downgraded {
+								withSuppressJarCookies(req)
+							}
 							if downgraded || chainLostCredentials(via) {
 								// net/http re-derives the headers of every hop from
 								// the first request, so a hop whose host it reads

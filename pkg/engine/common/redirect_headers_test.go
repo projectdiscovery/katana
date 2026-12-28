@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/retryablehttp-go"
+	httputil "github.com/projectdiscovery/utils/http"
 	"github.com/stretchr/testify/require"
 )
 
@@ -434,6 +435,50 @@ func TestRedirectDropsCredentialsOnHTTPSDowngrade(t *testing.T) {
 		require.Empty(t, req.Header.Get("Cookie"))
 	})
 
+	t.Run("four-hop http-https-http-http strips credentials", func(t *testing.T) {
+		via := []*http.Request{
+			{URL: mustParseURL(t, "http://example.com/start")},
+			{URL: mustParseURL(t, "https://example.com/mid")},
+			{URL: mustParseURL(t, "http://example.com/plain1")},
+		}
+		req := makeReq("http://example.com/plain2")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	})
+
+	t.Run("downgraded hop suppresses jar cookies without clearing jar", func(t *testing.T) {
+		jar, err := httputil.NewCookieJar()
+		require.NoError(t, err)
+		httpsURL := mustParseURL(t, "https://example.com/start")
+		jar.SetCookies(httpsURL, []*http.Cookie{{Name: "session", Value: "from-jar"}})
+
+		var sentCookie string
+		tr := newCookieTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sentCookie = r.Header.Get("Cookie")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}), jar)
+
+		// Explicit cookie plus same-name jar cookie on a downgraded HTTP hop: neither must be sent.
+		via := []*http.Request{{URL: httpsURL}}
+		req := makeReq("http://example.com/landing")
+		req.Header.Set("Cookie", "session=from-header")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Empty(t, sentCookie, "jar cookie must not be injected on downgraded HTTP hop")
+
+		// Subsequent HTTPS request still receives the cookie from the untouched jar.
+		httpsReq, err := http.NewRequest(http.MethodGet, "https://example.com/next", nil)
+		require.NoError(t, err)
+		resp, err = tr.RoundTrip(httpsReq)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, "session=from-jar", sentCookie)
+	})
+
 	t.Run("http to https upgrade keeps credentials", func(t *testing.T) {
 		via := []*http.Request{{URL: mustParseURL(t, "http://example.com/start")}}
 		req := makeReq("https://example.com/landing")
@@ -441,4 +486,10 @@ func TestRedirectDropsCredentialsOnHTTPSDowngrade(t *testing.T) {
 		require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
 		require.Equal(t, "session=1", req.Header.Get("Cookie"))
 	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
