@@ -394,9 +394,8 @@ func TestValidateBlockResources(t *testing.T) {
 }
 
 // TestValidateTimeout pins the request timeout: a negative value cannot mean
-// anything, and the engines read a non-positive one as "no timeout", so a
-// negative timeout silently removed the limit and one unresponsive host stalled
-// the crawl with no message.
+// anything, so it is refused instead of reaching a client that reads it as no
+// timeout at all. Zero is kept, and the engines then use their own default.
 func TestValidateTimeout(t *testing.T) {
 	t.Run("a negative timeout is rejected", func(t *testing.T) {
 		opts := newTestOptions()
@@ -413,7 +412,7 @@ func TestValidateTimeout(t *testing.T) {
 		require.Equal(t, 7, opts.Timeout)
 	})
 
-	t.Run("a zero timeout says the requests have no limit", func(t *testing.T) {
+	t.Run("a zero timeout is kept for the engine to default", func(t *testing.T) {
 		opts := newTestOptions()
 		opts.Timeout = 0
 		require.NoError(t, validateOptions(opts))
