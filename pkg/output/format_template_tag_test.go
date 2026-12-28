@@ -97,3 +97,18 @@ func TestOutputTemplateDoesNotWarnAboutACustomFieldWithoutAValue(t *testing.T) {
 	require.Empty(t, out, "a result without a value for the custom field is still dropped")
 	require.NotContains(t, warnings.String(), "is not a field", "a registered custom field is not an unknown tag")
 }
+
+// A result is dropped when a tag of the template names no field, and the drop
+// must not hide the rest of the template: a typo next to a registered custom
+// field the result has no value for is still named.
+func TestOutputTemplateWarnsAboutEveryUnknownTagBeforeDropping(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "field-config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("- name: email\n  type: regex\n  part: body\n  regex:\n    - '[a-z]+@[a-z]+\\.example'\n"), 0o644))
+	warnings := captureWarnings(t)
+	w := newTemplateWriterForTag(t, "{{email}} {{typo}}", config)
+
+	out, err := w.formatTemplate(templateResult("http://example.com/a"))
+	require.NoError(t, err)
+	require.Empty(t, out, "a result without a value for the custom field is still dropped")
+	require.Contains(t, warnings.String(), `"typo" is not a field`, "the tag after the dropped field is still reported")
+}

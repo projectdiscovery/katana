@@ -1,8 +1,6 @@
 package output
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -22,8 +20,10 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 		fieldsMap[fo.field] = fo.value
 	}
 
-	errUnknownTag := errors.New("unknown tag")
-
+	// A tag that names no field drops the result. The template is still read to
+	// the end, so a typo further along is named in the same run rather than
+	// waiting for a result the drop hides.
+	dropped := false
 	tagFn := fasttemplate.TagFunc(func(out io.Writer, tag string) (int, error) {
 		// a tag is written with spaces around it as often as without, and
 		// both name the same field
@@ -33,13 +33,14 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 		// on the request that carries it, so a result without it is dropped,
 		// as -output-template '{{email}} - {{url}}' expects.
 		if !ok && !slices.Contains(FieldNames, tag) {
+			dropped = true
 			// a registered custom field is a field: a result without a value
 			// for it is dropped as before, but its tag is not invalid and
 			// saying so once per run would be wrong
 			if !hasCustomField(tag) {
 				w.warnTemplateTagOnce(tag)
 			}
-			return 0, fmt.Errorf("%w %q", errUnknownTag, tag)
+			return 0, nil
 		}
 		// A known field the result has no value for (file on a directory URL,
 		// key on a URL without a query) renders as empty text, so the other
@@ -49,11 +50,11 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 
 	out, err := w.outputTemplate.ExecuteFuncStringWithErr(tagFn)
 	if err != nil {
-		if errors.Is(err, errUnknownTag) {
-			// If there is an unknown tag, we just ignore it.
-			return nil, nil
-		}
 		return nil, err
+	}
+	if dropped {
+		// If there is an unknown tag, we just ignore it.
+		return nil, nil
 	}
 
 	return []byte(out), nil
