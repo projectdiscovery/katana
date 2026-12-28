@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
+	"github.com/projectdiscovery/rod"
 )
 
 const (
@@ -407,6 +408,36 @@ func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, err
 		return nil, err
 	}
 	return elements, nil
+}
+
+// ElementByShadowPath resolves an element inside an open shadow root through
+// the path the collector recorded. An XPath from the document cannot reach it,
+// so the page resolves the path and rod hands back the element.
+func (b *BrowserPage) ElementByShadowPath(path string) (*rod.Element, error) {
+	if path == "" {
+		return nil, errors.New("empty shadow path")
+	}
+	return b.ElementByJS(&rod.EvalOptions{
+		JS: `() => window._resolveShadowPath(` + strconv.Quote(path) + `)`,
+	})
+}
+
+// ElementDataByShadowPath returns the live data of the element a shadow path
+// names, the shadow counterpart of GetElementFromXpath.
+func (b *BrowserPage) ElementDataByShadowPath(path string) (*types.HTMLElement, error) {
+	if path == "" {
+		return nil, errors.New("empty shadow path")
+	}
+	object, err := b.Eval(`() => window._elementDataFromElement(window._resolveShadowPath(` + strconv.Quote(path) + `))`)
+	if err != nil {
+		return nil, err
+	}
+
+	element := &types.HTMLElement{}
+	if err := object.Value.Unmarshal(element); err != nil {
+		return nil, err
+	}
+	return element, nil
 }
 
 // ClickShadowPath clicks the element a shadow path names. An element inside a

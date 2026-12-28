@@ -1176,6 +1176,32 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 	return nil
 }
 
+// elementFor returns the live element a collected field or action names. An
+// element inside an open shadow root has no XPath from the document, so it is
+// resolved through the path the collector recorded; everything else keeps the
+// XPath route its call site already used.
+func elementFor(page *browser.BrowserPage, element *types.HTMLElement) (*rod.Element, error) {
+	if element == nil {
+		return nil, errors.New("nil element")
+	}
+	if element.ShadowRoot {
+		return page.ElementByShadowPath(element.ShadowPath)
+	}
+	return page.ElementX(element.XPath)
+}
+
+// elementDataFor reads the current data of the element a collected field or
+// action names, the shadow-aware counterpart of GetElementFromXpath.
+func elementDataFor(page *browser.BrowserPage, element *types.HTMLElement) (*types.HTMLElement, error) {
+	if element == nil {
+		return nil, errors.New("nil element")
+	}
+	if element.ShadowRoot {
+		return page.ElementDataByShadowPath(element.ShadowPath)
+	}
+	return page.GetElementFromXpath(element.XPath)
+}
+
 // navigateWithRetries retries queued page loads only for transport failures.
 // -retry must not repeat a slow page operation after its deadline or a caller
 // cancellation, and it must not retry application-level navigation failures.

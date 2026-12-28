@@ -114,7 +114,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 			continue
 		}
 
-		element, err := page.ElementX(field.XPath)
+		element, err := elementFor(page, field)
 		if err != nil {
 			c.logger.Debug("Could not find form element",
 				slog.String("xpath", field.XPath),
@@ -216,7 +216,7 @@ func (c *Crawler) processForm(ctx context.Context, page *browser.BrowserPage, fo
 		// a control the fill enabled or changed was not judged before the
 		// fill, so its live label and target decide now
 		if !c.options.AllowDestructiveActions {
-			live, err := page.GetElementFromXpath(submit.field.XPath)
+			live, err := elementDataFor(page, submit.field)
 			if err != nil || liveSubmitIsDestructive(live) {
 				c.logger.Debug("Skipping form whose enabled submit control looks destructive", slog.String("xpath", form.XPath))
 				return nil

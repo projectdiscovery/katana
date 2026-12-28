@@ -287,14 +287,14 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 	if e.crawler.options.InteractionExclude != "" {
 		paths := make([]string, 0, len(items))
 		for _, item := range items {
-			if item != nil && item.XPath != "" {
-				paths = append(paths, item.XPath)
+			if key := interactiveKey(item); key != "" {
+				paths = append(paths, key)
 			}
 		}
 		encoded, _ := json.Marshal(paths)
-		value, err := e.page.Eval(`() => ` + string(encoded) + `.filter(path => {
-			const el = document.evaluate(path, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
-			return el && !el.closest(` + strconv.Quote(e.crawler.options.InteractionExclude) + `);
+		value, err := e.page.Eval(`() => ` + string(encoded) + `.filter(key => {
+			const el = key.startsWith('shadow:') ? window._resolveShadowPath(key.slice(7)) : document.evaluate(key, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+			return el && !window._closestAcrossShadowRoots(el, ` + strconv.Quote(e.crawler.options.InteractionExclude) + `);
 		})`)
 		if err != nil {
 			return nil, err
@@ -310,7 +310,7 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 		filtered := items[:0]
 		for _, item := range items {
 			if item != nil {
-				if _, ok := keep[item.XPath]; ok {
+				if _, ok := keep[interactiveKey(item)]; ok {
 					filtered = append(filtered, item)
 				}
 			}
@@ -320,7 +320,7 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 	seen := make(map[string]struct{}, len(items))
 	result := make([]*types.HTMLElement, 0, len(items))
 	for _, item := range items {
-		if item == nil || item.XPath == "" || isElementDisabledInteractive(item) || isLogoutPage(item) {
+		if item == nil || interactiveKey(item) == "" || isElementDisabledInteractive(item) || isLogoutPage(item) {
 			continue
 		}
 		// the explorer clicks what the crawl actions would, so it keeps to the
@@ -338,10 +338,11 @@ func (e *interactiveExplorer) candidates(pageURL string) ([]*types.HTMLElement, 
 			}
 			item.Href = target
 		}
-		if _, ok := seen[item.XPath]; ok {
+		key := interactiveKey(item)
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen[item.XPath] = struct{}{}
+		seen[key] = struct{}{}
 		result = append(result, item)
 	}
 	return result, nil
@@ -378,11 +379,20 @@ func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
 		return true
 	}
 	// the live metadata decides; a failed or empty read is not a pass
-	live, err := e.page.GetElementFromXpath(item.XPath)
+	live, err := elementDataFor(e.page, item)
 	if err != nil || live == nil || live.TagName == "" || isDestructiveElement(live) {
 		return true
 	}
-	el, err := e.page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
+	var el *rod.Element
+	if item.ShadowRoot {
+		// an element inside an open shadow root has no XPath from the
+		// document, so the page resolves the path the collector recorded
+		el, err = e.page.Context(e.ctx).ElementByJS(&rod.EvalOptions{
+			JS: `() => window._resolveShadowPath(` + strconv.Quote(item.ShadowPath) + `)`,
+		})
+	} else {
+		el, err = e.page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementX(item.XPath)
+	}
 	if err != nil {
 		// the control cannot be judged, so it is not clicked
 		return true
@@ -406,7 +416,7 @@ func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 	}
 	page := e.page.Page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout)
 	value, err := page.Eval(`() => {
-		const el = document.evaluate(` + strconv.Quote(item.XPath) + `, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+		const el = ` + elementLookupJS(item) + `;
 		if (!el) return {error: 'element disappeared'};
 		if (el.tagName !== ` + strconv.Quote(item.TagName) + ` || (` + strconv.Quote(item.ID) + ` && el.id !== ` + strconv.Quote(item.ID) + `)) return {error: 'element identity changed'};
 		// :disabled covers a control inside a disabled fieldset, which el.disabled does not
@@ -416,7 +426,10 @@ func (e *interactiveExplorer) click(item *types.HTMLElement) error {
 		const rect = el.getBoundingClientRect();
 		if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none' || !rect.width || !rect.height) return {error: 'element is not visible'};
 		const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-		const top = document.elementFromPoint(x, y);
+		// a document hit test stops at the host of a shadow root, so the root
+		// the control lives in answers the point instead
+		const root = el.getRootNode();
+		const top = root.elementFromPoint ? root.elementFromPoint(x, y) : document.elementFromPoint(x, y);
 		if (!top || !(top === el || el.contains(top))) return {error: 'element is covered'};
 		return {x, y};
 	}`)
@@ -533,4 +546,27 @@ func interactiveState(page *browser.BrowserPage) (string, string, error) {
 		return "", "", fmt.Errorf("invalid browser state fingerprint")
 	}
 	return hash, url, nil
+}
+
+// interactiveKey identifies a candidate by the route that reaches it. An XPath
+// is only unique inside the document, so two controls that live in different
+// shadow roots of the same shape share one; the shadow path tells them apart.
+func interactiveKey(item *types.HTMLElement) string {
+	if item == nil {
+		return ""
+	}
+	if item.ShadowRoot {
+		return "shadow:" + item.ShadowPath
+	}
+	return item.XPath
+}
+
+// elementLookupJS is the page-side expression that reaches a collected
+// element: an XPath from the document, or the recorded shadow path for an
+// element a document query cannot see.
+func elementLookupJS(item *types.HTMLElement) string {
+	if item.ShadowRoot {
+		return `window._resolveShadowPath(` + strconv.Quote(item.ShadowPath) + `)`
+	}
+	return `document.evaluate(` + strconv.Quote(item.XPath) + `, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue`
 }

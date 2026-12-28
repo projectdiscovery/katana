@@ -124,33 +124,45 @@
 
     // getAllElements returns all the elements for a query
     // selector on the page
+    // _closestAcrossShadowRoots is closest() that keeps looking past a shadow
+    // boundary, where closest() stops: an excluded ancestor of a host excludes
+    // the control inside its root too.
+    window._closestAcrossShadowRoots = function (el, selector) {
+      for (let node = el; node; ) {
+        const hit = node.closest && node.closest(selector);
+        if (hit) return hit;
+        const root = node.getRootNode ? node.getRootNode() : null;
+        node = root && root.host ? root.host : null;
+      }
+      return null;
+    };
+
+    // _queryWithShadowRoots returns the elements a selector matches in the
+    // document and in every open shadow root below it, so a page built out of
+    // components offers its links, controls and forms like any other. A closed
+    // root stays out of reach, as it is for the page's own scripts.
+    window._queryWithShadowRoots = function (root, selector, found) {
+      for (const el of root.querySelectorAll(selector)) {
+        found.push(el);
+      }
+      for (const host of root.querySelectorAll('*')) {
+        if (host.shadowRoot) {
+          window._queryWithShadowRoots(host.shadowRoot, selector, found);
+        }
+      }
+      return found;
+    };
+
     window.getAllElements = function (selector) {
       try {
-        const found = [];
-        // open shadow roots hold elements a document query never matches: a
-        // page built out of components keeps its links inside them, and the
-        // crawl saw none of them. A closed root stays out of reach, as it is
-        // for the page's own scripts.
-        const walk = (root) => {
-          for (const el of root.querySelectorAll(selector)) {
-            found.push(_elementDataFromElement(el));
-          }
-          for (const host of root.querySelectorAll('*')) {
-            if (host.shadowRoot) {
-              walk(host.shadowRoot);
-            }
-          }
-        };
-        walk(document);
-        return found;
+        return window._queryWithShadowRoots(document, selector, []).map((el) => _elementDataFromElement(el));
       } catch (_) {
         return [];
       }
     };
 
     window.getInteractiveElements = function (selector, exclude) {
-      const nodes = document.querySelectorAll(selector);
-      return Array.from(nodes)
+      return window._queryWithShadowRoots(document, selector, [])
         .filter((el) => !exclude || !el.closest(exclude))
         .map((el) => _elementDataFromElement(el));
     };
@@ -224,11 +236,10 @@
     // getAllForms returns all the forms on the page
     // along with their elements
     window.getAllForms = function () {
-      const forms = document.querySelectorAll("form");
-      const pseudoForms = document.querySelectorAll("div.form");
-
-      const allForms = [...forms, ...pseudoForms];
-      return Array.from(allForms).map((form) => ({
+      // a component page keeps its form inside a shadow root, where a document
+      // query never finds it
+      const allForms = window._queryWithShadowRoots(document, "form, div.form", []);
+      return allForms.map((form) => ({
         tagName: form.tagName,
         id: form.getAttribute('id') || '',
         classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
@@ -238,6 +249,8 @@
         method: formProperty(form, 'method'),
         xpath: window.getXPath(form),
         cssSelector: window.getCssPath(form),
+        shadowRoot: !!(form.getRootNode && form.getRootNode() !== document),
+        shadowPath: (form.getRootNode && form.getRootNode() !== document) ? window.getShadowPath(form) : '',
         elements: form.elements ? 
           Array.from(form.elements).map((el) => _elementDataFromElement(el)) :
           Array.from(form.querySelectorAll('input, select, textarea, button')).map((el) => _elementDataFromElement(el))

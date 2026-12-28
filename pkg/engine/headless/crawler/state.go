@@ -215,7 +215,7 @@ func (c *Crawler) navigateBackToStateOrigin(ctx context.Context, action *types.A
 }
 
 func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.Action, currentPageHash string, originPageState *types.PageState) (string, error) {
-	element, err := page.ElementX(action.Element.XPath)
+	element, err := elementFor(page, action.Element)
 	if err != nil {
 		return "", err
 	}
@@ -234,7 +234,7 @@ func (c *Crawler) tryElementNavigation(page *browser.BrowserPage, action *types.
 	}
 
 	// Ensure its the same element
-	htmlElement, err := page.GetElementFromXpath(action.Element.XPath)
+	htmlElement, err := elementDataFor(page, action.Element)
 	if err != nil {
 		return "", err
 	}
