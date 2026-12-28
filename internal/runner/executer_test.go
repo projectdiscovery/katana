@@ -69,3 +69,16 @@ func TestAddSchemeIfNotExistsDropsTheFragment(t *testing.T) {
 		require.Equal(t, tc.want, addSchemeIfNotExists(tc.in), "input %q", tc.in)
 	}
 }
+
+// An input copied out of a Windows file can start with a byte order mark and
+// one copied out of a table can carry spaces; neither is part of the URL, and
+// both used to end the run with no output and no message.
+func TestAddSchemeIfNotExistsTrimsAnInputURL(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"\ufeffhttp://example.com/a", "http://example.com/a"},
+		{"  http://example.com/a  ", "http://example.com/a"},
+		{"\ufeffexample.com/a", "https://example.com/a"},
+	} {
+		require.Equal(t, tc.want, addSchemeIfNotExists(tc.in), "input %q", tc.in)
+	}
+}

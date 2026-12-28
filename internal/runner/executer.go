@@ -80,6 +80,9 @@ func addSchemeIfNotExists(inputURL string) string {
 	// a scheme is case-insensitive (RFC 3986 3.1), so HTTP://example.com is
 	// the same URL as http://example.com, but the parser refuses the upper
 	// case spelling and the input crawls nothing while the run still exits 0
+	// a URL copied out of a Windows file can carry a byte order mark, and one
+	// copied out of a table can carry spaces around it
+	inputURL = trimInputURL(inputURL)
 	inputURL = lowerScheme(inputURL)
 	// a fragment is never sent to the server, so the URL that is crawled and
 	// the URL that is reported name the same page only when it is gone
@@ -173,4 +176,12 @@ func stripFragment(raw string) string {
 		return raw[:i]
 	}
 	return raw
+}
+
+// trimInputURL drops the spaces around an input URL and a leading byte order
+// mark, neither of which is part of the URL and both of which make it fail to
+// parse.
+func trimInputURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	return strings.TrimPrefix(raw, "\ufeff")
 }
