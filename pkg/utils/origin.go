@@ -19,16 +19,21 @@ func SameOrigin(baseURL, reqURL string) bool {
 		return false
 	}
 	return strings.EqualFold(base.Scheme, req.Scheme) &&
-		strings.EqualFold(canonicalHost(base.Hostname()), canonicalHost(req.Hostname())) &&
+		CanonicalHost(base.Hostname()) == CanonicalHost(req.Hostname()) &&
 		effectivePort(base) == effectivePort(req)
 }
 
-// canonicalHost is a host name in the form two names are compared in: a host
-// name is case insensitive, and a name written as an absolute one carries a
-// trailing dot, so "example.com." and "example.com" are one name and a request
-// to either is a request to the same origin.
-func canonicalHost(host string) string {
-	return strings.TrimSuffix(host, ".")
+// CanonicalHost returns a host name in the form two names are compared in: a
+// host name is case insensitive, and a name written as an absolute one carries a
+// trailing dot, so "example.com.", "EXAMPLE.com" and "example.com" are one name
+// and a request to any of them is a request to the same origin.
+//
+// It is exported because the same rule is what the headless crawler keys a
+// per-host page budget and a per-host rate limit under: one rule, kept in one
+// place, so a budget and an origin comparison cannot disagree about which host a
+// request belongs to.
+func CanonicalHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(host, "."))
 }
 
 func effectivePort(u *url.URL) string {
