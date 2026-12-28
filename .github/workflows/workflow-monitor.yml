@@ -51,11 +51,13 @@ jobs:
             // was only commented on this week and every pull request as a new
             // issue. The search endpoint filters by creation date and by kind, and
             // paginate reads every page of the result.
-            const created = oneWeekAgo.toISOString().slice(0, 10);
+            // The cutoff is the exact instant, not the date it falls on: a bare
+            // date starts at midnight UTC, so it counts issues from up to a day
+            // before the week the discussions are filtered to.
+            const created = oneWeekAgo.toISOString();
             const issues = await github.paginate(
               github.rest.search.issuesAndPullRequests,
-              { q: `repo:${context.repo.owner}/${context.repo.repo} is:issue created:>=${created}`, per_page: 100 },
-              res => res.data.items
+              { q: `repo:${context.repo.owner}/${context.repo.repo} is:issue created:>=${created}`, per_page: 100 }
             );
             
             // Filter discussions created in the last week
