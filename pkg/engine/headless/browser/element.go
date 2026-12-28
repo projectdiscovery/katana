@@ -271,6 +271,16 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 			continue
 		}
 		unique[hash] = struct{}{}
+		if link.ShadowRoot {
+			// an XPath cannot address an element inside a shadow root, so the
+			// page it points at is loaded by URL instead of clicked; the
+			// destination is the same one the click would reach
+			navigations = append(navigations, &types.Action{
+				Type:  types.ActionTypeLoadURL,
+				Input: resolvedHref,
+			})
+			continue
+		}
 		navigations = append(navigations, &types.Action{
 			Type:    types.ActionTypeLeftClick,
 			Element: link,

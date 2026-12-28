@@ -145,6 +145,9 @@ type HTMLElement struct {
 	XPath       string            `json:"xpath,omitempty"`
 	TextContent string            `json:"textContent,omitempty"`
 	MD5Hash     string            `json:"md5Hash,omitempty"`
+	// ShadowRoot marks an element found inside an open shadow root, which an
+	// XPath cannot reach from the document
+	ShadowRoot bool `json:"shadowRoot,omitempty"`
 }
 
 func (e *HTMLElement) String() string {

@@ -27,6 +27,9 @@
         textContent: el.textContent.trim(),
         xpath: window.getXPath(el),
         cssSelector: window.getCssPath(el),
+        // an element inside a shadow root is not reachable from the document,
+        // so the caller has to tell it apart from one the page holds
+        shadowRoot: !!(el.getRootNode && el.getRootNode() !== document),
       };
     };
   
@@ -34,8 +37,23 @@
     // selector on the page
     window.getAllElements = function (selector) {
       try {
-        const nodes = document.querySelectorAll(selector);
-        return Array.from(nodes).map((el) => _elementDataFromElement(el));
+        const found = [];
+        // open shadow roots hold elements a document query never matches: a
+        // page built out of components keeps its links inside them, and the
+        // crawl saw none of them. A closed root stays out of reach, as it is
+        // for the page's own scripts.
+        const walk = (root) => {
+          for (const el of root.querySelectorAll(selector)) {
+            found.push(_elementDataFromElement(el));
+          }
+          for (const host of root.querySelectorAll('*')) {
+            if (host.shadowRoot) {
+              walk(host.shadowRoot);
+            }
+          }
+        };
+        walk(document);
+        return found;
       } catch (_) {
         return [];
       }
