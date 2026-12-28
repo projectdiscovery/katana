@@ -15,10 +15,15 @@ func newTemplateWriterForTag(t *testing.T, template string) *StandardWriter {
 	w, err := New(Options{
 		OutputTemplate:     template,
 		OutputFile:         filepath.Join(t.TempDir(), "out.txt"),
+		FieldConfig:        writeFieldConfig(t),
 		ExtensionValidator: extensions.NewValidator(nil, nil, true),
 	})
 	require.NoError(t, err)
-	return w.(*StandardWriter)
+	writer := w.(*StandardWriter)
+	// the file stays open until the writer is closed, and a temporary
+	// directory cannot be removed while it holds an open file
+	t.Cleanup(func() { _ = writer.Close() })
+	return writer
 }
 
 func templateResult(url string) *Result {
