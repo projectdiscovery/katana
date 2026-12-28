@@ -41,6 +41,9 @@ type llmsTxtCrawler struct {
 	httpclient  *retryablehttp.Client
 	scope       ScopeValidator
 	maxBodySize int
+	hooks       *requestHooks
+	limit       *requestLimit
+	cache       *bodyCache
 }
 
 // Visit fetches /llms.txt at the origin of URL and returns a request for every
@@ -48,7 +51,7 @@ type llmsTxtCrawler struct {
 func (l *llmsTxtCrawler) Visit(ctx context.Context, URL string) (navigationRequests []*navigation.Request, err error) {
 	limit := sizeLimit(l.maxBodySize, maxLLMsTxtSize)
 	// read one byte past the cap to tell whether the file was cut
-	file, err := fetchRootFile(ctx, l.httpclient, l.scope, URL, "/llms.txt", limit+1)
+	file, err := fetchRootFile(ctx, l.httpclient, l.scope, l.hooks, l.limit, l.cache, URL, "/llms.txt", limit+1)
 	if err != nil || file == nil {
 		return nil, err
 	}

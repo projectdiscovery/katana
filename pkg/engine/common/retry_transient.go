@@ -2,23 +2,155 @@ package common
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
-// retryAfterCap bounds how long a Retry-After can hold a request. A server that
-// asks for minutes is asking the crawl to stop, which is not a retry: past the
-// cap the request fails with the reason instead of waiting.
+// retryAfterCap bounds how long a Retry-After can hold a request or pace a
+// host. A server that asks for minutes is asking the crawl to stop, so a retry
+// stops past the cap and the host pacing waits the capped value.
 const (
 	retryAfterCap        = 30 * time.Second
 	maxRetryAfterSeconds = int64(math.MaxInt64 / time.Second)
 )
+
+// idempotentMethod reports whether a request may be sent again after the
+// server may already have received it. A GET, HEAD, OPTIONS, TRACE, PUT or
+// DELETE repeated is the same request; a POST or a PATCH repeated is a second
+// one, and for a form it is a second submission: a sign-up, a payment, a
+// delete, whatever the form did the first time.
+func idempotentMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// retryRequestState is the method of the request a retry decision is about, and
+// whether a redirect hop was attempted after the original request was sent.
+type retryRequestState struct {
+	method     string
+	redirected atomic.Bool
+}
+
+// requestMethodKey carries the state of the request a retry decision is about.
+// retryablehttp hands the policy the context and the response, and a transport
+// error arrives without a request, so the method travels in the context.
+type requestMethodKey struct{}
+
+// WithRequestMethod records the method of a request in its context, for the
+// retry policy that decides whether it may be sent again.
+func WithRequestMethod(ctx context.Context, method string) context.Context {
+	if method == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestMethodKey{}, &retryRequestState{method: strings.ToUpper(method)})
+}
+
+// requestMethod returns the method recorded by WithRequestMethod.
+func requestMethod(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	if state == nil {
+		return ""
+	}
+	return state.method
+}
+
+// markRequestRedirected records that a redirect hop is about to be sent for
+// the request in ctx, so a failure before that hop could have been sent is not
+// taken for a failure of the original request.
+func markRequestRedirected(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	if state != nil {
+		state.redirected.Store(true)
+	}
+}
+
+func requestRedirected(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	state, _ := ctx.Value(requestMethodKey{}).(*retryRequestState)
+	return state != nil && state.redirected.Load()
+}
+
+// dialError marks an error returned by the crawl's dialer. The dialer wraps
+// what it gets without keeping the *net.OpError, so a failed dial or handshake
+// can only be told from a failure after the request was sent by this mark.
+type dialError struct{ err error }
+
+func (e *dialError) Error() string { return e.err.Error() }
+func (e *dialError) Unwrap() error { return e.err }
+
+// markDialError marks err as a failure to connect.
+func markDialError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &dialError{err: err}
+}
+
+// requestNotSent reports whether an error happened before the request could
+// have reached the server: the connection was never made, the name did not
+// resolve, or the handshake failed. Anything else, a reset, an end of file, a
+// timeout, says nothing about whether the server acted on the request, and a
+// request with a body is not repeated on a maybe.
+func requestNotSent(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dialErr *dialError
+	if errors.As(err, &dialErr) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		switch opErr.Op {
+		case "dial", "proxyconnect":
+			return true
+		}
+	}
+	var recordErr tls.RecordHeaderError
+	if errors.As(err, &recordErr) {
+		return true
+	}
+	var unknownAuthority x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthority) {
+		return true
+	}
+	var hostnameErr x509.HostnameError
+	if errors.As(err, &hostnameErr) {
+		return true
+	}
+	var certificateInvalid x509.CertificateInvalidError
+	if errors.As(err, &certificateInvalid) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
 
 // transientStatus reports whether a status is one a server sends when it is
 // briefly unable to answer. 500 is deliberately not in the set: it is often the
@@ -85,8 +217,22 @@ func isASCIIDigits(s string) bool {
 // transient status.
 func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
 	return func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		method := requestMethod(ctx)
+		if method == "" && resp != nil && resp.Request != nil {
+			method = resp.Request.Method
+		}
 		retry, policyErr := retryablehttp.HostSprayRetryPolicy()(ctx, resp, err)
-		if retry || policyErr != nil || resp == nil {
+		if policyErr != nil {
+			return retry, policyErr
+		}
+		// A request that may have reached the server is sent again only when
+		// sending it again is the same request, whether the retry would come
+		// from the transport error or from the status. For a form, a retry is a
+		// second submission.
+		if !idempotentMethod(method) && (!requestNotSent(err) || requestRedirected(ctx)) {
+			return false, nil
+		}
+		if retry || resp == nil {
 			return retry, policyErr
 		}
 		if !transientStatus(resp.StatusCode) {
@@ -95,7 +241,7 @@ func transientRetryPolicy(budgeted bool) retryablehttp.CheckRetry {
 		if budgeted && resp.Request != nil && resp.Request.Response != nil {
 			return false, nil
 		}
-		if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay > retryAfterCap {
+		if delay, ok := parseRetryAfter(retryAfterHeader(resp.Header), time.Now()); ok && delay > retryAfterCap {
 			// the server is asking the crawl to stop for longer than a retry may
 			// wait: report the response as it came instead of stalling on it
 			return false, nil
@@ -120,9 +266,51 @@ func retryExhaustedHandler(resp *http.Response, err error, numTries int) (*http.
 // Retry-After, and the client's own exponential backoff otherwise.
 func retryAfterBackoff(min, max time.Duration, attemptNum int, resp *http.Response) time.Duration {
 	if resp != nil {
-		if delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && delay <= retryAfterCap {
+		if delay, ok := parseRetryAfter(retryAfterHeader(resp.Header), time.Now()); ok && delay <= retryAfterCap {
 			return delay
 		}
 	}
 	return retryablehttp.DefaultBackoff()(min, max, attemptNum, resp)
+}
+
+// ResponseRetryAfter returns the wait a throttled response asked for, capped at
+// retryAfterCap.
+func ResponseRetryAfter(resp *navigation.Response) time.Duration {
+	if resp == nil || resp.Resp == nil {
+		return 0
+	}
+	return RetryAfterWait(resp.Resp.Header)
+}
+
+// RetryAfterWait returns the wait a response's Retry-After asks for, or zero
+// when the header is absent or unreadable. A wait past retryAfterCap is capped:
+// the host still asked the crawl to slow down, for at least that long.
+func RetryAfterWait(header http.Header) time.Duration {
+	if header == nil {
+		return 0
+	}
+	delay, ok := parseRetryAfter(retryAfterHeader(header), time.Now())
+	if !ok {
+		return 0
+	}
+	if delay > retryAfterCap {
+		return retryAfterCap
+	}
+	return delay
+}
+
+// retryAfterHeader returns the Retry-After value whatever case the header map
+// holds it in. A response read through the browser carries lower-case header
+// names, and Header.Get canonicalizes the key it looks for, so it finds none of
+// them.
+func retryAfterHeader(header http.Header) string {
+	if value := header.Get("Retry-After"); value != "" {
+		return value
+	}
+	for name, values := range header {
+		if strings.EqualFold(name, "Retry-After") && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
 }

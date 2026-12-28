@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -84,6 +83,8 @@ type sitemapXmlCrawler struct {
 	httpclient *retryablehttp.Client
 	scope      ScopeValidator
 	limit      *requestLimit
+	hooks      *requestHooks
+	cache      *bodyCache
 }
 
 // Visit visits the provided URL with file crawlers
@@ -172,9 +173,6 @@ func (r *sitemapXmlCrawler) crawlReferenced(ctx context.Context, requestURL, roo
 	if entry := fetchedSitemap(ctx, requestURL); entry != nil {
 		return r.revisit(ctx, entry, root, depth)
 	}
-	if err := r.limit.wait(ctx, requestURL); err != nil {
-		return nil, err
-	}
 	return r.crawl(ctx, requestURL, root, depth)
 }
 
@@ -186,27 +184,39 @@ func (r *sitemapXmlCrawler) crawl(ctx context.Context, requestURL, root string, 
 	if depth > maxSitemapDepth {
 		return nil, nil
 	}
-	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not create request")
-	}
 	entry := fetchedSitemap(ctx, requestURL)
 	if entry == nil {
 		entry = markFetched(ctx, requestURL, depth)
 	}
-	req.Header.Set("User-Agent", utils.WebUserAgent())
 
-	resp, err := r.httpclient.Do(req)
-	if err != nil {
-		return nil, errkit.Wrap(err, "sitemapcrawler: could not do request")
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			gologger.Error().Msgf("Error closing response body: %v\n", err)
+	// the same sitemap serves every seed of an origin, and the cache waits for
+	// the crawl's request limits only when it has to fetch. Reading one byte
+	// past the cap lets the text parser drop a line the cap cut.
+	file, fetchErr := r.cache.fetch(ctx, r.httpclient, r.hooks, r.limit, requestURL, maxSitemapSize+1)
+	if fetchErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-	}()
-
-	sitemap, err := parseReader(resp.Body)
+		if file == nil || len(file.body) == 0 {
+			return nil, errkit.Wrap(fetchErr, "sitemapcrawler: could not do request")
+		}
+		// a body read that failed partway still carries the entries read before
+		// the cut, which the parser keeps
+	}
+	// a file the cache already had comes back without an error, so the cancel
+	// is checked here as well, before a non-2xx cached answer returns early
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if file == nil || !file.ok() {
+		return nil, nil
+	}
+	resp := file.response()
+	var body io.Reader = bytes.NewReader(file.body)
+	if fetchErr != nil {
+		body = io.MultiReader(body, readError{fetchErr})
+	}
+	sitemap, err := parseReader(body)
 	if err != nil {
 		return nil, errkit.Wrap(err, "sitemapcrawler: could not parse sitemap")
 	}
@@ -455,4 +465,14 @@ func readLimitedLine(r *bufio.Reader, limit int) (line []byte, tooLong, terminat
 			return line, tooLong, false, rerr
 		}
 	}
+}
+
+// readError is a Reader that fails with err, so the parser sees the read
+// failure that ended a cached body.
+type readError struct {
+	err error
+}
+
+func (r readError) Read([]byte) (int, error) {
+	return 0, r.err
 }
