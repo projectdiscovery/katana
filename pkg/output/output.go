@@ -110,6 +110,15 @@ func New(options Options) (Writer, error) {
 			gologger.Warning().Msgf("-eof %q names no output field and was ignored; -lof lists the fields", field)
 		}
 	}
+	if options.OutputTemplate != "" && options.JSON {
+		gologger.Warning().Msgf("-ot and -j are both set: the output template is written and -j is ignored")
+	}
+	if options.OutputTemplate != "" && options.Fields != "" {
+		gologger.Warning().Msgf("-ot and -f are both set: the output template is written and -f is ignored")
+	}
+	if options.JSON && options.Fields != "" && options.OutputTemplate == "" {
+		gologger.Warning().Msgf("-j and -f are both set: jsonl is written and -f is ignored")
+	}
 	if writer.storeFieldDir == "" {
 		writer.storeFieldDir = defaultStoreFieldDir
 	}
