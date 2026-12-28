@@ -109,3 +109,11 @@ func TestObjectParametersThatAreNotReferences(t *testing.T) {
 		"https://example.com/dir/player.swf",
 	}, urls)
 }
+
+// TestObjectParameterWithBackslashIsAReference covers a reference written with
+// the separator a Windows path uses: it names a file all the same.
+func TestObjectParameterWithBackslashIsAReference(t *testing.T) {
+	html := `<object><param name="movie" value="assets\movie.swf"></object>`
+	urls := parseDocument(t, html)
+	require.Equal(t, []string{"https://example.com/dir/assets/movie.swf"}, urls)
+}
