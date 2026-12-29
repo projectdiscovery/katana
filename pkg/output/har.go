@@ -563,9 +563,10 @@ func (w *harWriter) Write(result *Result) error {
 	defer w.mu.Unlock()
 	if final == nil {
 		if page.url != "" {
-			if forChain, seen := w.pages[page]; seen && forChain {
-				// the chain's entry already wrote this page
-				delete(w.pages, page)
+			// the chain's entry already wrote this page, without the body of the
+			// request the engine reports, so a report with a body is written
+			if forChain := w.pages[page]; forChain && result.Request.Body == "" {
+				w.rememberPage(page, false)
 				return nil
 			}
 			w.rememberPage(page, false)

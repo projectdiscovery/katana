@@ -1101,3 +1101,57 @@ func TestHARWriterHoldsNothingToWriteAtClose(t *testing.T) {
 	require.NoError(t, writer.Close())
 	require.Equal(t, 2, writer.entries, "closing writes no entry")
 }
+
+func harChainTo(path string) *Result {
+	startURL, _ := url.Parse("http://example.com" + path)
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	return &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com" + path, Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+}
+
+func newTestHARWriter(t *testing.T) *harWriter {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out.har"))
+	require.NoError(t, err)
+	writer, err := newHARWriterFromHandle(file, false)
+	require.NoError(t, err)
+	return writer
+}
+
+// The engine's report of a page a chain wrote is skipped, and the page stays
+// written: a second chain that ends on it does not write it again.
+func TestHARWriterWritesAPageOnceForTwoChains(t *testing.T) {
+	_, target := harChainFixture("page")
+	writer := newTestHARWriter(t)
+	require.NoError(t, writer.Write(harChainTo("/a")))
+	require.NoError(t, writer.Write(target))
+	require.NoError(t, writer.Write(harChainTo("/b")))
+	require.Equal(t, 3, writer.entries, "/a, /b and /final once")
+	require.NoError(t, writer.Close())
+}
+
+// A report that carries a request body has form data the chain's entry lacks,
+// so it is written.
+func TestHARWriterKeepsAReportedPageWithARequestBody(t *testing.T) {
+	_, target := harChainFixture("page")
+	target.Request.Method = http.MethodPost
+	target.Request.Body = "user=katana"
+	writer := newTestHARWriter(t)
+	require.NoError(t, writer.Write(harChainTo("/a")))
+	require.NoError(t, writer.Write(target))
+	require.Equal(t, 3, writer.entries, "the chain, the page it wrote and the report with a body")
+	require.NoError(t, writer.Close())
+}
