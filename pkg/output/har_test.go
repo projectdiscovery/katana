@@ -615,3 +615,543 @@ func TestHARRedactURLFragmentNestedAndEncoded(t *testing.T) {
 		})
 	}
 }
+
+// A followed redirect leaves resp.Request on the destination. Reading the
+// entry's URL from there named the target as the request and lost the hop
+// that was actually made.
+func TestHAREntryNamesTheRequestedURLNotTheRedirectTarget(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	final, _ := url.Parse("http://example.com/final")
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response: &navigation.Response{
+			Resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Request:    &http.Request{Method: http.MethodGet, URL: final},
+			},
+		},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	require.Len(t, har.Log.Entries, 1)
+	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
+}
+
+// A redirect chain leaves the hop's own answer on the request that followed
+// it. The entry for the URL that was asked for carries that answer, with its
+// status and where it pointed, so a HAR shows the chain rather than three
+// final answers.
+func TestHAREntryRecordsTheRedirectHopItMade(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	result := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	}
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
+				Response struct {
+					Status      int    `json:"status"`
+					RedirectURL string `json:"redirectURL"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	require.Len(t, har.Log.Entries, 2, "the hop and the page the chain ended on")
+	require.Equal(t, "http://example.com/start", har.Log.Entries[0].Request.URL)
+	require.Equal(t, http.StatusFound, har.Log.Entries[0].Response.Status, "the hop's own status")
+	require.Equal(t, "/final", har.Log.Entries[0].Response.RedirectURL, "the Location as the server sent it")
+}
+
+// harEntriesOf writes one result to a HAR file and reads the entries back.
+func harEntriesOf(t *testing.T, result *Result) []struct {
+	Request struct {
+		Method string `json:"method"`
+		URL    string `json:"url"`
+	} `json:"request"`
+	Response struct {
+		Status      int    `json:"status"`
+		RedirectURL string `json:"redirectURL"`
+		BodySize    int    `json:"bodySize"`
+		Content     struct {
+			Size     int    `json:"size"`
+			MimeType string `json:"mimeType"`
+			Text     string `json:"text"`
+		} `json:"content"`
+	} `json:"response"`
+} {
+	t.Helper()
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(result))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					Method string `json:"method"`
+					URL    string `json:"url"`
+				} `json:"request"`
+				Response struct {
+					Status      int    `json:"status"`
+					RedirectURL string `json:"redirectURL"`
+					BodySize    int    `json:"bodySize"`
+					Content     struct {
+						Size     int    `json:"size"`
+						MimeType string `json:"mimeType"`
+						Text     string `json:"text"`
+					} `json:"content"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	return har.Log.Entries
+}
+
+// The answer to the request in an entry is the one whose request names that
+// URL. A chain of two redirects left the last redirect's answer on the seed,
+// so a 301 recorded as the 302 that followed it.
+func TestHAREntryAnswersWithTheHopThatNamesTheRequest(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	middleURL, _ := url.Parse("http://example.com/a")
+	finalURL, _ := url.Parse("http://example.com/final")
+	first := &http.Response{
+		StatusCode: http.StatusMovedPermanently,
+		Header:     http.Header{"Location": []string{"/a"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: middleURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 2, "the hop and the page the chain ended on")
+	require.Equal(t, http.StatusMovedPermanently, entries[0].Response.Status, "the answer to the seed, not the second redirect")
+	require.Equal(t, "/a", entries[0].Response.RedirectURL)
+}
+
+// A request that follows a 307 keeps its method, and the entry that names that
+// request keeps it too rather than the GET the redirect target was parsed with.
+func TestHAREntryKeepsTheMethodTheFinalRequestUsed(t *testing.T) {
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusTemporaryRedirect,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodPost, URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/start"}},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodPost, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/final", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.MethodPost, entries[0].Request.Method, "the method the request was sent with")
+}
+
+// The status, headers and body of an entry belong to one response. The hop's
+// answer was never read, so its body is unknown and the final page's body and
+// content type do not stand in for it.
+func TestHAREntryKeepsTheHopBodyAndMetadataTogether(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}, "Content-Type": []string{"text/plain"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: `{"a":1}`},
+	})
+	require.Len(t, entries, 2, "the hop and the page the chain ended on")
+	require.Equal(t, http.StatusFound, entries[0].Response.Status)
+	require.Equal(t, "text/plain", entries[0].Response.Content.MimeType, "the hop's own content type")
+	require.Empty(t, entries[0].Response.Content.Text, "the final page's body is not the hop's")
+	require.Equal(t, -1, entries[0].Response.Content.Size, "a body that was not read is unknown")
+	require.Equal(t, -1, entries[0].Response.BodySize)
+}
+
+// A chain can come back to the URL it started from, and the entry names the
+// first request made, not the later one that happens to share its URL.
+func TestHAREntryAnswersWithTheFirstRequestToThatURL(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	first := &http.Response{
+		StatusCode: http.StatusSeeOther,
+		Header:     http.Header{"Location": []string{"/start"}},
+		Request:    &http.Request{Method: http.MethodPost, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodPost, Body: "user=katana"},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 2, "the hop and the page the chain ended on")
+	require.Equal(t, http.MethodPost, entries[0].Request.Method, "the first request to that URL, not the later GET")
+	require.Equal(t, http.StatusSeeOther, entries[0].Response.Status, "the answer to the first request")
+	require.Equal(t, "/start", entries[0].Response.RedirectURL)
+}
+
+// The seed is recorded as it was typed, and Go escapes it on the request it
+// sends, so the hop is matched on the serialized form: a raw unicode seed
+// still answers with its own redirect rather than with the final page.
+func TestHAREntryMatchesAHopOfARawUnicodeSeed(t *testing.T) {
+	seed := "http://example.com/café"
+	seedURL, err := url.Parse(seed)
+	require.NoError(t, err)
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: seedURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: seed, Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: `{"a":1}`},
+	})
+	require.Len(t, entries, 2, "the hop and the page the chain ended on")
+	require.Equal(t, seed, entries[0].Request.URL, "the entry keeps the spelling that was recorded")
+	require.Equal(t, http.StatusFound, entries[0].Response.Status, "the seed's own redirect, not the final page")
+	require.Equal(t, "/final", entries[0].Response.RedirectURL)
+}
+
+// The page a chain ended on is carried by the entry of its own when the engine
+// reports one, before or after the chain's entry, and is not written twice.
+func TestHARWriterWritesAChainsFinalPageOnce(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	chain := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+	target := &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/final", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+	for name, results := range map[string][]*Result{
+		"target after":  {chain, target},
+		"target before": {target, chain},
+		"no target":     {chain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outFile := filepath.Join(t.TempDir(), "out.har")
+			writer, err := New(Options{
+				HARFile:            outFile,
+				ExtensionValidator: extensions.NewValidator(nil, nil, true),
+				FieldConfig:        writeFieldConfig(t),
+			})
+			require.NoError(t, err)
+			for _, result := range results {
+				require.NoError(t, writer.Write(result))
+			}
+			require.NoError(t, writer.Close())
+			data, err := os.ReadFile(outFile)
+			require.NoError(t, err)
+			var har struct {
+				Log struct {
+					Entries []struct {
+						Request struct {
+							URL string `json:"url"`
+						} `json:"request"`
+						Response struct {
+							Status  int `json:"status"`
+							Content struct {
+								Text string `json:"text"`
+							} `json:"content"`
+						} `json:"response"`
+					} `json:"entries"`
+				} `json:"log"`
+			}
+			require.NoError(t, json.Unmarshal(data, &har))
+			finals, starts := 0, 0
+			for _, e := range har.Log.Entries {
+				switch e.Request.URL {
+				case "http://example.com/final":
+					finals++
+					require.Equal(t, http.StatusOK, e.Response.Status)
+					require.Equal(t, "page", e.Response.Content.Text)
+				case "http://example.com/start":
+					starts++
+					require.Equal(t, http.StatusFound, e.Response.Status)
+				}
+			}
+			require.Equal(t, 1, finals, "the page is in the file once")
+			require.Equal(t, 1, starts)
+		})
+	}
+}
+
+// A chain that comes back to the URL it started from and ends there, as a
+// cookie check does, answers with the final page: it is the one that was read,
+// and no other entry carries it.
+func TestHAREntryKeepsTheFinalPageOfAChainThatEndsOnTheURL(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	loginURL, _ := url.Parse("http://example.com/login")
+	first := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/login"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/start"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: loginURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "<html>page</html>"},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.StatusOK, entries[0].Response.Status, "the page the chain ended on")
+	require.Empty(t, entries[0].Response.RedirectURL)
+	require.Equal(t, "text/html", entries[0].Response.Content.MimeType)
+	require.Equal(t, "<html>page</html>", entries[0].Response.Content.Text)
+	require.Equal(t, len("<html>page</html>"), entries[0].Response.BodySize)
+}
+
+func harChainFixture(body string) (chain, target *Result) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	chain = &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+	target = &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/final", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: body},
+	}
+	return chain, target
+}
+
+// A page the engine reports with another body is another page: the entry the
+// chain wrote is not the one the engine reports, so both stay.
+func TestHARWriterKeepsAReportedPageWithAnotherBody(t *testing.T) {
+	chain, target := harChainFixture("another page")
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(chain))
+	require.NoError(t, writer.Write(target))
+	require.NoError(t, writer.Close())
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
+				Response struct {
+					Content struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	var texts []string
+	for _, e := range har.Log.Entries {
+		if e.Request.URL == "http://example.com/final" {
+			texts = append(texts, e.Response.Content.Text)
+		}
+	}
+	require.Equal(t, []string{"page", "another page"}, texts)
+}
+
+// The page a chain ended on is written with the chain's entry, so closing the
+// file adds no entry and nothing is held back.
+func TestHARWriterHoldsNothingToWriteAtClose(t *testing.T) {
+	chain, _ := harChainFixture("page")
+	file, err := os.Create(filepath.Join(t.TempDir(), "out.har"))
+	require.NoError(t, err)
+	writer, err := newHARWriterFromHandle(file, false)
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(chain))
+	require.Equal(t, 2, writer.entries, "the hop and the page it ended on are written at once")
+	require.NoError(t, writer.Close())
+	require.Equal(t, 2, writer.entries, "closing writes no entry")
+}
+
+func harChainTo(path string) *Result {
+	startURL, _ := url.Parse("http://example.com" + path)
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	return &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com" + path, Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+}
+
+func newTestHARWriter(t *testing.T) *harWriter {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "out.har"))
+	require.NoError(t, err)
+	writer, err := newHARWriterFromHandle(file, false)
+	require.NoError(t, err)
+	return writer
+}
+
+// The engine's report of a page a chain wrote is skipped, and the page stays
+// written: a second chain that ends on it does not write it again.
+func TestHARWriterWritesAPageOnceForTwoChains(t *testing.T) {
+	_, target := harChainFixture("page")
+	writer := newTestHARWriter(t)
+	require.NoError(t, writer.Write(harChainTo("/a")))
+	require.NoError(t, writer.Write(target))
+	require.NoError(t, writer.Write(harChainTo("/b")))
+	require.Equal(t, 3, writer.entries, "/a, /b and /final once")
+	require.NoError(t, writer.Close())
+}
+
+// A report that carries a request body has form data the chain's entry lacks,
+// so it is written.
+func TestHARWriterKeepsAReportedPageWithARequestBody(t *testing.T) {
+	_, target := harChainFixture("page")
+	target.Request.Method = http.MethodPost
+	target.Request.Body = "user=katana"
+	writer := newTestHARWriter(t)
+	require.NoError(t, writer.Write(harChainTo("/a")))
+	require.NoError(t, writer.Write(target))
+	require.Equal(t, 3, writer.entries, "the chain, the page it wrote and the report with a body")
+	require.NoError(t, writer.Close())
+}
