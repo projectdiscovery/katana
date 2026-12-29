@@ -77,6 +77,16 @@ func (r *Runner) ExecuteCrawling() error {
 // scheme less urls are skipped and are required for headless mode and other purposes
 // this method adds scheme if given input does not have any
 func addSchemeIfNotExists(inputURL string) string {
+	// a scheme is case-insensitive (RFC 3986 3.1), so HTTP://example.com is
+	// the same URL as http://example.com, but the parser refuses the upper
+	// case spelling and the input crawls nothing while the run still exits 0
+	// a URL copied out of a Windows file can carry a byte order mark, and one
+	// copied out of a table can carry spaces around it
+	inputURL = trimInputURL(inputURL)
+	inputURL = lowerScheme(inputURL)
+	// a fragment is never sent to the server, so the URL that is crawled and
+	// the URL that is reported name the same page only when it is gone
+	inputURL = stripFragment(inputURL)
 	if strings.HasPrefix(inputURL, urlutil.HTTP+urlutil.SchemeSeparator) || strings.HasPrefix(inputURL, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		return inputURL
 	}
@@ -138,4 +148,40 @@ func formatDuration(d time.Duration) string {
 	} else {
 		return fmt.Sprintf("%ds", seconds)
 	}
+}
+
+// lowerScheme folds the scheme of raw to lower case and leaves the rest of
+// the URL as it is. A string whose first segment is not a scheme is returned
+// unchanged, so a path with a colon in it keeps its bytes.
+func lowerScheme(raw string) string {
+	i := strings.Index(raw, urlutil.SchemeSeparator)
+	if i <= 0 {
+		return raw
+	}
+	for j := 0; j < i; j++ {
+		c := raw[j]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case j > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return raw
+		}
+	}
+	return strings.ToLower(raw[:i]) + raw[i:]
+}
+
+// stripFragment drops the fragment of an input URL.
+func stripFragment(raw string) string {
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		return raw[:i]
+	}
+	return raw
+}
+
+// trimInputURL drops the spaces around an input URL and a leading byte order
+// mark, neither of which is part of the URL and both of which make it fail to
+// parse.
+func trimInputURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	return strings.TrimPrefix(raw, "\ufeff")
 }
