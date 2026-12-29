@@ -156,6 +156,11 @@ func TestFormDataSetPrefersTheChoiceThePageMarks(t *testing.T) {
 			<form action="/g"><input type="radio" name="r" value="2" checked></form>`
 		require.Equal(t, "r=1", submittedQuery(t, html))
 	})
+
+	t.Run("a checked choice without a value sends on", func(t *testing.T) {
+		html := `<form action="/f"><input type="checkbox" name="remember" checked><input type="radio" name="r" checked></form>`
+		require.Equal(t, "remember=on&r=on", submittedQuery(t, html))
+	})
 }
 
 // TestFormDataSetSelectDefaults covers the option a single select submits when
@@ -190,8 +195,8 @@ func TestFormDataSetSelectDefaults(t *testing.T) {
 	})
 
 	// A select the page marks nothing in carries no stated value, so these
-	// cases assert the values the select itself states: the crawl then fills
-	// its own suggestion, which is a different step from what a browser sends.
+	// cases assert the values the select itself states. The request-level
+	// cases below check that no fill suggestion stands in for them.
 	//
 	// A disabled option still carries selectedness, so it wins the single
 	// select and then states nothing: the browser does not fall back to the
@@ -217,6 +222,20 @@ func TestFormDataSetSelectDefaults(t *testing.T) {
 		html := `<form action="/f"><select name="s"><option value="live" selected>Live</option><template><option value="inert" selected>Inert</option></template></select></form>`
 		require.Equal(t, "s=live", submittedQuery(t, html))
 	})
+
+	// A select that states nothing is left out of the request: no fill
+	// suggestion stands in for an option the page did not leave selectable.
+	for name, html := range map[string]string{
+		"a disabled last selected sends nothing":                `<form action="/f"><select name="s"><option value="1" selected>one</option><option value="2" selected disabled>two</option></select><input name="q" value="v"></form>`,
+		"a disabled selected placeholder sends nothing":         `<form action="/f"><select name="s"><option value="" disabled selected>Choose</option><option value="1">One</option></select><input name="q" value="v"></form>`,
+		"a select with every option disabled sends none":        `<form action="/f"><select name="s"><option value="1" disabled>one</option><option value="2" disabled>two</option></select><input name="q" value="v"></form>`,
+		"a list box with nothing selected sends nothing":        `<form action="/f"><select name="s" size="3"><option value="1">one</option><option value="2">two</option></select><input name="q" value="v"></form>`,
+		"a multiple select with nothing selected sends nothing": `<form action="/f"><select name="s" multiple><option value="1">one</option><option value="2">two</option></select><input name="q" value="v"></form>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, "q=v", submittedQuery(t, html))
+		})
+	}
 
 	t.Run("a disabled selected option is not submitted by a multiple select", func(t *testing.T) {
 		html := `<select name="s" multiple><option value="1" selected disabled>one</option><option value="2" selected>two</option></select>`

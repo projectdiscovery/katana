@@ -1336,6 +1336,12 @@ func writeFormDataSet(ctx context.Context, d decider.Decider, body *formDataSet,
 			}
 			continue
 		}
+		// a select that states nothing (its selected option is disabled, or a
+		// list box or multiple select has nothing selected) is not part of the
+		// data set either, so no fill suggestion stands in for it
+		if goquery.NodeName(control) == "select" {
+			continue
+		}
 		if value, ok := suggestions.Get(name); ok {
 			body.add(name, value)
 		}
