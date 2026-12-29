@@ -1575,10 +1575,11 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		target = c.actionTarget(action)
 	}
 	if target == "" || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
-		// the page is form-free, so without a session state change a login
-		// that kept its cookie cannot be told from a rejection: keep the
-		// session counted but stop later sign-ins
-		if beforeErr != nil || afterErr != nil || !auth.SessionStateChanged(before, after) {
+		// a login that keeps its cookie has no session state change, so only a
+		// 4xx answer from the page the submit landed on marks it rejected: keep
+		// the session counted and sign in again when the session ends
+		if status, known := loginPageStatus(page); known && status >= 400 && status < 500 &&
+			(beforeErr != nil || afterErr != nil || !auth.SessionStateChanged(before, after)) {
 			c.markLoginRejected()
 			c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		}
@@ -1669,6 +1670,29 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		return err
 	}
 	return page.WaitPageLoadHeurisitics()
+}
+
+// loginPageStatus returns the HTTP status of the page the login submit landed
+// on, read from its navigation entry. A page that did not navigate or has no
+// response status is unknown, so it never counts as a rejection.
+func loginPageStatus(page *browser.BrowserPage) (int, bool) {
+	if page == nil || page.Page == nil {
+		return 0, false
+	}
+	value, err := page.Eval(`() => {
+		const entries = performance.getEntriesByType("navigation");
+		if (!entries || entries.length === 0) return 0;
+		const status = entries[entries.length - 1].responseStatus;
+		return typeof status === "number" ? status : 0;
+	}`)
+	if err != nil || value == nil {
+		return 0, false
+	}
+	status := int(value.Value.Int())
+	if status < 100 || status > 599 {
+		return 0, false
+	}
+	return status, true
 }
 
 // waitForLoginResult gives an asynchronous login handler time to replace the

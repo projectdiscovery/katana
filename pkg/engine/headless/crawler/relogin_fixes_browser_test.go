@@ -1309,7 +1309,8 @@ func TestSignInNilActionRejectionPageWithoutFormStopsSignIn(t *testing.T) {
 	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
 }
 
-// A valid same-cookie login with a nil action stays counted as signed in.
+// A valid same-cookie login with a nil action stays signed in and signs in
+// again when the session ends.
 func TestSignInNilActionAcceptsSameCookieLogin(t *testing.T) {
 	classifier := reloginFixClassifier(t)
 
@@ -1342,11 +1343,19 @@ func TestSignInNilActionAcceptsSameCookieLogin(t *testing.T) {
 	c := reloginFixCrawler(t, classifier, Options{})
 	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
 
-	loggedIn, _, _ := c.loginState()
+	loggedIn, rejected, _ := c.loginState()
 	require.True(t, loggedIn, "a same-cookie login with a nil action stays signed in")
+	require.False(t, rejected, "a same-cookie login is not rejected")
+
+	// the session ends and the login form is shown again: the second sign-in
+	// posts again
+	require.NoError(t, page.Navigate(server.URL+"/login"))
+	require.NoError(t, page.WaitLoad())
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
 	mu.Lock()
 	defer mu.Unlock()
-	require.Equal(t, 1, loginPosts)
+	require.Equal(t, 2, loginPosts, "a later sign-in posts again after a same-cookie login")
 }
 
 // A session state capture error during a re-login keeps the crawl signed in on
