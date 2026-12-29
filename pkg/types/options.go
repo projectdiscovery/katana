@@ -326,14 +326,22 @@ type Options struct {
 
 func (options *Options) ParseCustomHeaders() map[string]string {
 	customHeaders := make(map[string]string)
-	for _, v := range options.CustomHeaders {
-		if headerParts := strings.SplitN(v, ":", 2); len(headerParts) >= 2 {
-			name := strings.Trim(headerParts[0], " ")
-			if name == "" {
-				continue
-			}
-			customHeaders[name] = strings.Trim(headerParts[1], " ")
+	for i, v := range options.CustomHeaders {
+		if strings.TrimSpace(v) == "" {
+			continue
 		}
+		headerParts := strings.SplitN(v, ":", 2)
+		if len(headerParts) < 2 {
+			// the entry is not echoed: it may carry a credential
+			gologger.Warning().Msgf("custom header entry %d is not in \"Name: value\" form and was ignored", i+1)
+			continue
+		}
+		name := strings.Trim(headerParts[0], " ")
+		if name == "" {
+			gologger.Warning().Msgf("custom header entry %d has no header name and was ignored", i+1)
+			continue
+		}
+		customHeaders[name] = strings.Trim(headerParts[1], " ")
 	}
 	return customHeaders
 }

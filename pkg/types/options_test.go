@@ -1,10 +1,14 @@
 package types
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/stretchr/testify/require"
 )
 
@@ -375,4 +379,48 @@ func TestParseHeadlessOptionalArgumentsOneSwitchPerName(t *testing.T) {
 			require.Equal(t, tt.want, opt.ParseHeadlessOptionalArguments())
 		})
 	}
+}
+
+type headerWarnings struct {
+	bytes.Buffer
+}
+
+func (w *headerWarnings) Write(data []byte, level levels.Level) {
+	if level == levels.LevelWarning {
+		_, _ = w.Buffer.Write(data)
+	}
+}
+
+func captureHeaderWarnings(t *testing.T) *headerWarnings {
+	t.Helper()
+	buf := &headerWarnings{}
+	logger := &gologger.Logger{}
+	logger.SetWriter(buf)
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetMaxLevel(levels.LevelWarning)
+	previous := gologger.DefaultLogger
+	gologger.DefaultLogger = logger
+	t.Cleanup(func() { gologger.DefaultLogger = previous })
+	return buf
+}
+
+// -host-header refuses an entry that is not host=Name: value and says why. -H
+// dropped the same mistake in silence: the header never went out, the crawl
+// ran unauthenticated, and nothing in the output said so. The entry itself is
+// not echoed because it may carry a credential.
+func TestParseCustomHeadersSaysWhenAnEntryIsIgnored(t *testing.T) {
+	warnings := captureHeaderWarnings(t)
+	headers := goflags.StringSlice{}
+	for _, v := range []string{"X-Good: yes", "Authorization Bearer abc123", ": novalue"} {
+		//nolint
+		headers.Set(v)
+	}
+	got := (&Options{CustomHeaders: headers}).ParseCustomHeaders()
+	require.Equal(t, map[string]string{"X-Good": "yes"}, got)
+
+	out := warnings.String()
+	require.Contains(t, out, "entry 2 is not in \"Name: value\" form", "a header with no colon is reported: %q", out)
+	require.Contains(t, out, "entry 3 has no header name", "a header with no name is reported: %q", out)
+	require.NotContains(t, out, "abc123", "the entry may carry a credential and is not echoed")
+	require.NotContains(t, out, "novalue", "the entry may carry a credential and is not echoed")
 }
