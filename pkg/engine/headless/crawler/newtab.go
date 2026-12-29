@@ -37,13 +37,20 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 	}
 
 	deadline := time.Now().Add(popupWait)
+	// every browser call below runs under this deadline. Pages, Info and Close
+	// otherwise run on the browser's own context, which for a pooled browser
+	// is the background one, so a browser that stops answering blocks the call
+	// itself and the deadline check at the end of the loop never runs.
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	pageBrowser := page.Browser.Context(waitCtx)
 	queued := make(map[string]struct{})
 	for {
 		// a tab this page opened whose document has not loaded yet keeps the
 		// wait going; once none is left there is nothing to wait for, so an
 		// action that opened nothing does not pay the whole window
 		pending := false
-		pages, err := page.Browser.Pages()
+		pages, err := pageBrowser.Pages()
 		if err != nil {
 			c.logger.Debug("could not list browser pages after an action", slog.String("error", err.Error()))
 			return
@@ -52,7 +59,7 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 			if _, existed := seen[opened.TargetID]; existed {
 				continue
 			}
-			info, err := opened.Info()
+			info, err := opened.Context(waitCtx).Info()
 			if err != nil {
 				continue
 			}
@@ -70,7 +77,7 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 			seen[opened.TargetID] = struct{}{}
 			// the tab is closed first: a page that keeps the tab open keeps a
 			// second document alive for the rest of the crawl
-			if err := opened.Close(); err != nil {
+			if err := opened.Context(waitCtx).Close(); err != nil {
 				c.logger.Debug("could not close a tab an action opened", slog.String("error", err.Error()))
 			}
 			if _, dup := queued[target]; dup {

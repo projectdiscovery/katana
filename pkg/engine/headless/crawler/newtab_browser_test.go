@@ -76,8 +76,15 @@ func TestFormSubmitInANewTabIsFollowed(t *testing.T) {
 	ctx := context.Background()
 	originalPage := page.CurrentPage()
 	page.SetPage(originalPage.Context(ctx))
-	seed := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/", OriginID: emptyPageHash}
-	require.NoError(t, c.crawlFn(ctx, seed, page, originalPage))
+	// the form action is dispatched here rather than crawled: crawlFn hands the
+	// page back to the pool when it returns, and the pool closes every tab the
+	// page did not open, which would hide a popup this code left open
+	require.NoError(t, page.Navigate(server.URL+"/"))
+	require.NoError(t, page.WaitLoad())
+	forms, err := page.GetAllForms()
+	require.NoError(t, err)
+	require.Len(t, forms, 1)
+	require.NoError(t, c.dispatchCrawlAction(ctx, &types.Action{Type: types.ActionTypeFillForm, Form: forms[0]}, page, true))
 
 	var queued []string
 	for {
