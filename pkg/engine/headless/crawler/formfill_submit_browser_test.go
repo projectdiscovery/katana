@@ -22,7 +22,7 @@ func TestFormFillSkipsDisabledControls(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the enabled input is filled")
@@ -43,7 +43,7 @@ func TestFormFillUsesAnEnabledSubmitButton(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the form is submitted through the enabled button")
@@ -64,7 +64,7 @@ func TestFormFillKeepsEverySelectedOptionOfMultipleSelect(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.ElementsMatch(t, []string{"a", "b"}, values["tags"], "both selected options are submitted")
@@ -85,7 +85,7 @@ func TestFormFillSkipsTemplateContent(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the real input is filled")
@@ -135,7 +135,7 @@ func TestFormFillSubmitsThroughAButtonTheFillEnabled(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the form is submitted once the fill enables the button")
@@ -155,7 +155,7 @@ func TestFormFillFillsAFieldAnotherFieldEnables(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the enabled input is filled")
@@ -174,7 +174,7 @@ func TestFormFillWaitsForASubmitButtonThePageEnablesLate(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.NotEmpty(t, values.Get("city"), "the form is submitted once the page enables the button")
@@ -194,7 +194,7 @@ func TestFormFillWaitsForAnEarlierSubmitBeforeALaterEnabledOne(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	require.Equal(t, "/continue", site.submittedPath(), "the form was submitted through a secondary button")
 }
@@ -214,7 +214,7 @@ func TestFormFillKeepsTheEnabledControlOfASharedName(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.Equal(t, "basic", values.Get("plan"), "the enabled option is the one that is ticked")
@@ -233,7 +233,7 @@ func TestFormFillTicksAChoiceThePageEnablesLate(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 
 	values, _ := site.submitted()
 	require.Equal(t, "yes", values.Get("terms"), "the checkbox the page enabled is ticked")
@@ -268,6 +268,6 @@ func TestFormFillSubmitsThroughAButtonTheFillGaveASafeTarget(t *testing.T) {
 	page := fillPage(t, site)
 	c := fillCrawler()
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "f")))
-	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { _, hits := site.submitted(); return hits == 1 }, submitWait, 100*time.Millisecond)
 	require.Equal(t, "/search", site.submittedPath(), "the live formaction on the enabled button decides the target")
 }
