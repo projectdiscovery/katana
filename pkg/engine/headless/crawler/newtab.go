@@ -39,6 +39,10 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 	deadline := time.Now().Add(popupWait)
 	queued := make(map[string]struct{})
 	for {
+		// a tab this page opened whose document has not loaded yet keeps the
+		// wait going; once none is left there is nothing to wait for, so an
+		// action that opened nothing does not pay the whole window
+		pending := false
 		pages, err := page.Browser.Pages()
 		if err != nil {
 			c.logger.Debug("could not list browser pages after an action", slog.String("error", err.Error()))
@@ -60,6 +64,7 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 			if target == "" || target == "about:blank" {
 				// the tab exists but its document has not loaded yet: it is
 				// read again on the next step of the wait
+				pending = true
 				continue
 			}
 			seen[opened.TargetID] = struct{}{}
@@ -73,6 +78,9 @@ func (c *Crawler) followNewTabs(ctx context.Context, page *browser.BrowserPage, 
 			}
 			queued[target] = struct{}{}
 			c.queueNewTab(ctx, target, depth)
+		}
+		if !pending {
+			return
 		}
 		if time.Now().After(deadline) {
 			return
