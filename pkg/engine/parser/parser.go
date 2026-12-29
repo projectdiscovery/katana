@@ -1054,7 +1054,7 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
 	add := func(item *goquery.Selection) {
-		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
+		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) || inInertTemplate(item) {
 			return
 		}
 		// submit/button/image/reset controls are only successful when
@@ -1081,6 +1081,32 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	return formFields
 }
 
+// inInertTemplate reports whether an element sits inside a template's content
+// fragment. Template contents are inert: the browser keeps them out of the
+// document, so nothing in one is part of the page and nothing in one is
+// submitted. A template that carries shadowrootmode is a declarative shadow
+// root, which the browser does build, so it does not make its contents inert;
+// an inert template above it still does.
+func inInertTemplate(item *goquery.Selection) bool {
+	inert := false
+	item.ParentsFiltered("template").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		// an svg or mathml element named template is not an HTML template, and
+		// its contents are not a fragment the browser keeps inert
+		if node := template.Get(0); node != nil && node.Namespace != "" {
+			return true
+		}
+		// only "open" and "closed" make a declarative shadow root; any other
+		// value leaves the contents in the template, where they stay inert
+		if mode, ok := template.Attr("shadowrootmode"); ok &&
+			(strings.EqualFold(mode, "open") || strings.EqualFold(mode, "closed")) {
+			return true
+		}
+		inert = true
+		return false
+	})
+	return inert
+}
+
 // formOwner resolves the form owner of a control: the form attribute,
 // matched by literal id (a CSS selector would misbehave on special
 // characters), else the nearest ancestor form. A present form attribute
@@ -1089,6 +1115,9 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 func formOwner(doc, item *goquery.Selection) *goquery.Selection {
 	var form *goquery.Selection
 	if fromNoscriptOfOtherForm(item) {
+		return nil
+	}
+	if inInertTemplate(item) {
 		return nil
 	}
 	if id, ok := item.Attr("form"); ok {
@@ -1359,6 +1388,10 @@ func deciderContext(resp *navigation.Response) context.Context {
 
 func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decider, allowDestructive bool) (navigationRequests []*navigation.Request) {
 	resp.Reader.Find("form").Each(func(i int, item *goquery.Selection) {
+		// a form in a template's content fragment is not a form the page has
+		if inInertTemplate(item) {
+			return
+		}
 		href, _ := item.Attr("action")
 		encType, ok := item.Attr("enctype")
 		if !ok || encType == "" {
