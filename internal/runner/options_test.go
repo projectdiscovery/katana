@@ -392,3 +392,30 @@ func TestValidateBlockResources(t *testing.T) {
 		require.ErrorContains(t, validateOptions(opts), "invalid -block-resources")
 	})
 }
+
+// TestValidateTimeout pins the request timeout: a negative value cannot mean
+// anything, so it is refused instead of reaching a client that reads it as no
+// timeout at all. Zero is kept, and the engines then use their own default.
+func TestValidateTimeout(t *testing.T) {
+	t.Run("a negative timeout is rejected", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = -5
+		err := validateOptions(opts)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "timeout cannot be negative")
+	})
+
+	t.Run("a positive timeout is kept", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = 7
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 7, opts.Timeout)
+	})
+
+	t.Run("a zero timeout is kept for the engine to default", func(t *testing.T) {
+		opts := newTestOptions()
+		opts.Timeout = 0
+		require.NoError(t, validateOptions(opts))
+		require.Equal(t, 0, opts.Timeout)
+	})
+}

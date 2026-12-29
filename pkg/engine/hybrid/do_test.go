@@ -537,7 +537,6 @@ func TestNewSharedEnablesCheckpoint(t *testing.T) {
 
 func TestNavigateRequestKeepsExpiredTimeoutPending(t *testing.T) {
 	opts := hookTestOptions(nil)
-	opts.Timeout = 0
 	options, err := types.NewCrawlerOptions(opts)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = options.Close() })
@@ -552,10 +551,15 @@ func TestNavigateRequestKeepsExpiredTimeoutPending(t *testing.T) {
 	require.NoError(t, err)
 	defer session.CancelFunc()
 	session.Browser = crawler.browser
+	// The page timeout expires before the navigation, which is the state the
+	// request has to survive. -timeout cannot produce it: zero means the default
+	// timeout now, and the smallest value the flag takes is one second.
+	crawler.pageTimeout = func() time.Duration { return 0 }
 
 	_, err = crawler.navigateRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://example.test/", Depth: 0})
 	var earlyErr *earlyNavigationError
-	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout must keep the request pending")
+	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout keeps the request pending")
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the page timeout is what expired")
 }
 
 func TestDoCancelsDuringBackoff(t *testing.T) {

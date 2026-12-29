@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/projectdiscovery/katana/pkg/engine/common"
 	"github.com/projectdiscovery/katana/pkg/engine/parser"
 	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
@@ -403,9 +404,9 @@ func TestDropCustomHeaders(t *testing.T) {
 }
 
 func TestPageMaxTimeout(t *testing.T) {
-	require.Equal(t, 30*time.Second, pageMaxTimeout(nil))
-	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: 0}))
-	require.Equal(t, 30*time.Second, pageMaxTimeout(&types.Options{Timeout: -5}))
-	require.Equal(t, 1*time.Second, pageMaxTimeout(&types.Options{Timeout: 1}))
-	require.Equal(t, 10*time.Second, pageMaxTimeout(&types.Options{Timeout: 10}))
+	require.Equal(t, 30*time.Second, common.PageMaxTimeout(nil))
+	require.Equal(t, 30*time.Second, common.PageMaxTimeout(&types.Options{Timeout: 0}))
+	require.Equal(t, 30*time.Second, common.PageMaxTimeout(&types.Options{Timeout: -5}))
+	require.Equal(t, 1*time.Second, common.PageMaxTimeout(&types.Options{Timeout: 1}))
+	require.Equal(t, 10*time.Second, common.PageMaxTimeout(&types.Options{Timeout: 10}))
 }

@@ -51,6 +51,10 @@ type Crawler struct {
 	// auth challenges by the browser-level Fetch handler on each agent. It is
 	// nil when the proxy URL carries no userinfo.
 	proxyAuth *utils.ProxyCredentials
+	// pageTimeout overrides the page's timeout, for a test that needs it to
+	// expire before the navigation. Nil reads -timeout through
+	// common.PageMaxTimeout.
+	pageTimeout func() time.Duration
 }
 
 // proxyBypassList returns the Chrome proxy bypass list to use for proxy.

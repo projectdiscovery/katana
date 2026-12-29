@@ -59,7 +59,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// sessionPage is bound to the crawl session context so that DOM/HTML
 	// operations with fresh timeouts still respect external cancellation.
 	sessionPage := page.Context(s.Ctx)
-	timeout := time.Duration(c.Options.Options.Timeout) * time.Second
+	timeout := common.PageMaxTimeout(c.Options.Options)
+	if c.pageTimeout != nil {
+		timeout = c.pageTimeout()
+	}
 	timeoutCtx, timeoutCancel := context.WithTimeout(s.Ctx, timeout)
 	defer timeoutCancel()
 	page = sessionPage.Context(timeoutCtx)
