@@ -601,6 +601,11 @@ func harAnsweringResponse(resp *http.Response, url string) (*http.Response, bool
 	if url == "" {
 		return resp, true
 	}
+	// a chain that ends on url, as GET /start -> 302 /login -> 302 /start does,
+	// answers with the final response: it is the page that was read
+	if resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.String() == url {
+		return resp, true
+	}
 	answer, final := resp, true
 	for r := resp; r != nil; r = r.Request.Response {
 		if r.Request == nil || r.Request.URL == nil {
