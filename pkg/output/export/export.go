@@ -99,6 +99,19 @@ type writer struct {
 	err       error
 }
 
+// EmptyFieldResults forwards the inner writer's account of the results a
+// field selection left with nothing, so an exported run reports them too: the
+// runner reads the count through a type assertion, and the embedded interface
+// alone would not carry it.
+func (w *writer) EmptyFieldResults() (int64, string) {
+	if reporter, ok := w.Writer.(interface {
+		EmptyFieldResults() (int64, string)
+	}); ok {
+		return reporter.EmptyFieldResults()
+	}
+	return 0, ""
+}
+
 type event struct {
 	ID         string   `json:"id"`
 	Timestamp  string   `json:"timestamp"`
