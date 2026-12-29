@@ -345,8 +345,11 @@ func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 	}
 	if omitted.Response != nil {
 		response := *omitted.Response
-		if w.omitRaw {
+		switch {
+		case w.omitRaw:
 			response.Raw = ""
+		case w.omitBody:
+			response.Raw = headerBlock(response.Raw)
 		}
 		if w.omitBody && result.HasResponse() {
 			response.Body = ""
@@ -354,6 +357,26 @@ func (w *StandardWriter) withOmittedFields(result *Result) *Result {
 		omitted.Response = &response
 	}
 	return &omitted
+}
+
+// headerBlock returns an HTTP dump with its payload cut off: everything up to
+// and including the blank line that ends the head, which is where the body
+// starts. The body is written twice, as the parsed field and inside the dump,
+// so omitting the field and keeping the dump would leave the same bytes in the
+// line. A string with no such line is payload rather than a dump, and an
+// omitted body is not written, so it comes back empty.
+func headerBlock(dump string) string {
+	crlf := strings.Index(dump, "\r\n\r\n")
+	lf := strings.Index(dump, "\n\n")
+	// the head ends at whichever terminator comes first: an LF dump whose
+	// body happens to hold a CRLF pair would otherwise be cut inside the body
+	switch {
+	case crlf >= 0 && (lf < 0 || crlf <= lf):
+		return dump[:crlf+4]
+	case lf >= 0:
+		return dump[:lf+2]
+	}
+	return ""
 }
 
 func (w *StandardWriter) WriteErr(errMessage *Error) error {
