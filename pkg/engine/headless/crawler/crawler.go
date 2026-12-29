@@ -1112,7 +1112,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
 			return err
 		}
-		c.followNewTabs(ctx, page, tabsBefore, action.Depth+1)
+		c.followNewTabs(ctx, page, tabsBefore, action.Depth)
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
 		if c.refusesAction(action) {
 			c.logger.Debug("Skipping click on element that looks destructive",
@@ -1167,7 +1167,7 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
 			return err
 		}
-		c.followNewTabs(ctx, page, tabsBefore, action.Depth+1)
+		c.followNewTabs(ctx, page, tabsBefore, action.Depth)
 	default:
 		return fmt.Errorf("unknown action type: %v", action.Type)
 	}
