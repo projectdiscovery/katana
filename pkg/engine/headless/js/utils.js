@@ -27,15 +27,122 @@
         textContent: el.textContent.trim(),
         xpath: window.getXPath(el),
         cssSelector: window.getCssPath(el),
+        // an element inside a shadow root is not reachable from the document,
+        // so the caller has to tell it apart from one the page holds
+        shadowRoot: !!(el.getRootNode && el.getRootNode() !== document),
+        shadowPath: (el.getRootNode && el.getRootNode() !== document) ? window.getShadowPath(el) : '',
+
       };
     };
-  
+
+    // _childIndexChain returns the position of an element inside its root, as
+    // the index of each of its ancestors among that parent's children.
+    window._childIndexChain = function (root, el) {
+      const chain = [];
+      let node = el;
+      while (node && node.parentNode && node !== root) {
+        const parent = node.parentNode;
+        let index = 0;
+        for (const child of parent.children) {
+          if (child === node) {
+            break;
+          }
+          index++;
+        }
+        chain.unshift(index);
+        node = parent;
+      }
+      return chain.join(',');
+    };
+
+    // getShadowPath returns the way back to an element inside a shadow root.
+    // XPath does not reach into a shadow root, so a level is either the XPath
+    // of a host in the document or the index chain of an element in the root
+    // above it, and the steps alternate down to the element.
+    window.getShadowPath = function (el) {
+      const steps = [];
+      let node = el;
+      while (node) {
+        const root = node.getRootNode ? node.getRootNode() : null;
+        if (!root || root.nodeType === Node.DOCUMENT_NODE) {
+          steps.unshift('x:' + window.getXPath(node));
+          break;
+        }
+        steps.unshift('i:' + window._childIndexChain(root, node));
+        node = root.host;
+      }
+      return steps.join('\u0001');
+    };
+
+    // _resolveShadowPath walks a shadow path from the document, entering each
+    // open root on the way.
+    window._resolveShadowPath = function (path) {
+      const steps = String(path).split('\u0001');
+      let root = document;
+      let el = null;
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.startsWith('x:')) {
+          el = document
+            .evaluate(step.slice(2), document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null)
+            .singleNodeValue;
+        } else {
+          el = root;
+          for (const part of step.slice(2).split(',')) {
+            if (part === '') {
+              continue;
+            }
+            el = el && el.children ? el.children[Number(part)] : null;
+            if (!el) {
+              return null;
+            }
+          }
+        }
+        if (!el) {
+          return null;
+        }
+        if (i < steps.length - 1) {
+          if (!el.shadowRoot) {
+            return null;
+          }
+          root = el.shadowRoot;
+        }
+      }
+      return el;
+    };
+
+    // clickShadowPath clicks the element a shadow path names, which an XPath
+    // from the document cannot reach.
+    window.clickShadowPath = function (path) {
+      const el = window._resolveShadowPath(path);
+      if (!el) {
+        return false;
+      }
+      el.click();
+      return true;
+    };
+
     // getAllElements returns all the elements for a query
     // selector on the page
     window.getAllElements = function (selector) {
       try {
-        const nodes = document.querySelectorAll(selector);
-        return Array.from(nodes).map((el) => _elementDataFromElement(el));
+        const found = [];
+        // open shadow roots hold elements a document query never matches: a
+        // page built out of components keeps its links inside them, and the
+        // crawl saw none of them. A closed root stays out of reach, as it is
+        // for the page's own scripts.
+        const walk = (root) => {
+          for (const el of root.querySelectorAll(selector)) {
+            found.push(_elementDataFromElement(el));
+          }
+          for (const host of root.querySelectorAll('*')) {
+            if (host.shadowRoot) {
+              walk(host.shadowRoot);
+            }
+          }
+        };
+        walk(document);
+        return found;
       } catch (_) {
         return [];
       }

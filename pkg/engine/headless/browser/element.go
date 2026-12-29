@@ -271,6 +271,16 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 			continue
 		}
 		unique[hash] = struct{}{}
+		if link.ShadowRoot {
+			// an XPath cannot address an element inside a shadow root, so the
+			// page it points at is loaded by URL instead of clicked; the
+			// destination is the same one the click would reach
+			navigations = append(navigations, &types.Action{
+				Type:  types.ActionTypeLoadURL,
+				Input: resolvedHref,
+			})
+			continue
+		}
 		navigations = append(navigations, &types.Action{
 			Type:    types.ActionTypeLeftClick,
 			Element: link,
@@ -397,6 +407,23 @@ func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, err
 		return nil, err
 	}
 	return elements, nil
+}
+
+// ClickShadowPath clicks the element a shadow path names. An element inside a
+// shadow root has no XPath from the document, so the click runs in the page
+// against the path the collector recorded.
+func (b *BrowserPage) ClickShadowPath(path string) error {
+	if path == "" {
+		return errors.New("empty shadow path")
+	}
+	clicked, err := b.Eval(`() => window.clickShadowPath(` + strconv.Quote(path) + `)`)
+	if err != nil {
+		return err
+	}
+	if clicked == nil || !clicked.Value.Bool() {
+		return errors.New("no element at the shadow path")
+	}
+	return nil
 }
 
 func (b *BrowserPage) GetInteractiveElements(selector, exclude string) ([]*types.HTMLElement, error) {
