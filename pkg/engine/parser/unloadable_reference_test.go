@@ -117,3 +117,12 @@ func TestObjectParameterWithBackslashIsAReference(t *testing.T) {
 	urls := parseDocument(t, html)
 	require.Equal(t, []string{"https://example.com/dir/assets/movie.swf"}, urls)
 }
+
+// TestObjectParameterWithDotlessBackslashIsAReference is the case that depends
+// on the backslash: with no dot in the value, nothing else makes it look like a
+// reference, so taking the backslash handling out changes the outcome.
+func TestObjectParameterWithDotlessBackslashIsAReference(t *testing.T) {
+	html := `<object><param name="movie" value="assets\movie"></object>`
+	urls := parseDocument(t, html)
+	require.Equal(t, []string{"https://example.com/dir/assets/movie"}, urls)
+}
