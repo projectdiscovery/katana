@@ -51,7 +51,7 @@ jobs:
         uses: projectdiscovery/actions/setup/go@v1
 
       - name: Test
-        run: go test ./...
+        run: go test -timeout 20m ./...
         working-directory: .
 
       - name: Build

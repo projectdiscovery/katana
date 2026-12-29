@@ -126,7 +126,7 @@ func TestFormFillSkipsDestructiveSubmitTarget(t *testing.T) {
 	require.NoError(t, page.Navigate(site.srv.URL+"/account/delete"))
 	require.NoError(t, page.WaitLoad())
 	require.NoError(t, c.processForm(context.Background(), page, formByID(t, page, "benign")))
-	require.Eventually(t, func() bool { return site.posts("/profile") == 1 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { return site.posts("/profile") == 1 }, submitWait, 100*time.Millisecond)
 }
 
 func TestInteractiveExplorerJudgesShadowedSubmitTarget(t *testing.T) {
