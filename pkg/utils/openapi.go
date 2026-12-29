@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
@@ -82,7 +84,7 @@ var (
 // them could change data on the target.
 func OpenAPIEndpoints(data []byte) ([]string, bool) {
 	var spec openAPISpec
-	if err := yaml.Unmarshal(data, &spec); err != nil {
+	if err := yaml.Unmarshal(normalizeJSONEscapes(data), &spec); err != nil {
 		return nil, false
 	}
 	if (spec.OpenAPI == "" && spec.Swagger == "") || len(spec.Paths) == 0 {
@@ -108,6 +110,30 @@ func OpenAPIEndpoints(data []byte) ([]string, bool) {
 	}
 	sort.Strings(endpoints)
 	return endpoints, true
+}
+
+// normalizeJSONEscapes re-encodes a JSON document without the string escapes
+// the YAML decoder rejects: "\/", which PHP's json_encode writes for every
+// slash, and surrogate pairs such as "\ud83d\ude80". Numbers keep their text.
+// Data that is not JSON is returned as is.
+func normalizeJSONEscapes(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`\/`)) && !bytes.Contains(data, []byte(`\u`)) {
+		return data
+	}
+	if !json.Valid(data) {
+		return data
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var doc any
+	if err := decoder.Decode(&doc); err != nil {
+		return data
+	}
+	normalized, err := json.Marshal(doc)
+	if err != nil {
+		return data
+	}
+	return normalized
 }
 
 func (s *openAPISpec) prefix() (string, bool) {
