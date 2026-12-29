@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
@@ -58,7 +59,7 @@ func TestHostHeadersGoToTheirHostOnly(t *testing.T) {
 		MaxDepth:          1,
 		FieldScope:        "fqdn",
 		BodyReadSize:      math.MaxInt,
-		Timeout:           10,
+		Timeout:           int(pageMaxTimeout(nil) / time.Second),
 		Concurrency:       1,
 		Parallelism:       1,
 		RateLimit:         150,
