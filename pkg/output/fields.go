@@ -102,8 +102,18 @@ func StoredFieldFiles() []string {
 	return paths
 }
 
+// fieldFileName is the name of the file a field's values are written to. A host
+// name can carry a character a file name cannot: an IPv6 literal is written
+// with colons, which Windows refuses, so the field data was silently dropped
+// there. The response store already writes those hosts with the colon replaced,
+// and the two now agree.
+func fieldFileName(parsed *url.URL, field string) string {
+	host := strings.ReplaceAll(parsed.Hostname(), ":", "_")
+	return fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, host, field)
+}
+
 func appendToFileField(dir string, parsed *url.URL, field, data string) {
-	filePath := path.Join(dir, fmt.Sprintf("%s_%s_%s.txt", parsed.Scheme, parsed.Hostname(), field))
+	filePath := path.Join(dir, fieldFileName(parsed, field))
 	file, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0666)
 	if err != nil {
 		return
