@@ -95,6 +95,14 @@ func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Re
 	return request
 }
 
+// ASCIIHost returns rawURL with its host in the ASCII form a browser sends, for
+// the requests a parser builds where it finds them rather than through
+// newNavigationRequestURL. A URL that does not parse, or a host that is already
+// ASCII, is returned as it was written.
+func ASCIIHost(rawURL string) string {
+	return asciiHost(rawURL)
+}
+
 // asciiHost returns rawURL with its host in the ASCII form a browser sends.
 // A host written in its own script is not a name the resolver can look up, and
 // the two spellings of one host are two hosts to the scope check and to the
@@ -110,7 +118,7 @@ func asciiHost(rawURL string) string {
 	if host == "" || isASCIIHost(host) {
 		return rawURL
 	}
-	ascii, err := idna.Lookup.ToASCII(host)
+	ascii, err := hostProfile.ToASCII(host)
 	if err != nil || ascii == "" {
 		return rawURL
 	}
@@ -121,6 +129,19 @@ func asciiHost(rawURL string) string {
 	}
 	return parsed.String()
 }
+
+// hostProfile is the profile a host is converted with. A browser converts hosts
+// whose labels the STD3 lookup refuses: an underscore is common in real names,
+// and a leading or trailing hyphen is converted all the same, so those two
+// checks are off. The joiner and BiDi rules stay on, since they are what stops a
+// host that reads as one name from resolving as another.
+var hostProfile = idna.New(
+	idna.MapForLookup(),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.CheckJoiners(true),
+	idna.BidiRule(),
+)
 
 // isASCIIHost reports whether every byte of host is ASCII, which is the form
 // the resolver takes as it is written.

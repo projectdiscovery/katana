@@ -77,3 +77,25 @@ func TestRequestKeySeparatesPostFromGetWithColonInPath(t *testing.T) {
 	colonGet := &Request{Method: http.MethodGet, URL: "https://example.com/search:"}
 	require.NotEqual(t, colonGet.RequestKey(), emptyPost.RequestKey())
 }
+
+// The host is converted the way a browser converts it: a label an STD3 lookup
+// refuses is still converted when the only complaint is its shape, since a
+// browser sends those hosts and a resolver takes them.
+func TestASCIIHostConvertsHostsAnSTD3LookupRefuses(t *testing.T) {
+	cases := map[string]string{
+		"https://例子.中国/x":          "https://xn--fsqu00a.xn--fiqs8s/x",
+		"https://foo_bar.例子.中国/x":  "https://foo_bar.xn--fsqu00a.xn--fiqs8s/x",
+		"https://-foo.例子.中国/x":     "https://-foo.xn--fsqu00a.xn--fiqs8s/x",
+		"https://foo-.例子.中国/x":     "https://foo-.xn--fsqu00a.xn--fiqs8s/x",
+		"https://例子。中国/x":          "https://xn--fsqu00a.xn--fiqs8s/x",
+		"https://example.com/x":    "https://example.com/x",
+		"https://例子.中国:8443/x?q=1": "https://xn--fsqu00a.xn--fiqs8s:8443/x?q=1",
+		// a joiner is what makes a host read as one name and resolve as
+		// another, so that label is left as the page wrote it
+		"https://例\u200d子.中国/x": "https://例\u200d子.中国/x",
+		"not a url":             "not a url",
+	}
+	for raw, want := range cases {
+		require.Equal(t, want, ASCIIHost(raw), "host of %q", raw)
+	}
+}
