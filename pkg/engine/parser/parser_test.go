@@ -1582,6 +1582,25 @@ func TestFormAssociatedControls(t *testing.T) {
 	})
 }
 
+// A scheme can carry a character the resolver drops, so the check for a scheme
+// a browser never loads has to read the reference the resolver produced: a tab
+// written inside "javascript:" is stripped when the reference is resolved, and
+// the form is submitted as if the attribute were plain.
+func TestUnloadableSchemeIsCheckedAfterResolution(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/dir/page.html")
+	t.Run("a form action with a tab in the scheme", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form action="java&#9;script:alert(1)"><input name="a" value="1"></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Empty(t, bodyFormTagParser(nil, false)(resp), "the browser never loads a javascript: action")
+	})
+
+	t.Run("a formaction with a tab in the scheme", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form><button formaction="java&#9;script:alert(1)" type="submit">GO</button></form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Empty(t, bodyButtonFormactionTagParser(true, nil, false)(resp), "the browser never loads a javascript: formaction")
+	})
+}
+
 func TestFormSubmitterRules(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
 	t.Run("unactivated submit inputs are excluded from button submissions", func(t *testing.T) {

@@ -1225,11 +1225,13 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				return
 			}
 			tag := goquery.NodeName(item)
-			if hasUnloadableScheme(src) {
-				return
-			}
 			actionURL := documentURL(src, resp)
 			if actionURL == "" {
+				return
+			}
+			// the resolved reference is what the check reads, for the reason
+			// the form parser gives
+			if hasUnloadableScheme(actionURL) {
 				return
 			}
 
@@ -1458,14 +1460,16 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			requestURL.Fragment = ""
 			actionURL = requestURL.String()
 		} else {
+			actionURL = documentURL(href, resp)
 			// a form whose action names a scheme the browser never loads is
 			// not submitted at all: resolving it against the document would
 			// turn "javascript:..." into a path on the target and the crawl
-			// would request a page no browser asks for
-			if hasUnloadableScheme(href) {
+			// would request a page no browser asks for. The check reads the
+			// resolved reference, because a scheme can carry a character the
+			// resolver drops, as "java&#9;script:" does.
+			if hasUnloadableScheme(actionURL) {
 				return
 			}
-			actionURL = documentURL(href, resp)
 		}
 		if actionURL == "" {
 			return
