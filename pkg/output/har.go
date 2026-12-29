@@ -576,17 +576,26 @@ func (w *harWriter) Close() error {
 }
 
 // harAnsweringResponse returns the response of the redirect chain whose
-// request names url, and whether that response is the final one. A chain that
+// request names url, and whether that response is the final one. The walk goes
+// back from the final response and keeps the earliest match: a chain can come
+// back to the same URL, as POST /start -> 303 /start -> GET /start -> /final
+// does, and the request the entry names is the first one made. A chain that
 // does not name url at all answers with the final response, which is the only
 // one whose body was read.
 func harAnsweringResponse(resp *http.Response, url string) (*http.Response, bool) {
-	for answer := resp; answer != nil; answer = answer.Request.Response {
-		if answer.Request == nil || answer.Request.URL == nil || url == "" ||
-			answer.Request.URL.String() == url {
-			return answer, answer == resp
+	if url == "" {
+		return resp, true
+	}
+	answer, final := resp, true
+	for r := resp; r != nil; r = r.Request.Response {
+		if r.Request == nil || r.Request.URL == nil {
+			break
+		}
+		if r.Request.URL.String() == url {
+			answer, final = r, r == resp
 		}
 	}
-	return resp, true
+	return answer, final
 }
 
 func (w *harWriter) entry(result *Result) harEntry {

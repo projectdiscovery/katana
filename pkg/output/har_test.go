@@ -849,3 +849,34 @@ func TestHAREntryKeepsTheHopBodyAndMetadataTogether(t *testing.T) {
 	require.Equal(t, -1, entries[0].Response.Content.Size, "a body that was not read is unknown")
 	require.Equal(t, -1, entries[0].Response.BodySize)
 }
+
+// A chain can come back to the URL it started from, and the entry names the
+// first request made, not the later one that happens to share its URL.
+func TestHAREntryAnswersWithTheFirstRequestToThatURL(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	first := &http.Response{
+		StatusCode: http.StatusSeeOther,
+		Header:     http.Header{"Location": []string{"/start"}},
+		Request:    &http.Request{Method: http.MethodPost, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodPost, Body: "user=katana"},
+		Response:  &navigation.Response{Resp: final},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.MethodPost, entries[0].Request.Method, "the first request to that URL, not the later GET")
+	require.Equal(t, http.StatusSeeOther, entries[0].Response.Status, "the answer to the first request")
+	require.Equal(t, "/start", entries[0].Response.RedirectURL)
+}
