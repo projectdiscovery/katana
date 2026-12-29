@@ -72,6 +72,10 @@ func isRedirectCredential(name string) bool {
 	return false
 }
 
+func hasRequestBody(req *http.Request) bool {
+	return (req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0) || req.ContentLength > 0
+}
+
 func isDowngraded(target *url.URL, via []*http.Request) bool {
 	if target == nil || strings.EqualFold(target.Scheme, "https") {
 		return false
@@ -246,11 +250,20 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 					}
 				}
 			}
+			// This runs after the restore above, which can put via[0]'s
+			// credentials back. Once the chain has been on HTTPS, a plain-text hop
+			// carries neither those credentials, Location userinfo, nor the jar's
+			// cookies, and a hop that still carries a request body (such as
+			// 307/308) is refused rather than replayed in the clear.
 			if isDowngraded(req.URL, via) {
+				if hasRequestBody(req) {
+					return http.ErrUseLastResponse
+				}
 				withSuppressJarCookies(req)
 				for _, name := range redirectCredentials {
 					req.Header.Del(name)
 				}
+				req.URL.User = nil
 			}
 			// A redirect to a host that is out of scope is not followed: the
 			// request would reach a host the user excluded, and its body would

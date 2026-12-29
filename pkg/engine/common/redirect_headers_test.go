@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -588,5 +589,115 @@ func TestRedirectChainStripsCredentialsOnHTTPSDowngrade(t *testing.T) {
 		require.Empty(t, httpHdr.Get("Authorization"), "host-header Authorization leaked on HTTPS-to-HTTP downgrade")
 		require.Empty(t, httpHdr.Get("Cookie"), "host-header Cookie leaked on HTTPS-to-HTTP downgrade")
 		require.Equal(t, "acme", httpHdr.Get("X-Tenant"), "non-credential host header should still be sent")
+	})
+}
+
+func TestRedirectDowngradeBlocksBodyAndLocationUserinfo(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		name := http.StatusText(code)
+		t.Run(strings.ReplaceAll(strings.ToLower(name), " ", "_")+"_body_refused", func(t *testing.T) {
+			var httpHit atomic.Bool
+			var leakedBody string
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpHit.Store(true)
+				b, _ := io.ReadAll(r.Body)
+				leakedBody = string(b)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer plain.Close()
+
+			tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, plain.URL+"/landing", code)
+			}))
+			defer tlsSrv.Close()
+
+			dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+			require.NoError(t, err)
+			client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+			require.NoError(t, err)
+
+			req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodPost, tlsSrv.URL+"/login", strings.NewReader("user=a&password=hunter2"))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer req-secret")
+
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, code, resp.StatusCode)
+			require.False(t, httpHit.Load(), "downgraded %d leaked body %q to plain HTTP", code, leakedBody)
+		})
+	}
+
+	t.Run("302_post_converted_to_get_follows_without_creds", func(t *testing.T) {
+		var httpHit atomic.Bool
+		var httpMethod, httpAuth, httpBody string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpMethod = r.Method
+			httpAuth = r.Header.Get("Authorization")
+			b, _ := io.ReadAll(r.Body)
+			httpBody = string(b)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plain.URL+"/landing", http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodPost, tlsSrv.URL+"/login", strings.NewReader("user=a&password=hunter2"))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer req-secret")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.True(t, httpHit.Load())
+		require.Equal(t, http.MethodGet, httpMethod)
+		require.Empty(t, httpAuth)
+		require.Empty(t, httpBody)
+	})
+
+	t.Run("location_userinfo_stripped", func(t *testing.T) {
+		var httpHit atomic.Bool
+		var httpAuth string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		u, err := url.Parse(plain.URL + "/landing")
+		require.NoError(t, err)
+		u.User = url.UserPassword("locuser", "locpass")
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, u.String(), http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodGet, tlsSrv.URL+"/start", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer req-secret")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.True(t, httpHit.Load())
+		require.Empty(t, httpAuth, "Location userinfo leaked Authorization over plain HTTP")
 	})
 }
