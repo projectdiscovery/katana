@@ -155,7 +155,7 @@ func readFlags() (*goflags.FlagSet, error) {
 			"dsstore":    goflags.EnumVariable(6),
 			"llmstxt":    goflags.EnumVariable(7),
 		}),
-		flagSet.IntVarP(&options.BodyReadSize, "max-response-size", "mrs", defaultBodyReadSize, "maximum response size to read"),
+		flagSet.IntVarP(&options.BodyReadSize, "max-response-size", "mrs", defaultBodyReadSize, "maximum response size to read (0 reads no body, a negative size is refused)"),
 		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait for request in seconds; headless page timeout defaults to 10s, so slower pages may time out unless increased"),
 		flagSet.IntVar(&options.TimeStable, "time-stable", 1, "time to wait until the page is stable in seconds"),
 		flagSet.BoolVarP(&options.AutomaticFormFill, "automatic-form-fill", "aff", false, "enable automatic form filling (experimental)"),
