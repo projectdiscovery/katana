@@ -1227,6 +1227,11 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 				return
 			}
 
+			// converted after the gate above, like the form parser: the gate
+			// reads what the page wrote, the request is made to the host a
+			// browser sends
+			actionURL = navigation.ASCIIHost(actionURL)
+
 			req := &navigation.Request{
 				Method:       method,
 				URL:          actionURL,
@@ -1434,6 +1439,12 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			}
 		}
 
+		// the host is converted after the gate above: the gate reads the
+		// reference the page wrote, and the submission is made to the host a
+		// browser sends, so the same target is one request to the dedupe
+		// whether it was found here or as a link
+		actionURL = navigation.ASCIIHost(actionURL)
+
 		parsed, err := urlutil.Parse(actionURL)
 		if err != nil {
 			gologger.Warning().Msgf("bodyFormTagParser :failed to parse url %v got %v", actionURL, err)
@@ -1540,7 +1551,7 @@ func bodyHtmxAttrParser(resp *navigation.Response) (navigationRequests []*naviga
 		add := func(method, url, attribute string) {
 			navigationRequests = append(navigationRequests, &navigation.Request{
 				Method:       method,
-				URL:          url,
+				URL:          navigation.ASCIIHost(url),
 				Attribute:    attribute,
 				RootHostname: resp.RootHostname,
 				Depth:        resp.Depth,

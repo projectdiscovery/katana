@@ -1582,6 +1582,51 @@ func TestFormAssociatedControls(t *testing.T) {
 	})
 }
 
+// A host written in its own script is sent in its ASCII form, which is the one
+// Go's resolver can look up and the one a browser sends, so a page reached only
+// through such a host is actually fetched.
+func TestInternationalizedHostIsRequestedInItsASCIIForm(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://a.test/dir/page.html")
+	documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<a href="https://例子.中国/x">i18n</a>`))
+	resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	navigationRequests := bodyATagParser(resp)
+	require.Len(t, navigationRequests, 1)
+	require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", navigationRequests[0].URL, "the host is requested in the form the resolver can look up")
+}
+
+// The same conversion has to reach the requests the parser builds without
+// newNavigationRequestURL. A form, a formaction and an htmx verb are built where
+// they are parsed, so without it one target is fetched twice: the dedupe sees
+// the ASCII host from a link and the script host from the form as two hosts.
+func TestInternationalizedHostInFormAndHtmxRequests(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://a.test/dir/page.html")
+	newResp := func(html string) *navigation.Response {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(html))
+		return &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+	}
+
+	t.Run("form get", func(t *testing.T) {
+		requests := bodyFormTagParser(nil, false)(newResp(`<form action="https://例子.中国/x" method="get"><input name="q" value="1"></form>`))
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x?q=1", requests[0].URL, "a GET submission is requested from the ASCII host")
+	})
+	t.Run("form post", func(t *testing.T) {
+		requests := bodyFormTagParser(nil, false)(newResp(`<form action="https://例子.中国/x" method="post"><input name="q" value="1"></form>`))
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", requests[0].URL, "a POST submission is requested from the ASCII host")
+	})
+	t.Run("formaction", func(t *testing.T) {
+		requests := bodyButtonFormactionTagParser(true, nil, false)(newResp(`<form action="/y" method="post"><input type="submit" formaction="https://例子.中国/x" name="go" value="1"></form>`))
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", requests[0].URL, "a formaction submission is requested from the ASCII host")
+	})
+	t.Run("htmx", func(t *testing.T) {
+		requests := bodyHtmxAttrParser(newResp(`<div hx-get="https://例子.中国/x"></div>`))
+		require.Len(t, requests, 1)
+		require.Equal(t, "https://xn--fsqu00a.xn--fiqs8s/x", requests[0].URL, "an htmx verb is requested from the ASCII host")
+	})
+}
+
 func TestFormSubmitterRules(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://security-crawl-maze.app/")
 	t.Run("unactivated submit inputs are excluded from button submissions", func(t *testing.T) {

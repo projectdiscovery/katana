@@ -1,7 +1,11 @@
 package navigation
 
 import (
+	"net"
 	"net/http"
+	"net/url"
+
+	"golang.org/x/net/idna"
 )
 
 // Depth is the depth of a navigation
@@ -81,7 +85,7 @@ func NewScriptNavigationRequestURL(path, source, tag, attribute string, resp *Re
 func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Response) *Request {
 	request := &Request{
 		Method:       http.MethodGet,
-		URL:          requestURL,
+		URL:          asciiHost(requestURL),
 		RootHostname: resp.RootHostname,
 		Depth:        resp.Depth,
 		Source:       source,
@@ -89,4 +93,81 @@ func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Re
 		Tag:          tag,
 	}
 	return request
+}
+
+// ASCIIHost returns rawURL with its host in the ASCII form a browser sends, for
+// the requests a parser builds where it finds them rather than through
+// newNavigationRequestURL. A URL that does not parse, or a host that is already
+// ASCII, is returned as it was written.
+func ASCIIHost(rawURL string) string {
+	return asciiHost(rawURL)
+}
+
+// asciiHost returns rawURL with its host in the ASCII form a browser sends.
+// A host written in its own script is not a name the resolver can look up, and
+// the two spellings of one host are two hosts to the scope check and to the
+// dedupe, so a reference is turned into the single form the request is made
+// with. A URL that does not parse, or a host that is already ASCII, is left as
+// it is.
+func asciiHost(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return rawURL
+	}
+	host := parsed.Hostname()
+	if host == "" || isASCIIHost(host) {
+		return rawURL
+	}
+	ascii, err := hostProfile.ToASCII(host)
+	if err != nil || ascii == "" || hasHostDelimiter(ascii) {
+		return rawURL
+	}
+	if port := parsed.Port(); port != "" {
+		parsed.Host = net.JoinHostPort(ascii, port)
+	} else {
+		parsed.Host = ascii
+	}
+	return parsed.String()
+}
+
+// hostProfile is the profile a host is converted with. A browser converts hosts
+// whose labels the STD3 lookup refuses: an underscore is common in real names,
+// and a leading or trailing hyphen is converted all the same, so those two
+// checks are off. The joiner and BiDi rules stay on, since they are what stops a
+// host that reads as one name from resolving as another.
+var hostProfile = idna.New(
+	idna.MapForLookup(),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.CheckJoiners(true),
+	idna.BidiRule(),
+)
+
+// hasHostDelimiter reports whether host holds a character a host cannot
+// contain. The relaxed profile maps some of them onto the delimiters of a URL:
+// a fullwidth colon becomes the port separator and a fullwidth solidus becomes
+// %2F, so a character written inside the host would move the boundary of the
+// authority. A reference whose mapped host holds one is left as it was written.
+func hasHostDelimiter(host string) bool {
+	for _, r := range host {
+		switch r {
+		case ':', '/', '\\', '?', '#', '@', '[', ']', '%', '<', '>', '"', '\'', ' ', '|', '^':
+			return true
+		}
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// isASCIIHost reports whether every byte of host is ASCII, which is the form
+// the resolver takes as it is written.
+func isASCIIHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
