@@ -20,14 +20,32 @@ func IsURL(url string) bool {
 	return false
 }
 
+// LinkValue is one link-value of a Link header: the target and the rel
+// parameter that says what the target is for.
+type LinkValue struct {
+	Target string
+	Rel    string
+}
+
 // ParseLinkTag parses a Link header value (RFC 8288) returning the link targets.
+func ParseLinkTag(value string) []string {
+	values := ParseLinkTagValues(value)
+	urls := make([]string, 0, len(values))
+	for _, link := range values {
+		urls = append(urls, link.Target)
+	}
+	return urls
+}
+
+// ParseLinkTagValues parses a Link header value (RFC 8288) returning the
+// link-values with the rel each one names.
 //
 // Each link-value is a <target> followed by optional ;-separated parameters,
 // and link-values are separated by commas. Commas and semicolons are legal
 // inside the <target> and inside quoted parameter values, so the value is
 // scanned rather than split on those characters.
-func ParseLinkTag(value string) []string {
-	urls := make([]string, 0)
+func ParseLinkTagValues(value string) []LinkValue {
+	values := make([]LinkValue, 0)
 	unclosed := false
 
 	for i := 0; i < len(value); {
@@ -47,11 +65,27 @@ func ParseLinkTag(value string) []string {
 			start += lt + 1
 		}
 		// an empty target is a valid URI reference (the current document)
-		urls = append(urls, strings.TrimSpace(value[start:end]))
+		target := strings.TrimSpace(value[start:end])
 
-		// skip the parameters up to the comma that ends this link-value,
+		// read the parameters up to the comma that ends this link-value,
 		// ignoring commas inside quoted strings
 		i = end + 1
+		rel := ""
+		relSeen := false
+		paramStart := i
+		flushParam := func(stop int) {
+			// the first rel is the one a reader takes; a second one is not
+			// defined by the header, so it is ignored. An empty rel is still
+			// the first one, and it leaves the target without a rel.
+			if relSeen {
+				return
+			}
+			if param, ok := linkParam(value[paramStart:stop], "rel"); ok {
+				rel = param
+				relSeen = true
+			}
+		}
+		closed := false
 		// once a quote has no closing quote, no later quote can have one
 		// either, so the rest of the value is scanned for commas only
 	scan:
@@ -68,13 +102,63 @@ func ParseLinkTag(value string) []string {
 				} else {
 					unclosed = true
 				}
+			case ';':
+				flushParam(i)
+				paramStart = i + 1
 			case ',':
+				flushParam(i)
 				i++
+				closed = true
 				break scan
 			}
 		}
+		if !closed {
+			// the last link-value ends with the header
+			flushParam(len(value))
+		}
+		values = append(values, LinkValue{Target: target, Rel: rel})
 	}
-	return urls
+	return values
+}
+
+// linkParam returns the value of the named parameter of one link-value, and
+// whether the parameter is there at all: a parameter can name an empty value,
+// and an empty value is not the same as a missing one. The value may be
+// quoted, and a quoted value carries backslash escapes.
+func linkParam(segment, name string) (string, bool) {
+	segment = strings.TrimSpace(segment)
+	if segment == "" {
+		return "", false
+	}
+	key, value, ok := strings.Cut(segment, "=")
+	if !ok || !strings.EqualFold(strings.TrimSpace(key), name) {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && value[0] == '"' {
+		return unquoteHTTP(value), true
+	}
+	return value, true
+}
+
+// unquoteHTTP removes the quotes of a quoted-string and the backslash of every
+// quoted-pair, keeping the byte the backslash escaped. RFC 7230 defines the
+// pair, not the escape sequences of a programming language, so "\c" is "c"
+// and not an invalid escape.
+func unquoteHTTP(value string) string {
+	value = strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
+	if !strings.Contains(value, `\`) {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			i++
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
 }
 
 // closingQuote returns the index of the quote that closes a quoted string whose

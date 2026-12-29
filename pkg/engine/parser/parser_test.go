@@ -568,6 +568,40 @@ func TestImportMapAndSpeculationRulesWriteQueryAsUTF8(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/next?q=%C3%A9"}, speculationURLs)
 }
 
+// A connection hint names a URL the browser never requests: it opens the
+// connection and sends nothing for the URL itself, so it is not a page of the
+// crawl. A link that also names a resource, such as "preconnect stylesheet",
+// still fetches its URL.
+func TestResponseParserSkipsConnectionHints(t *testing.T) {
+	parsed, _ := urlutil.Parse("https://example.com/dir/page")
+	body := `<html><head>` +
+		`<link rel="preconnect" href="https://cdn.example.com">` +
+		`<link rel="dns-prefetch" href="//fonts.example.com">` +
+		`<link rel="PreConnect" href="/hint">` +
+		`<link rel="preconnect stylesheet" href="/app.css">` +
+		`<link rel="preload" as="script" href="/app.js">` +
+		`</head><body><a href="next">n</a></body></html>`
+	documentReader, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	require.NoError(t, err)
+	header := http.Header{}
+	header.Set("Link", `<https://cdn.example.com>; rel="preconnect", </style.css>; rel=preload, </dns.example.com>; rel="dns-prefetch", </empty.css>; rel=""; rel=preconnect`)
+	resp := &navigation.Response{
+		Resp:   &http.Response{Request: &http.Request{URL: parsed.URL}, Header: header},
+		Reader: documentReader,
+	}
+	var got []string
+	for _, req := range NewResponseParser().ParseResponse(resp) {
+		got = append(got, req.URL)
+	}
+	require.ElementsMatch(t, []string{
+		"https://example.com/app.css",
+		"https://example.com/app.js",
+		"https://example.com/dir/next",
+		"https://example.com/empty.css",
+		"https://example.com/style.css",
+	}, got)
+}
+
 // NewResponseParser registers both body parsers.
 func TestResponseParserReadsImportMapAndSpeculationRules(t *testing.T) {
 	parsed, _ := urlutil.Parse("https://example.com/dir/")
