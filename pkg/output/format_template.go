@@ -16,15 +16,18 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 	fieldOutputs = formatField(output, fieldNames)
 	fieldOutputs = append(fieldOutputs, getValueForCustomField(output)...)
 
-	fieldsMap := make(map[string]string)
+	// a field can hold several values for one result, and the field output is
+	// one entry per value: keeping one entry per name dropped every value but
+	// the last
+	fieldsMap := make(map[string][]string)
 	for _, fo := range fieldOutputs {
-		fieldsMap[fo.field] = fo.value
+		fieldsMap[fo.field] = append(fieldsMap[fo.field], fo.value)
 	}
 
 	errUnknownTag := errors.New("unknown tag")
 
-	tagFn := fasttemplate.TagFunc(func(w io.Writer, tag string) (int, error) {
-		value, ok := fieldsMap[tag]
+	tagFn := fasttemplate.TagFunc(func(out io.Writer, tag string) (int, error) {
+		values, ok := fieldsMap[tag]
 		// Only a built-in field renders empty. A custom field has a value only
 		// on the request that carries it, so a result without it is dropped,
 		// as -output-template '{{email}} - {{url}}' expects.
@@ -34,7 +37,7 @@ func (w *StandardWriter) formatTemplate(output *Result) ([]byte, error) {
 		// A known field the result has no value for (file on a directory URL,
 		// key on a URL without a query) renders as empty text, so the other
 		// fields of the template still print.
-		return w.Write([]byte(value))
+		return out.Write([]byte(strings.Join(values, ", ")))
 	})
 
 	out, err := w.outputTemplate.ExecuteFuncStringWithErr(tagFn)
