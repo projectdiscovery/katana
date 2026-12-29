@@ -252,7 +252,7 @@ OUTPUT:
    -ob, -omit-body                   omit response body from jsonl output
    -har string                       write requests and responses to a HAR file (credentials redacted)
    -lof, -list-output-fields         list available fields for jsonl output format
-   -eof, -exclude-output-fields      exclude fields from jsonl output
+   -eof, -exclude-output-fields      exclude fields from the output
    -j, -jsonl                        write output in jsonl format
    -nc, -no-color                    disable output content coloring (ANSI escape codes)
    -silent                           display output only
@@ -1382,10 +1382,11 @@ katana -lof
 *`-exclude-output-fields`*
 ----
 
-The `-exclude-output-fields` or `-eof` flag allows you to exclude specific fields from the JSONL output. This is useful for reducing output size or focusing on specific data by removing unwanted fields.
+The `-exclude-output-fields` or `-eof` flag leaves specific fields out of the output, whichever format writes it: the JSONL line, the field selection given to `-f`, the plain screen line (whose only field is `url`) and an `-output-template` that names the field.
 
 ```console
 katana -u https://example.com -jsonl -eof raw,body
+katana -u https://example.com -f url,kv -eof kv
 ```
 
 Here are additional CLI options related to output -
@@ -1398,7 +1399,7 @@ OUTPUT:
    -sr, -store-response              store http requests/responses
    -srd, -store-response-dir string  store http requests/responses to custom directory
    -lof, -list-output-fields         list available fields for jsonl output format
-   -eof, -exclude-output-fields      exclude fields from jsonl output
+   -eof, -exclude-output-fields      exclude fields from the output
    -j, -json                         write output in JSON Lines format
    -nc, -no-color                    disable output content coloring (ANSI escape codes)
    -silent                           display output only

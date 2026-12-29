@@ -248,6 +248,33 @@ func (r *recordingWriter) WriteErr(*output.Error) error { return nil }
 func (r *recordingWriter) Close() error                 { r.closed = true; return nil }
 func (r *recordingWriter) GetResultCount() int64        { return int64(len(r.results)) }
 
+// fieldCountingWriter is an inner writer that accounts for the results a
+// field selection left empty.
+type fieldCountingWriter struct {
+	recordingWriter
+	left   int64
+	fields string
+}
+
+func (w *fieldCountingWriter) EmptyFieldResults() (int64, string) { return w.left, w.fields }
+
+// An exported run has to report the results a field selection left empty the
+// same way an unexported one does, and the runner reads the count through a
+// type assertion on the writer it was given.
+func TestWriterForwardsTheEmptyFieldCount(t *testing.T) {
+	inner := &fieldCountingWriter{left: 7, fields: "kv"}
+	w, err := New(inner, Config{Endpoint: "https://collector.example/events", Token: "t", HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}})
+	require.NoError(t, err)
+	reporter, ok := w.(interface{ EmptyFieldResults() (int64, string) })
+	require.True(t, ok, "the wrapper forwards the count the runner reads")
+	left, fields := reporter.EmptyFieldResults()
+	require.Equal(t, int64(7), left)
+	require.Equal(t, "kv", fields)
+	require.NoError(t, w.Close())
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

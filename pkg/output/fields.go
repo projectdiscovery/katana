@@ -146,6 +146,23 @@ func formatField(output *Result, fields string) []fieldOutput {
 		queryValues = append(queryValues, v...)
 		return true
 	})
+	// a form submission carries its pairs in the body, and its request has no
+	// query, so reading the query alone loses every pair it sent
+	formPairs := formBodyPairs(output)
+	formKeys := make([]string, 0, len(formPairs))
+	for k := range formPairs {
+		formKeys = append(formKeys, k)
+	}
+	sort.Strings(formKeys)
+	formBoth := []string{}
+	formValues := []string{}
+	for _, k := range formKeys {
+		for _, v := range formPairs[k] {
+			formBoth = append(formBoth, k+"="+v)
+			formValues = append(formValues, v)
+		}
+	}
+
 	for _, f := range stringsutil.SplitAny(fields, ",") {
 		switch f {
 		case "url":
@@ -174,22 +191,25 @@ func formatField(output *Result, fields string) []fieldOutput {
 				svalue = append(svalue, fieldOutput{field: "qurl", value: output.Request.URL})
 			}
 		case "key":
-			if len(queryKeys) > 0 || len(queryValues) > 0 || len(queryBoth) > 0 {
-				for _, k := range queryKeys {
-					svalue = append(svalue, fieldOutput{field: "key", value: k})
-				}
+			for _, k := range queryKeys {
+				svalue = append(svalue, fieldOutput{field: "key", value: k})
+			}
+			for _, k := range formKeys {
+				svalue = append(svalue, fieldOutput{field: "key", value: k})
 			}
 		case "kv":
-			if len(queryKeys) > 0 || len(queryValues) > 0 || len(queryBoth) > 0 {
-				for _, k := range queryBoth {
-					svalue = append(svalue, fieldOutput{field: "kv", value: k})
-				}
+			for _, k := range queryBoth {
+				svalue = append(svalue, fieldOutput{field: "kv", value: k})
+			}
+			for _, k := range formBoth {
+				svalue = append(svalue, fieldOutput{field: "kv", value: k})
 			}
 		case "value":
-			if len(queryKeys) > 0 || len(queryValues) > 0 || len(queryBoth) > 0 {
-				for _, k := range queryValues {
-					svalue = append(svalue, fieldOutput{field: "value", value: k})
-				}
+			for _, k := range queryValues {
+				svalue = append(svalue, fieldOutput{field: "value", value: k})
+			}
+			for _, k := range formValues {
+				svalue = append(svalue, fieldOutput{field: "value", value: k})
 			}
 		case "file":
 			if parsed.Path != "" && parsed.Path != "/" {
@@ -225,6 +245,27 @@ func formatField(output *Result, fields string) []fieldOutput {
 		}
 	}
 	return svalue
+}
+
+// formBodyPairs returns the pairs a form-encoded request body carries, in the
+// order the keys sort. A body that is not a form, such as a JSON payload, has
+// no pairs to print.
+func formBodyPairs(output *Result) url.Values {
+	contentType := ""
+	for name, value := range output.Request.Headers {
+		if strings.EqualFold(name, "Content-Type") {
+			contentType = value
+			break
+		}
+	}
+	if !strings.Contains(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+		return nil
+	}
+	pairs, err := url.ParseQuery(output.Request.Body)
+	if err != nil {
+		return nil
+	}
+	return pairs
 }
 
 // getValueForField returns value for a field
