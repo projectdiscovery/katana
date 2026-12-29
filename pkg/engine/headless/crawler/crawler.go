@@ -1101,12 +1101,18 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 				form = live
 			}
 		}
+		// a form that opens its result in a new tab (target=_blank, or a
+		// submit handler that calls window.open) navigates a tab the crawler is
+		// not bound to, so the tabs open before the submit are kept and the new
+		// one is read afterwards
+		tabsBefore, _ := page.Browser.Pages()
 		if err := c.processForm(ctx, page, form); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
 			return err
 		}
+		c.followNewTabs(ctx, page, tabsBefore, action.Depth)
 	case types.ActionTypeLeftClick, types.ActionTypeLeftClickDown:
 		if c.refusesAction(action) {
 			c.logger.Debug("Skipping click on element that looks destructive",
@@ -1152,12 +1158,16 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 			return c.followHiddenLink(page, action.Element, element, queued)
 		}
 
+		// a click whose handler opens a tab leaves its destination in a page
+		// nothing reads, the same way a form with target=_blank does
+		tabsBefore, _ := page.Browser.Pages()
 		if err := element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err
 		}
 		if err = page.WaitPageLoadHeurisitics(); err != nil {
 			return err
 		}
+		c.followNewTabs(ctx, page, tabsBefore, action.Depth)
 	default:
 		return fmt.Errorf("unknown action type: %v", action.Type)
 	}
