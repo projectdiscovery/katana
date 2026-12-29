@@ -987,3 +987,37 @@ func TestHARWriterWritesAChainsFinalPageOnce(t *testing.T) {
 		})
 	}
 }
+
+// A chain that comes back to the URL it started from and ends there, as a
+// cookie check does, answers with the final page: it is the one that was read,
+// and no other entry carries it.
+func TestHAREntryKeepsTheFinalPageOfAChainThatEndsOnTheURL(t *testing.T) {
+	startURL, _ := url.Parse("http://example.com/start")
+	loginURL, _ := url.Parse("http://example.com/login")
+	first := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/login"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	second := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/start"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: loginURL, Response: first},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL, Response: second},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "<html>page</html>"},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, http.StatusOK, entries[0].Response.Status, "the page the chain ended on")
+	require.Empty(t, entries[0].Response.RedirectURL)
+	require.Equal(t, "text/html", entries[0].Response.Content.MimeType)
+	require.Equal(t, "<html>page</html>", entries[0].Response.Content.Text)
+	require.Equal(t, len("<html>page</html>"), entries[0].Response.BodySize)
+}
