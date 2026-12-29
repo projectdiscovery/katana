@@ -1090,6 +1090,11 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 func inInertTemplate(item *goquery.Selection) bool {
 	inert := false
 	item.ParentsFiltered("template").EachWithBreak(func(_ int, template *goquery.Selection) bool {
+		// an svg or mathml element named template is not an HTML template, and
+		// its contents are not a fragment the browser keeps inert
+		if node := template.Get(0); node != nil && node.Namespace != "" {
+			return true
+		}
 		if _, ok := template.Attr("shadowrootmode"); ok {
 			return true
 		}

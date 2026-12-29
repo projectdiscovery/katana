@@ -1621,6 +1621,13 @@ func TestTemplateContentsAreInert(t *testing.T) {
 		require.Equal(t, "https://security-crawl-maze.app/e", navigationRequests[0].URL, "the control in the template is not in the form")
 	})
 
+	t.Run("a form inside an svg template is still submitted", func(t *testing.T) {
+		// an svg element named template is not an HTML template, and its
+		// contents are not a fragment the browser keeps inert
+		urls := run(`<svg><template><foreignObject><form action="/f"><input name="s" value="1"></form></foreignObject></template></svg>`)
+		require.Equal(t, []string{"https://security-crawl-maze.app/f?s=1"}, urls)
+	})
+
 	t.Run("a form in a declarative shadow root is still submitted", func(t *testing.T) {
 		urls := run(`<div><template shadowrootmode="open"><form id="h" action="/d"><input name="z" value="3"></form></template></div>`)
 		require.Equal(t, []string{"https://security-crawl-maze.app/d?z=3"}, urls, "a declarative shadow root is built by the browser, so its form is real")
