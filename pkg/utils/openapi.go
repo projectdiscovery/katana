@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/url"
 	"regexp"
@@ -74,6 +73,9 @@ type openAPISpec struct {
 var (
 	pathTemplateRegex   = regexp.MustCompile(`\{([^{}/]+)\}`)
 	serverVariableRegex = regexp.MustCompile(`\{([^{}]+)\}`)
+	// a surrogate, with its other half if there is one, or any other escape, so
+	// that the slash in `\\/` is not taken for an escaped one
+	jsonEscapeRegex = regexp.MustCompile(`\\u[dD][89a-fA-F][0-9a-fA-F]{2}(?:\\u[dD][c-fC-F][0-9a-fA-F]{2})?|\\.`)
 )
 
 // OpenAPIEndpoints returns the GET endpoints that a Swagger 2.0 or OpenAPI 3
@@ -112,28 +114,25 @@ func OpenAPIEndpoints(data []byte) ([]string, bool) {
 	return endpoints, true
 }
 
-// normalizeJSONEscapes re-encodes a JSON document without the string escapes
-// the YAML decoder rejects: "\/", which PHP's json_encode writes for every
-// slash, and surrogate pairs such as "\ud83d\ude80". Numbers keep their text.
-// Data that is not JSON is returned as is.
+// normalizeJSONEscapes replaces the string escapes of a JSON document that the
+// YAML decoder rejects: "\/", which PHP's json_encode writes for every slash,
+// and surrogates such as "\ud83d\ude80". Everything else is left as written.
 func normalizeJSONEscapes(data []byte) []byte {
-	if !bytes.Contains(data, []byte(`\/`)) && !bytes.Contains(data, []byte(`\u`)) {
-		return data
-	}
 	if !json.Valid(data) {
 		return data
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var doc any
-	if err := decoder.Decode(&doc); err != nil {
-		return data
-	}
-	normalized, err := json.Marshal(doc)
-	if err != nil {
-		return data
-	}
-	return normalized
+	return jsonEscapeRegex.ReplaceAllFunc(data, func(escape []byte) []byte {
+		switch {
+		case escape[1] == '/':
+			return []byte("/")
+		case len(escape) > 2:
+			var decoded string
+			if err := json.Unmarshal([]byte(`"`+string(escape)+`"`), &decoded); err == nil {
+				return []byte(decoded)
+			}
+		}
+		return escape
+	})
 }
 
 func (s *openAPISpec) prefix() (string, bool) {
