@@ -114,6 +114,12 @@ func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	// a placeholder in the authority names a host no target has, and nothing of
+	// the URL survives trimming it: fetch("https://" + host + ".example.com/api/x")
+	// reports https://EXPR.example.com/api/x, which is not a page to crawl
+	if carriesPlaceholder(parsed.Host) || (parsed.User != nil && carriesPlaceholder(parsed.User.String())) {
+		return "", false
+	}
 
 	// the path keeps the segments before the one the placeholder sits in
 	trimmed := false

@@ -58,6 +58,8 @@ func TestResolvableJsluiceEndpoint(t *testing.T) {
 		{name: "absolute url with a marker segment", endpoint: "https://example.com/api/EXPR/x", want: "https://example.com/api/", wantOK: true},
 		{name: "marker at the root of the path", endpoint: "/EXPR", want: "", wantOK: false},
 		{name: "bare marker", endpoint: "EXPR", want: "", wantOK: false},
+		{name: "marker in the host", endpoint: "https://EXPR.example.com/api/x", want: "", wantOK: false},
+		{name: "marker in the userinfo", endpoint: "https://EXPR:pw@example.com/api/x", want: "", wantOK: false},
 		{name: "marker in the query only", endpoint: "/search?id=EXPR&page=2", want: "/search?page=2", wantOK: true},
 		{name: "marker as a query name", endpoint: "/search?EXPR=1&page=2", want: "/search?page=2", wantOK: true},
 		{name: "every query parameter carries the marker", endpoint: "/search?a=EXPR&b=EXPR", want: "/search", wantOK: true},
