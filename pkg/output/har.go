@@ -3,6 +3,7 @@ package output
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"mime"
@@ -505,12 +506,10 @@ type harWriter struct {
 	writer   *bufio.Writer
 	omitBody bool
 	entries  int
-	// reported holds the pages whose body an entry carries, and held the entries
-	// of pages a redirect chain ended on that no entry has carried yet, in the
-	// order they were met: see harFollowedFinal
-	reported map[string]bool
-	held     map[string][]byte
-	heldKeys []string
+	// pages holds the pages an entry has carried, by request and a digest of the
+	// body, so a page a redirect chain ended on is written once: true marks a
+	// page written for a chain, which the engine may still report itself
+	pages map[harPage]bool
 }
 
 // newHARWriterFromHandle writes a HAR document through a descriptor the caller
@@ -557,33 +556,42 @@ func (w *harWriter) Write(result *Result) error {
 		return err
 	}
 	// a chain's entry that answers with an earlier hop does not carry the page
-	// the chain ended on, so that page is held until an entry of its own has
-	// written it or the file closes
-	final, pageKey := harFollowedFinal(result)
-	var finalData []byte
-	if final != nil {
-		if finalData, err = json.Marshal(w.entry(final)); err != nil {
-			return err
-		}
-	}
+	// the chain ended on, so that page is written right after it, unless an
+	// entry has carried it
+	final, page := harFollowedFinal(result)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if final == nil {
-		if pageKey != "" {
-			if w.reported == nil {
-				w.reported = map[string]bool{}
+		if page.url != "" {
+			if forChain, seen := w.pages[page]; seen && forChain {
+				// the chain's entry already wrote this page
+				delete(w.pages, page)
+				return nil
 			}
-			w.reported[pageKey] = true
-			delete(w.held, pageKey)
+			w.rememberPage(page, false)
 		}
-	} else if _, held := w.held[pageKey]; !held && !w.reported[pageKey] {
-		if w.held == nil {
-			w.held = map[string][]byte{}
-		}
-		w.held[pageKey] = finalData
-		w.heldKeys = append(w.heldKeys, pageKey)
+		return w.writeEntry(data)
 	}
-	return w.writeEntry(data)
+	if err := w.writeEntry(data); err != nil {
+		return err
+	}
+	if _, seen := w.pages[page]; seen {
+		return nil
+	}
+	finalData, err := json.Marshal(w.entry(final))
+	if err != nil {
+		return err
+	}
+	w.rememberPage(page, true)
+	return w.writeEntry(finalData)
+}
+
+// rememberPage records a page an entry carries. The caller holds w.mu.
+func (w *harWriter) rememberPage(page harPage, forChain bool) {
+	if w.pages == nil {
+		w.pages = map[harPage]bool{}
+	}
+	w.pages[page] = forChain
 }
 
 // writeEntry appends one marshalled entry. The caller holds w.mu.
@@ -598,50 +606,50 @@ func (w *harWriter) writeEntry(data []byte) error {
 	return err
 }
 
-// harPageKey names the page a response carries: the URL its request asked for,
-// which after a followed redirect is where the chain ended, without a fragment.
-func harPageKey(resp *http.Response) string {
+// harPage names the page a response carries: the request that asked for it,
+// which after a followed redirect is where the chain ended, without a fragment,
+// and a digest of the body that was read.
+type harPage struct {
+	method string
+	url    string
+	digest [sha256.Size]byte
+}
+
+func harPageOf(resp *http.Response, body string) harPage {
 	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
-		return ""
+		return harPage{}
 	}
 	page := *resp.Request.URL
 	page.Fragment = ""
-	return page.String()
+	method := resp.Request.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	return harPage{method: method, url: page.String(), digest: sha256.Sum256([]byte(body))}
 }
 
 // harFollowedFinal returns the result for the page a redirect chain ended on
-// when the entry of result answers with an earlier hop, and the key of the
-// page the entry of result carries. The final response is the only one whose
-// body was read. When the engine reports the redirect target itself, that
-// entry carries the page. When it does not, as for a target already queued
-// whose own fetch is then a duplicate page, nothing else would.
-func harFollowedFinal(result *Result) (*Result, string) {
+// when the entry of result answers with an earlier hop, and the page the entry
+// of result carries. The final response is the only one whose body was read.
+// When the engine reports the redirect target itself, that entry carries the
+// page. When it does not, as for a target already queued whose own fetch is
+// then a duplicate page, nothing else would.
+func harFollowedFinal(result *Result) (*Result, harPage) {
 	resp := result.Response.Resp
-	pageKey := harPageKey(resp)
-	if _, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL)); answered || pageKey == "" {
-		return nil, pageKey
+	page := harPageOf(resp, result.Response.Body)
+	if _, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL)); answered || page.url == "" {
+		return nil, page
 	}
 	return &Result{
 		Timestamp: result.Timestamp,
 		Request:   &navigation.Request{URL: resp.Request.URL.String(), Method: resp.Request.Method},
 		Response:  result.Response,
-	}, pageKey
+	}, page
 }
 
 func (w *harWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, key := range w.heldKeys {
-		data, held := w.held[key]
-		if !held {
-			continue
-		}
-		delete(w.held, key)
-		if err := w.writeEntry(data); err != nil {
-			_ = w.file.Close()
-			return err
-		}
-	}
 	if _, err := w.writer.WriteString("]}}\n"); err != nil {
 		_ = w.file.Close()
 		return err

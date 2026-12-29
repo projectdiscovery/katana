@@ -1021,3 +1021,83 @@ func TestHAREntryKeepsTheFinalPageOfAChainThatEndsOnTheURL(t *testing.T) {
 	require.Equal(t, "<html>page</html>", entries[0].Response.Content.Text)
 	require.Equal(t, len("<html>page</html>"), entries[0].Response.BodySize)
 }
+
+func harChainFixture(body string) (chain, target *Result) {
+	startURL, _ := url.Parse("http://example.com/start")
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: startURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	chain = &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/start", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: "page"},
+	}
+	target = &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: "http://example.com/final", Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: body},
+	}
+	return chain, target
+}
+
+// A page the engine reports with another body is another page: the entry the
+// chain wrote is not the one the engine reports, so both stay.
+func TestHARWriterKeepsAReportedPageWithAnotherBody(t *testing.T) {
+	chain, target := harChainFixture("another page")
+	outFile := filepath.Join(t.TempDir(), "out.har")
+	writer, err := New(Options{
+		HARFile:            outFile,
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+		FieldConfig:        writeFieldConfig(t),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(chain))
+	require.NoError(t, writer.Write(target))
+	require.NoError(t, writer.Close())
+	data, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var har struct {
+		Log struct {
+			Entries []struct {
+				Request struct {
+					URL string `json:"url"`
+				} `json:"request"`
+				Response struct {
+					Content struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"response"`
+			} `json:"entries"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(data, &har))
+	var texts []string
+	for _, e := range har.Log.Entries {
+		if e.Request.URL == "http://example.com/final" {
+			texts = append(texts, e.Response.Content.Text)
+		}
+	}
+	require.Equal(t, []string{"page", "another page"}, texts)
+}
+
+// The page a chain ended on is written with the chain's entry, so closing the
+// file adds no entry and nothing is held back.
+func TestHARWriterHoldsNothingToWriteAtClose(t *testing.T) {
+	chain, _ := harChainFixture("page")
+	file, err := os.Create(filepath.Join(t.TempDir(), "out.har"))
+	require.NoError(t, err)
+	writer, err := newHARWriterFromHandle(file, false)
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(chain))
+	require.Equal(t, 2, writer.entries, "the hop and the page it ended on are written at once")
+	require.NoError(t, writer.Close())
+	require.Equal(t, 2, writer.entries, "closing writes no entry")
+}
