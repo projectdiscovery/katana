@@ -288,3 +288,32 @@ func TestFormDataSetShadowRootAndOptionText(t *testing.T) {
 		require.Equal(t, "q=one&q=katana", submittedQuery(t, html))
 	})
 }
+
+// TestFormDataSetTrees covers a radio group and a form owner that cross a
+// template: only controls of the same tree count against each other.
+func TestFormDataSetTrees(t *testing.T) {
+	t.Run("a checked radio in an inert template does not shadow a live one", func(t *testing.T) {
+		html := `<form action="/f"><input type="radio" name="r" value="live" checked><template><input type="radio" name="r" checked></template></form>`
+		require.Equal(t, "r=live", submittedQuery(t, html))
+	})
+
+	t.Run("a disabled checked radio of the same tree still shadows", func(t *testing.T) {
+		html := `<form action="/f"><input type="radio" name="r" value="a" checked><input type="radio" name="r" value="b" checked disabled></form>`
+		require.Equal(t, "", submittedQuery(t, html))
+	})
+
+	t.Run("a control linked to a form in the same shadow root", func(t *testing.T) {
+		html := `<div><template shadowrootmode="open"><form id="f" action="/f"></form><input form="f" name="q" value="ok"></template></div>`
+		require.Equal(t, "q=ok", submittedQuery(t, html))
+	})
+
+	t.Run("a control linked to a form in another tree", func(t *testing.T) {
+		html := `<form id="f" action="/f"></form><div><template shadowrootmode="open"><input form="f" name="q" value="no"></template></div>`
+		require.Equal(t, "", submittedQuery(t, html))
+	})
+
+	t.Run("radio groups of distinct names", func(t *testing.T) {
+		html := `<form action="/f"><input type="radio" name="a" value="1" checked><input type="radio" name="b" value="2" checked><input type="radio" name="a" value="3" checked></form>`
+		require.Equal(t, "b=2&a=3", submittedQuery(t, html))
+	})
+}

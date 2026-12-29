@@ -1058,6 +1058,21 @@ func (set *formDataSet) encode() (string, string) {
 func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 	var controls []*goquery.Selection
 	seen := map[*html.Node]bool{}
+	// the checked radios of a group are told apart by tree, form and name: a
+	// radio in a template is a group of its own. The last one in tree order wins,
+	// disabled or not.
+	type radioGroup struct {
+		tree *html.Node
+		name string
+	}
+	lastChecked := map[radioGroup]*html.Node{}
+	radioKey := func(item *goquery.Selection) (radioGroup, bool) {
+		if _, checked := item.Attr("checked"); !checked {
+			return radioGroup{}, false
+		}
+		name, _ := item.Attr("name")
+		return radioGroup{tree: treeRoot(item.Nodes[0]), name: name}, name != ""
+	}
 	add := func(item *goquery.Selection) {
 		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
 			return
@@ -1071,7 +1086,7 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 				return
 			case "radio":
 				// a group submits one value: the last radio of it the page checks
-				if _, checked := item.Attr("checked"); checked && isShadowedRadio(doc, form, item) {
+				if key, ok := radioKey(item); ok && lastChecked[key] != item.Nodes[0] {
 					return
 				}
 			}
@@ -1084,62 +1099,39 @@ func formControlSelections(doc, form *goquery.Selection) []*goquery.Selection {
 		seen[item.Nodes[0]] = true
 		controls = append(controls, item)
 	}
+	var owned []*goquery.Selection
 	doc.Find("input, select, textarea").Each(func(_ int, item *goquery.Selection) {
 		if owner := formOwner(doc, item); owner != nil && owner.Nodes[0] == form.Nodes[0] {
-			add(item)
-		}
-	})
-	return controls
-}
-
-// crossesShadowRoot reports whether a declarative shadow root sits between the
-// control and the form that would own it: the form outside that root does not
-// own a control inside it.
-func crossesShadowRoot(item, form *goquery.Selection) bool {
-	for node := item.Nodes[0].Parent; node != nil; node = node.Parent {
-		if node == form.Nodes[0] {
-			return false
-		}
-		if node.Type == html.ElementNode && node.Data == "template" {
-			for _, attr := range node.Attr {
-				if attr.Key == "shadowrootmode" {
-					return true
+			owned = append(owned, item)
+			if item.Is("input") && utils.LowerASCII(item.AttrOr("type", "")) == "radio" {
+				if key, ok := radioKey(item); ok {
+					lastChecked[key] = item.Nodes[0]
 				}
 			}
 		}
+	})
+	for _, item := range owned {
+		add(item)
 	}
-	return false
+	return controls
 }
 
-// isShadowedRadio reports whether a later checked radio of the same group and
-// form carries the value, which is the one a browser submits.
-func isShadowedRadio(doc, form, item *goquery.Selection) bool {
-	name, ok := item.Attr("name")
-	if !ok || name == "" {
-		return false
+// treeRoot returns the nearest template that holds the node, or nil for the
+// main document: a template's contents, inert or a declarative shadow root, are
+// a tree of their own.
+func treeRoot(node *html.Node) *html.Node {
+	for parent := node.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && parent.Data == "template" {
+			return parent
+		}
 	}
-	shadowed, seenSelf := false, false
-	doc.Find("input").EachWithBreak(func(_ int, other *goquery.Selection) bool {
-		if other.Nodes[0] == item.Nodes[0] {
-			seenSelf = true
-			return true
-		}
-		if !seenSelf || utils.LowerASCII(other.AttrOr("type", "")) != "radio" {
-			return true
-		}
-		if otherName, _ := other.Attr("name"); otherName != name {
-			return true
-		}
-		if owner := formOwner(doc, other); owner == nil || owner.Nodes[0] != form.Nodes[0] {
-			return true
-		}
-		if _, checked := other.Attr("checked"); checked {
-			shadowed = true
-			return false
-		}
-		return true
-	})
-	return shadowed
+	return nil
+}
+
+// crossesShadowRoot reports whether the control and the form that would own it
+// sit in different trees: a form does not own a control of another tree.
+func crossesShadowRoot(item, form *goquery.Selection) bool {
+	return treeRoot(item.Nodes[0]) != treeRoot(form.Nodes[0])
 }
 
 // inInertTemplate reports whether a control sits inside a template that is
