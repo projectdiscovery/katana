@@ -1,7 +1,11 @@
 package navigation
 
 import (
+	"net"
 	"net/http"
+	"net/url"
+
+	"golang.org/x/net/idna"
 )
 
 // Depth is the depth of a navigation
@@ -81,7 +85,7 @@ func NewScriptNavigationRequestURL(path, source, tag, attribute string, resp *Re
 func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Response) *Request {
 	request := &Request{
 		Method:       http.MethodGet,
-		URL:          requestURL,
+		URL:          asciiHost(requestURL),
 		RootHostname: resp.RootHostname,
 		Depth:        resp.Depth,
 		Source:       source,
@@ -89,4 +93,42 @@ func newNavigationRequestURL(requestURL, source, tag, attribute string, resp *Re
 		Tag:          tag,
 	}
 	return request
+}
+
+// asciiHost returns rawURL with its host in the ASCII form a browser sends.
+// A host written in its own script is not a name the resolver can look up, and
+// the two spellings of one host are two hosts to the scope check and to the
+// dedupe, so a reference is turned into the single form the request is made
+// with. A URL that does not parse, or a host that is already ASCII, is left as
+// it is.
+func asciiHost(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return rawURL
+	}
+	host := parsed.Hostname()
+	if host == "" || isASCIIHost(host) {
+		return rawURL
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil || ascii == "" {
+		return rawURL
+	}
+	if port := parsed.Port(); port != "" {
+		parsed.Host = net.JoinHostPort(ascii, port)
+	} else {
+		parsed.Host = ascii
+	}
+	return parsed.String()
+}
+
+// isASCIIHost reports whether every byte of host is ASCII, which is the form
+// the resolver takes as it is written.
+func isASCIIHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
