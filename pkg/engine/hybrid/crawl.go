@@ -60,6 +60,9 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	// operations with fresh timeouts still respect external cancellation.
 	sessionPage := page.Context(s.Ctx)
 	timeout := common.PageMaxTimeout(c.Options.Options)
+	if c.pageTimeout != nil {
+		timeout = c.pageTimeout()
+	}
 	timeoutCtx, timeoutCancel := context.WithTimeout(s.Ctx, timeout)
 	defer timeoutCancel()
 	page = sessionPage.Context(timeoutCtx)

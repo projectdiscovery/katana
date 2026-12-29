@@ -549,19 +549,17 @@ func TestNavigateRequestKeepsExpiredTimeoutPending(t *testing.T) {
 
 	session, err := crawler.NewCrawlSessionWithURL("http://example.test/")
 	require.NoError(t, err)
+	defer session.CancelFunc()
 	session.Browser = crawler.browser
-	// An expired page timeout is what the request has to survive. -timeout no
-	// longer produces one: zero means the default timeout rather than a page
-	// context that expired before the navigation, so the session is stopped
-	// instead, which is the same already-expired context by the time the
-	// navigation starts.
-	session.Ctx, session.CancelFunc = context.WithCancel(session.Ctx)
-	session.CancelFunc()
-	t.Cleanup(session.Close)
+	// The page timeout expires before the navigation, which is the state the
+	// request has to survive. -timeout cannot produce it: zero means the default
+	// timeout now, and the smallest value the flag takes is one second.
+	crawler.pageTimeout = func() time.Duration { return 0 }
 
 	_, err = crawler.navigateRequest(session, &navigation.Request{Method: http.MethodGet, URL: "http://example.test/", Depth: 0})
 	var earlyErr *earlyNavigationError
-	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout must keep the request pending")
+	require.ErrorAs(t, err, &earlyErr, "an expired navigation timeout keeps the request pending")
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the page timeout is what expired")
 }
 
 func TestDoCancelsDuringBackoff(t *testing.T) {
