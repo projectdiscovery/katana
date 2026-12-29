@@ -21,18 +21,36 @@ func TestOrderedRunnerSlowEntryDoesNotHoldLaterOnesAndIsNotDropped(t *testing.T)
 		got = append(got, s)
 		mu.Unlock()
 	}
-	quick := func(s string) func() func() {
-		return func() func() { return func() { add(s) } }
-	}
+	// each later entry prepares only once the one before it has reported, so the
+	// three are ready in submission order whatever the scheduler does. A prepare
+	// that is still running holds its place until the bound, so an entry ready
+	// later than one submitted after it may legitimately be overtaken, which is
+	// the overtake the next test pins on its own.
+	aDone := make(chan struct{})
+	bDone := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(4)
 	o.submit(func() func() {
 		<-release
 		return func() { add("slow") }
 	}, runDirect, wg.Done)
-	o.submit(quick("a"), runDirect, wg.Done)
-	o.submit(quick("b"), runDirect, wg.Done)
-	o.submit(quick("c"), runDirect, wg.Done)
+	o.submit(func() func() {
+		return func() {
+			add("a")
+			close(aDone)
+		}
+	}, runDirect, wg.Done)
+	o.submit(func() func() {
+		<-aDone
+		return func() {
+			add("b")
+			close(bDone)
+		}
+	}, runDirect, wg.Done)
+	o.submit(func() func() {
+		<-bDone
+		return func() { add("c") }
+	}, runDirect, wg.Done)
 
 	require.Eventually(t, func() bool {
 		mu.Lock()
@@ -46,6 +64,39 @@ func TestOrderedRunnerSlowEntryDoesNotHoldLaterOnesAndIsNotDropped(t *testing.T)
 	close(release)
 	wg.Wait()
 	require.Equal(t, []string{"a", "b", "c", "slow"}, got)
+}
+
+// an entry whose prepare is still running holds its place only for the bound: a
+// later entry that has been ready for longer runs first, and the slow one runs
+// when it is ready and no callback is running
+func TestOrderedRunnerLetsALaterEntryOvertakeAfterTheBound(t *testing.T) {
+	o := &orderedRunner{bound: 20 * time.Millisecond}
+	var mu sync.Mutex
+	var got []string
+	add := func(s string) {
+		mu.Lock()
+		got = append(got, s)
+		mu.Unlock()
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	o.submit(func() func() {
+		// the prepare is still running well past the bound, as a body fetch is
+		time.Sleep(200 * time.Millisecond)
+		return func() { add("slow") }
+	}, runDirect, wg.Done)
+	o.submit(func() func() { return func() { add("quick") } }, runDirect, wg.Done)
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got) == 1 && got[0] == "quick"
+	}, time.Second, 5*time.Millisecond, "an entry ready past the bound must not wait for a prepare that is still running")
+
+	wg.Wait()
+	mu.Lock()
+	require.Equal(t, []string{"quick", "slow"}, got)
+	mu.Unlock()
 }
 
 func TestOrderedRunnerKeepsPauseOrderWhenAllReady(t *testing.T) {
