@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"log"
@@ -501,7 +502,25 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 			startURL = urlVal.Value.Str()
 		}
 
-		// 3. Poll for a different URL for up to URLPollTimeout.
+		// 3. Poll for a different URL for up to URLPollTimeout, while the
+		// page's own quiet window is watched at the same time. A click that
+		// navigates nothing - the common case in a crawl, where most elements
+		// are tried before one moves the page - used to spend the whole poll
+		// and then the idle and stability windows again, which is the largest
+		// single cost of a headless crawl and of this test suite.
+		// The wait can outlive this call when the URL changes, and crawlFn
+		// hands the page back to the pool as soon as it returns, so the wait
+		// runs on a page of its own that the deferred stop cancels instead of
+		// reading b.Page. The result travels on a buffered channel: the wait
+		// ends within 2*DOMStableWait, so a reader that comes after the poll
+		// costs nothing, and one that never comes does not hold the goroutine.
+		quiet, stop := b.WithCancel()
+		defer stop()
+		settled := make(chan error, 1)
+		go func() {
+			settled <- waitNewStable(quiet, opts.DOMStableWait)
+		}()
+
 		urlChanged := false
 		if startURL != "" {
 			pollCount := int(opts.URLPollTimeout / opts.URLPollInterval)
@@ -521,9 +540,24 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 			return nil
 		}
 
-		// 4b. URL didn't change – fall back to broader heuristics.
-		_ = chained.WaitIdle(opts.IdleWait)
-		_ = b.WaitNewStable(opts.DOMStableWait)
+		// 4b. The URL did not change: the page is settled once its quiet
+		// window passed, which the wait above has been watching all along.
+		// The window may have passed before the poll ended, and the page may
+		// have moved since, so the quiet is confirmed over a shorter window
+		// before the wait is cut short.
+		// A nil error is a page that went quiet, not merely one that finished
+		// loading: the load wait returns at once on a page that already
+		// loaded, and the DOM wait is what reports a page that never settled.
+		if err := <-settled; err == nil {
+			if err := waitNewStable(quiet, opts.DOMStableWait/2); err == nil {
+				return nil
+			}
+		}
+
+		// the page was still moving when the poll ended, so its quiet window
+		// is waited for here
+		_ = fallbackIdleWait(chained, opts.IdleWait)
+		_ = fallbackStableWait(quiet, opts.DOMStableWait)
 
 		return nil
 	}
@@ -540,30 +574,47 @@ func (b *BrowserPage) WaitPageLoadHeuristicsFallback() error {
 	return nil
 }
 
+// fallbackIdleWait and fallbackStableWait are the two waits a page that never
+// settled goes through, in that order. They are variables so a test can record
+// that they ran and in which order: the two of them together take longer than
+// the quiet page does, so elapsed time alone cannot tell a page that took the
+// fallback from one that took the early return.
+var (
+	fallbackIdleWait   = func(page *rod.Page, d time.Duration) error { return page.WaitIdle(d) }
+	fallbackStableWait = func(page *rod.Page, d time.Duration) error { return waitNewStable(page, d) }
+)
+
 // WaitStable waits until the page is stable for d duration.
 func (p *BrowserPage) WaitNewStable(d time.Duration) error {
+	return waitNewStable(p.Page, d)
+}
+
+// waitNewStable waits on page until it is quiet for d. A nil result means the
+// page went quiet, which the load wait alone cannot tell: it returns at once on
+// a page that already loaded, so a DOM that never settled would otherwise read
+// as a quiet page.
+func waitNewStable(page *rod.Page, d time.Duration) error {
 	// Enforce an upper-bound on how long we will wait for the page to become
 	// stable. We simply reuse the heuristic window (d) and give the combined
 	// operation 2× that duration. This guarantees that callers will be
 	// released after a finite time instead of blocking forever when a page
 	// keeps a long-lived connection open (analytics beacons, WebSockets, etc.).
 
-	chained := p.Timeout(2 * d)
+	chained := page.Timeout(2 * d)
 
-	var err error
-	setErr := sync.Once{}
-
+	var loadErr, domErr error
+	// the request-idle wait is best effort: a page with a beacon or a live
+	// connection never reaches it, and that must not report a page whose DOM
+	// did go quiet as an unsettled one
 	rodutils.All(func() {
-		e := chained.WaitLoad()
-		setErr.Do(func() { err = e })
+		loadErr = chained.WaitLoad()
 	}, func() {
 		chained.WaitRequestIdle(d, nil, []string{}, nil)()
 	}, func() {
-		e := chained.WaitDOMStable(d, 0)
-		setErr.Do(func() { err = e })
+		domErr = chained.WaitDOMStable(d, 0)
 	})()
 
-	return err
+	return stderrors.Join(loadErr, domErr)
 }
 
 func (l *Launcher) createBrowserPageFunc() (*BrowserPage, error) {
