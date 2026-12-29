@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/types"
+	"github.com/projectdiscovery/rod"
 )
 
 const (
@@ -271,6 +272,16 @@ func (b *BrowserPage) FindNavigations() ([]*types.Action, error) {
 			continue
 		}
 		unique[hash] = struct{}{}
+		if link.ShadowRoot {
+			// an XPath cannot address an element inside a shadow root, so the
+			// page it points at is loaded by URL instead of clicked; the
+			// destination is the same one the click would reach
+			navigations = append(navigations, &types.Action{
+				Type:  types.ActionTypeLoadURL,
+				Input: resolvedHref,
+			})
+			continue
+		}
 		navigations = append(navigations, &types.Action{
 			Type:    types.ActionTypeLeftClick,
 			Element: link,
@@ -397,6 +408,53 @@ func (b *BrowserPage) GetAllElements(selector string) ([]*types.HTMLElement, err
 		return nil, err
 	}
 	return elements, nil
+}
+
+// ElementByShadowPath resolves an element inside an open shadow root through
+// the path the collector recorded. An XPath from the document cannot reach it,
+// so the page resolves the path and rod hands back the element.
+func (b *BrowserPage) ElementByShadowPath(path string) (*rod.Element, error) {
+	if path == "" {
+		return nil, errors.New("empty shadow path")
+	}
+	return b.ElementByJS(&rod.EvalOptions{
+		JS: `() => window._resolveShadowPath(` + strconv.Quote(path) + `)`,
+	})
+}
+
+// ElementDataByShadowPath returns the live data of the element a shadow path
+// names, the shadow counterpart of GetElementFromXpath.
+func (b *BrowserPage) ElementDataByShadowPath(path string) (*types.HTMLElement, error) {
+	if path == "" {
+		return nil, errors.New("empty shadow path")
+	}
+	object, err := b.Eval(`() => window._elementDataFromElement(window._resolveShadowPath(` + strconv.Quote(path) + `))`)
+	if err != nil {
+		return nil, err
+	}
+
+	element := &types.HTMLElement{}
+	if err := object.Value.Unmarshal(element); err != nil {
+		return nil, err
+	}
+	return element, nil
+}
+
+// ClickShadowPath clicks the element a shadow path names. An element inside a
+// shadow root has no XPath from the document, so the click runs in the page
+// against the path the collector recorded.
+func (b *BrowserPage) ClickShadowPath(path string) error {
+	if path == "" {
+		return errors.New("empty shadow path")
+	}
+	clicked, err := b.Eval(`() => window.clickShadowPath(` + strconv.Quote(path) + `)`)
+	if err != nil {
+		return err
+	}
+	if clicked == nil || !clicked.Value.Bool() {
+		return errors.New("no element at the shadow path")
+	}
+	return nil
 }
 
 func (b *BrowserPage) GetInteractiveElements(selector, exclude string) ([]*types.HTMLElement, error) {

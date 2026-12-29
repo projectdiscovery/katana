@@ -145,6 +145,12 @@ type HTMLElement struct {
 	XPath       string            `json:"xpath,omitempty"`
 	TextContent string            `json:"textContent,omitempty"`
 	MD5Hash     string            `json:"md5Hash,omitempty"`
+	// ShadowRoot marks an element found inside an open shadow root, which an
+	// XPath cannot reach from the document
+	ShadowRoot bool `json:"shadowRoot,omitempty"`
+	// ShadowPath is the way back to a shadow element: the XPath of each host
+	// inside its own root, then the element's own
+	ShadowPath string `json:"shadowPath,omitempty"`
 }
 
 func (e *HTMLElement) String() string {
@@ -205,6 +211,12 @@ type HTMLForm struct {
 	Elements    []*HTMLElement    `json:"elements,omitempty"`
 	CSSSelector string            `json:"cssSelector,omitempty"`
 	XPath       string            `json:"xpath,omitempty"`
+	// ShadowRoot marks a form found inside an open shadow root, which an XPath
+	// from the document cannot reach.
+	ShadowRoot bool `json:"shadowRoot,omitempty"`
+	// ShadowPath is the way back to that form: the XPath of each host on the
+	// way in, and the child index chain inside each root.
+	ShadowPath string `json:"shadowPath,omitempty"`
 }
 
 func (f *HTMLForm) Hash() string {
@@ -226,6 +238,11 @@ func (f *HTMLForm) Hash() string {
 		parts = append(parts, fmt.Sprintf("%s:%s", k, f.Attributes[k]))
 	}
 	parts = append(parts, fmt.Sprintf("action:%s", f.Action), fmt.Sprintf("method:%s", f.Method))
+	if f.ShadowPath != "" {
+		// two component instances can hold forms of the same shape, and the
+		// path is what tells them apart
+		parts = append(parts, "shadow:"+f.ShadowPath)
+	}
 
 	// Include hashes of form elements
 	for _, element := range f.Elements {

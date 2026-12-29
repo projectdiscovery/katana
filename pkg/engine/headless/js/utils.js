@@ -27,23 +27,142 @@
         textContent: el.textContent.trim(),
         xpath: window.getXPath(el),
         cssSelector: window.getCssPath(el),
+        // an element inside a shadow root is not reachable from the document,
+        // so the caller has to tell it apart from one the page holds
+        shadowRoot: !!(el.getRootNode && el.getRootNode() !== document),
+        shadowPath: (el.getRootNode && el.getRootNode() !== document) ? window.getShadowPath(el) : '',
+
       };
     };
-  
+
+    // _childIndexChain returns the position of an element inside its root, as
+    // the index of each of its ancestors among that parent's children.
+    window._childIndexChain = function (root, el) {
+      const chain = [];
+      let node = el;
+      while (node && node.parentNode && node !== root) {
+        const parent = node.parentNode;
+        let index = 0;
+        for (const child of parent.children) {
+          if (child === node) {
+            break;
+          }
+          index++;
+        }
+        chain.unshift(index);
+        node = parent;
+      }
+      return chain.join(',');
+    };
+
+    // getShadowPath returns the way back to an element inside a shadow root.
+    // XPath does not reach into a shadow root, so a level is either the XPath
+    // of a host in the document or the index chain of an element in the root
+    // above it, and the steps alternate down to the element.
+    window.getShadowPath = function (el) {
+      const steps = [];
+      let node = el;
+      while (node) {
+        const root = node.getRootNode ? node.getRootNode() : null;
+        if (!root || root.nodeType === Node.DOCUMENT_NODE) {
+          steps.unshift('x:' + window.getXPath(node));
+          break;
+        }
+        steps.unshift('i:' + window._childIndexChain(root, node));
+        node = root.host;
+      }
+      return steps.join('\u0001');
+    };
+
+    // _resolveShadowPath walks a shadow path from the document, entering each
+    // open root on the way.
+    window._resolveShadowPath = function (path) {
+      const steps = String(path).split('\u0001');
+      let root = document;
+      let el = null;
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.startsWith('x:')) {
+          el = document
+            .evaluate(step.slice(2), document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null)
+            .singleNodeValue;
+        } else {
+          el = root;
+          for (const part of step.slice(2).split(',')) {
+            if (part === '') {
+              continue;
+            }
+            el = el && el.children ? el.children[Number(part)] : null;
+            if (!el) {
+              return null;
+            }
+          }
+        }
+        if (!el) {
+          return null;
+        }
+        if (i < steps.length - 1) {
+          if (!el.shadowRoot) {
+            return null;
+          }
+          root = el.shadowRoot;
+        }
+      }
+      return el;
+    };
+
+    // clickShadowPath clicks the element a shadow path names, which an XPath
+    // from the document cannot reach.
+    window.clickShadowPath = function (path) {
+      const el = window._resolveShadowPath(path);
+      if (!el) {
+        return false;
+      }
+      el.click();
+      return true;
+    };
+
     // getAllElements returns all the elements for a query
     // selector on the page
+    // _closestAcrossShadowRoots is closest() that keeps looking past a shadow
+    // boundary, where closest() stops: an excluded ancestor of a host excludes
+    // the control inside its root too.
+    window._closestAcrossShadowRoots = function (el, selector) {
+      for (let node = el; node; ) {
+        const hit = node.closest && node.closest(selector);
+        if (hit) return hit;
+        const root = node.getRootNode ? node.getRootNode() : null;
+        node = root && root.host ? root.host : null;
+      }
+      return null;
+    };
+
+    // _queryWithShadowRoots returns the elements a selector matches in the
+    // document and in every open shadow root below it, so a page built out of
+    // components offers its links, controls and forms like any other. A closed
+    // root stays out of reach, as it is for the page's own scripts.
+    window._queryWithShadowRoots = function (root, selector, found) {
+      for (const el of root.querySelectorAll(selector)) {
+        found.push(el);
+      }
+      for (const host of root.querySelectorAll('*')) {
+        if (host.shadowRoot) {
+          window._queryWithShadowRoots(host.shadowRoot, selector, found);
+        }
+      }
+      return found;
+    };
+
     window.getAllElements = function (selector) {
       try {
-        const nodes = document.querySelectorAll(selector);
-        return Array.from(nodes).map((el) => _elementDataFromElement(el));
+        return window._queryWithShadowRoots(document, selector, []).map((el) => _elementDataFromElement(el));
       } catch (_) {
         return [];
       }
     };
 
     window.getInteractiveElements = function (selector, exclude) {
-      const nodes = document.querySelectorAll(selector);
-      return Array.from(nodes)
+      return window._queryWithShadowRoots(document, selector, [])
         .filter((el) => !exclude || !el.closest(exclude))
         .map((el) => _elementDataFromElement(el));
     };
@@ -117,24 +236,31 @@
     // getAllForms returns all the forms on the page
     // along with their elements
     window.getAllForms = function () {
-      const forms = document.querySelectorAll("form");
-      const pseudoForms = document.querySelectorAll("div.form");
-
-      const allForms = [...forms, ...pseudoForms];
-      return Array.from(allForms).map((form) => ({
-        tagName: form.tagName,
-        id: form.getAttribute('id') || '',
-        classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
-        attributes: window.getElementAttributes(form),
-        outerHTML: form.outerHTML,
-        action: formProperty(form, 'action') ? String(formProperty(form, 'action')) : '',
-        method: formProperty(form, 'method'),
-        xpath: window.getXPath(form),
-        cssSelector: window.getCssPath(form),
-        elements: form.elements ? 
-          Array.from(form.elements).map((el) => _elementDataFromElement(el)) :
-          Array.from(form.querySelectorAll('input, select, textarea, button')).map((el) => _elementDataFromElement(el))
-      }));
+      // a component page keeps its form inside a shadow root, where a document
+      // query never finds it
+      const allForms = window._queryWithShadowRoots(document, "form, div.form", []);
+      return allForms.map((form) => {
+        // a form can carry a control named getRootNode, which shadows the
+        // method on the form object and throws when it is called through the
+        // form; the prototype's own answers for every form
+        const root = Node.prototype.getRootNode.call(form);
+        return {
+          tagName: form.tagName,
+          id: form.getAttribute('id') || '',
+          classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
+          attributes: window.getElementAttributes(form),
+          outerHTML: form.outerHTML,
+          action: formProperty(form, 'action') ? String(formProperty(form, 'action')) : '',
+          method: formProperty(form, 'method'),
+          xpath: window.getXPath(form),
+          cssSelector: window.getCssPath(form),
+          shadowRoot: root !== document,
+          shadowPath: root !== document ? window.getShadowPath(form) : '',
+          elements: form.elements ?
+            Array.from(form.elements).map((el) => _elementDataFromElement(el)) :
+            Array.from(form.querySelectorAll('input, select, textarea, button')).map((el) => _elementDataFromElement(el))
+        };
+      });
     };
   
     // Copyright (C) Chrome Authors
