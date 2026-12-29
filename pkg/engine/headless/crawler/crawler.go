@@ -68,7 +68,13 @@ type Options struct {
 	PageMaxTimeout     time.Duration
 	// Retries is how many times a page load that fails at the transport level is
 	// tried again, from -retry. Zero retries the load once, as before.
-	Retries             int
+	Retries int
+	// TakeRateLimits waits for the scan's rate limits before a page load, from
+	// -rl, -rlm and the per-host limit. The standard and hybrid engines take
+	// them; the pure headless engine never did, so a browser crawl ran at full
+	// speed whatever -rl said. Nil means no limit, which is what a library
+	// caller that sets none gets.
+	TakeRateLimits      func(host string)
 	NoSandbox           bool
 	NoIncognito         bool
 	ShowBrowser         bool
@@ -848,9 +854,55 @@ func (c *Crawler) dispatchCrawlAction(ctx context.Context, action *types.Action,
 // -retry must not repeat a slow page operation after its deadline or a caller
 // cancellation, and it must not retry application-level navigation failures.
 func (c *Crawler) navigateWithRetries(ctx context.Context, page *browser.BrowserPage, url string) error {
+	if !c.takeRateLimits(ctx, url) {
+		return ctx.Err()
+	}
+
 	return c.navigateWithRetriesFunc(ctx, page.GetContext(), url, func() error {
 		return page.Timeout(c.options.PageMaxTimeout).Navigate(url)
 	})
+}
+
+// takeRateLimits waits for the scan's rate limits before a page load, and
+// reports false when the crawl stopped while it waited. The wait runs on its own
+// goroutine so a limiter that is still holding a token cannot outlive the crawl:
+// the goroutine is bounded by the limiter's own Stop, which the scan's options
+// close.
+func (c *Crawler) takeRateLimits(ctx context.Context, url string) bool {
+	if c.options.TakeRateLimits == nil {
+		return true
+	}
+	if ctx == nil {
+		c.options.TakeRateLimits(requestHost(url))
+
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+
+	taken := make(chan struct{})
+	go func() {
+		c.options.TakeRateLimits(requestHost(url))
+		close(taken)
+	}()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-taken:
+		return true
+	}
+}
+
+// requestHost returns the host a rate limit is taken for, without the port so
+// that the same host on another port shares its budget.
+func requestHost(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return rawURL
+	}
+
+	return parsed.Host
 }
 
 func (c *Crawler) navigateWithRetriesFunc(ctx, pageCtx context.Context, url string, navigate func() error) error {
