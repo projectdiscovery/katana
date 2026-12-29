@@ -16,7 +16,7 @@ func ParseHostHeaders(values []string) (HostHeaders, error) {
 	for i, value := range values {
 		host, header, ok := strings.Cut(value, "=")
 		name, headerValue, okHeader := strings.Cut(header, ":")
-		host = strings.ToLower(strings.TrimSpace(host))
+		host = canonicalHostName(strings.TrimSpace(host))
 		name = strings.TrimSpace(name)
 		if !ok || !okHeader || host == "" || name == "" || strings.ContainsAny(host, "/:") {
 			// the entry is not echoed: it may carry a credential
@@ -38,6 +38,15 @@ func ParseHostHeaders(values []string) (HostHeaders, error) {
 	return hostHeaders, nil
 }
 
+// canonicalHostName is the name a -host-header entry is kept and looked up
+// under. A host name is case insensitive, and a name written as an absolute one
+// carries a trailing dot: the same target reached that way has to get the
+// headers its entry was written for, or an authenticated crawl silently loses
+// its session on those pages.
+func canonicalHostName(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+}
+
 // For returns the headers for rawURL's hostname, or nil.
 func (h HostHeaders) For(rawURL string) map[string]string {
 	if len(h) == 0 {
@@ -47,7 +56,7 @@ func (h HostHeaders) For(rawURL string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	return h[strings.ToLower(u.Hostname())]
+	return h[canonicalHostName(u.Hostname())]
 }
 
 // MergeHeaderValue returns the value to send for name when added is set on
