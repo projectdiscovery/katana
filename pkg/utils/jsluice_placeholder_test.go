@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/jsluice"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,20 +18,20 @@ func TestJsluicePlaceholderIsNotFetched(t *testing.T) {
 	t.Run("a concatenated path keeps its prefix", func(t *testing.T) {
 		endpoints := ExtractJsluiceEndpoints(`fetch("/api/items/" + id);`)
 		require.Contains(t, endpointsOnly(endpoints), "/api/items/")
-		require.NotContains(t, strings.Join(endpointsOnly(endpoints), " "), ExpressionPlaceholder)
+		require.NotContains(t, strings.Join(endpointsOnly(endpoints), " "), jsluice.ExpressionPlaceholder)
 	})
 
 	t.Run("a query value keeps the rest of the query", func(t *testing.T) {
 		endpoints := ExtractJsluiceEndpoints(`fetch("/login?redirect=" + url + "&method=oauth");`)
 		got := endpointsOnly(endpoints)
 		require.Contains(t, got, "/login?method=oauth")
-		require.NotContains(t, strings.Join(got, " "), ExpressionPlaceholder)
+		require.NotContains(t, strings.Join(got, " "), jsluice.ExpressionPlaceholder)
 	})
 
 	t.Run("a bare expression is dropped", func(t *testing.T) {
 		endpoints := ExtractJsluiceEndpoints(`fetch(someVariable);`)
 		for _, endpoint := range endpointsOnly(endpoints) {
-			require.NotEqual(t, ExpressionPlaceholder, strings.Trim(endpoint, "/"), "a bare placeholder is not a URL")
+			require.NotEqual(t, jsluice.ExpressionPlaceholder, strings.Trim(endpoint, "/"), "a bare placeholder is not a URL")
 		}
 	})
 
@@ -50,6 +51,8 @@ func TestResolvableJsluiceEndpoint(t *testing.T) {
 		wantOK   bool
 	}{
 		{name: "no marker", endpoint: "/api/list", want: "/api/list", wantOK: true},
+		{name: "a name that begins with the marker", endpoint: "/api/EXPRESS/rates", want: "/api/EXPRESS/rates", wantOK: true},
+		{name: "a name that ends with the marker", endpoint: "/api/myEXPR", want: "/api/myEXPR", wantOK: true},
 		{name: "marker as a path segment", endpoint: "/api/items/EXPR", want: "/api/items/", wantOK: true},
 		{name: "marker inside a path segment", endpoint: "/api/items/EXPR.json", want: "/api/items/", wantOK: true},
 		{name: "absolute url with a marker segment", endpoint: "https://example.com/api/EXPR/x", want: "https://example.com/api/", wantOK: true},

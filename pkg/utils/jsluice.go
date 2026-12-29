@@ -66,11 +66,37 @@ func ExtractJsluiceEndpoints(data string) []JSLuiceEndpoint {
 	return endpoints
 }
 
-// ExpressionPlaceholder is the marker jsluice leaves where a JavaScript
-// expression it could not resolve stood in a URL, as in "/api/items/EXPR" for
-// fetch("/api/items/" + id). It is read from jsluice rather than written out
-// here, so a change there is followed.
-var ExpressionPlaceholder = jsluice.ExpressionPlaceholder
+// carriesPlaceholder reports whether value holds the marker jsluice leaves for
+// an expression, as a token of its own. A name that merely begins with the
+// marker is a name the page really has: "/api/items/EXPR" carries it, and
+// "/api/EXPRESS/rates" does not, so a URL of the second kind is crawled as the
+// script wrote it.
+func carriesPlaceholder(value string) bool {
+	marker := jsluice.ExpressionPlaceholder
+	for offset := 0; offset <= len(value)-len(marker); {
+		index := strings.Index(value[offset:], marker)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(marker)
+		if (start == 0 || !isNameByte(value[start-1])) && (end == len(value) || !isNameByte(value[end])) {
+			return true
+		}
+		offset = end
+	}
+	return false
+}
+
+// isNameByte reports whether b can be part of a path segment, a parameter name
+// or a value, which makes the marker that ends before it part of a longer name.
+func isNameByte(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	}
+	return b == '_' || b == '-'
+}
 
 // resolvableJsluiceEndpoint turns an endpoint jsluice reported into one a page
 // can serve, and reports false when nothing of the kind is left.
@@ -81,7 +107,7 @@ var ExpressionPlaceholder = jsluice.ExpressionPlaceholder
 // placeholder, so a path keeps the segments ahead of the one carrying it and a
 // query or fragment keeps the parameters that do not carry it.
 func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
-	if !strings.Contains(endpoint, ExpressionPlaceholder) {
+	if !carriesPlaceholder(endpoint) {
 		return endpoint, true
 	}
 	parsed, err := url.Parse(endpoint)
@@ -93,7 +119,7 @@ func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
 	trimmed := false
 	kept := make([]string, 0, 4)
 	for _, segment := range strings.Split(parsed.Path, "/") {
-		if strings.Contains(segment, ExpressionPlaceholder) {
+		if carriesPlaceholder(segment) {
 			trimmed = true
 			break
 		}
@@ -119,14 +145,14 @@ func resolvableJsluiceEndpoint(endpoint string) (string, bool) {
 	if parsed.RawQuery != "" {
 		parameters := make([]string, 0, 4)
 		for _, parameter := range strings.Split(parsed.RawQuery, "&") {
-			if strings.Contains(parameter, ExpressionPlaceholder) {
+			if carriesPlaceholder(parameter) {
 				continue
 			}
 			parameters = append(parameters, parameter)
 		}
 		parsed.RawQuery = strings.Join(parameters, "&")
 	}
-	if strings.Contains(parsed.Fragment, ExpressionPlaceholder) {
+	if carriesPlaceholder(parsed.Fragment) {
 		parsed.Fragment = ""
 	}
 	return parsed.String(), true
