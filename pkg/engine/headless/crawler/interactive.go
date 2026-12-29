@@ -387,7 +387,10 @@ func (e *interactiveExplorer) destructive(item *types.HTMLElement) bool {
 	if item.ShadowRoot {
 		// an element inside an open shadow root has no XPath from the
 		// document, so the page resolves the path the collector recorded
-		el, err = e.page.Context(e.ctx).ElementByJS(&rod.EvalOptions{
+		// the same deadline as the document branch: a path that no longer
+		// resolves is a null lookup, and rod retries one until its own
+		// timeout, which is not the crawl's
+		el, err = e.page.Context(e.ctx).Timeout(e.crawler.options.PageMaxTimeout).ElementByJS(&rod.EvalOptions{
 			JS: `() => window._resolveShadowPath(` + strconv.Quote(item.ShadowPath) + `)`,
 		})
 	} else {
