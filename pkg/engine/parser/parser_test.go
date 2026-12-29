@@ -1628,6 +1628,13 @@ func TestTemplateContentsAreInert(t *testing.T) {
 		require.Equal(t, []string{"https://security-crawl-maze.app/f?s=1"}, urls)
 	})
 
+	t.Run("a template with an invalid shadowrootmode stays inert", func(t *testing.T) {
+		// only "open" and "closed" make a declarative shadow root; any other
+		// value leaves the contents in the template
+		urls := run(`<div><template shadowrootmode="invalid"><form id="i" action="/g"><input name="v" value="1"></form></template></div>`)
+		require.Empty(t, urls, "the browser builds no shadow root for an invalid mode, so the form stays inert")
+	})
+
 	t.Run("a form in a declarative shadow root is still submitted", func(t *testing.T) {
 		urls := run(`<div><template shadowrootmode="open"><form id="h" action="/d"><input name="z" value="3"></form></template></div>`)
 		require.Equal(t, []string{"https://security-crawl-maze.app/d?z=3"}, urls, "a declarative shadow root is built by the browser, so its form is real")

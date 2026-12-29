@@ -1095,7 +1095,10 @@ func inInertTemplate(item *goquery.Selection) bool {
 		if node := template.Get(0); node != nil && node.Namespace != "" {
 			return true
 		}
-		if _, ok := template.Attr("shadowrootmode"); ok {
+		// only "open" and "closed" make a declarative shadow root; any other
+		// value leaves the contents in the template, where they stay inert
+		if mode, ok := template.Attr("shadowrootmode"); ok &&
+			(strings.EqualFold(mode, "open") || strings.EqualFold(mode, "closed")) {
 			return true
 		}
 		inert = true
