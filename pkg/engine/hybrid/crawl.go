@@ -111,6 +111,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		mainFrameID = tree.FrameTree.Frame.ID
 	}
 	var blockedDoc atomic.Pointer[navigation.Response]
+	// landedDoc is the main-frame document the browser ended up on when the
+	// requested URL redirected: the response recorded for the requested URL is
+	// the hop, whose status is the redirect's and whose body is empty.
+	var landedDoc atomic.Pointer[navigation.Response]
 	// oosRedirect holds the in-scope main-document redirect whose target is
 	// out of scope: the browser is handed an empty document instead, so the
 	// external host is never requested and the redirect itself is the result
@@ -363,6 +367,10 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		if isBlockedDoc {
 			blockedDoc.Store(resp)
 		}
+		if e.ResourceType == proto.NetworkResourceTypeDocument && e.FrameID == mainFrameID &&
+			!matchOriginalURL && !resp.IsRedirect() {
+			landedDoc.Store(resp)
+		}
 
 		// Rejected main docs still record response metadata so the crawl does
 		// not end with "hybrid: response is nil"; only parse/enqueue is suppressed.
@@ -372,12 +380,18 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		}
 
 		if parse && !c.StopForBlock(httpresp, e.Request.URL) {
-			navigationRequests := c.Options.Parser.ParseResponse(resp)
-			if !matchOriginalURL {
-				// the main document is observed once the visit is over
-				c.ObserveDiscoveries(s, navigationRequests)
+			// The plan decides what this main document leaves the crawl: nothing
+			// when the verdict skipped it, and only the ?wsdl probe when it is a
+			// classified service answer whose body is an error template.
+			skipParse, wsdlOnly := c.PageParsePlan(request, resp, c.PageVerdict(request, resp))
+			if !skipParse || wsdlOnly {
+				navigationRequests := keepPageRequests(c.Options.Parser.ParseResponse(resp), resp, request.URL, wsdlOnly)
+				if !matchOriginalURL {
+					// the main document is observed once the visit is over
+					c.ObserveDiscoveries(s, navigationRequests)
+				}
+				enqueue(navigationRequests...)
 			}
-			enqueue(navigationRequests...)
 		}
 
 		// A redirect is not followed when redirects are disabled. Abort it: a
@@ -675,6 +689,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 	response.Resp.Request.URL = parsed.URL
 
+	// The document the browser landed on is the one that was served. The status
+	// is kept beside the recorded one rather than over it: the response for the
+	// requested URL is the redirect, and that is what the crawl reports.
+	if landed := landedDoc.Load(); landed != nil {
+		response.DocumentStatus = landed.StatusCode
+	}
+
 	// Create a copy of interpolated shadow DOM elements and parse them separately
 	if domResult != nil && domResult.Root != nil {
 		// Traverse twice. The escaped markup goes to the goquery reader so an
@@ -689,19 +710,31 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		responseCopy := *response
 		responseCopy.Body = bodyBuilder.String()
 
+		// The shadow DOM is part of the document the browser rendered, so the
+		// verdict is taken on that document: the intercepted body is the source
+		// the page was served as, and a page a script built says nothing about
+		// what is on it from there. The synthesized body is a fragment and no
+		// longer carries the title, so the rendered document is what is read.
+		rendered := *response
+		rendered.Body = body
+		shadowVerdict := c.PageVerdict(request, &rendered)
+		shadowSkip, _ := c.PageParsePlan(request, &rendered, shadowVerdict)
+
 		responseCopy.Reader, _ = goquery.NewDocumentFromReader(strings.NewReader(htmlBuilder.String()))
-		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) {
+		if responseCopy.Reader != nil && !c.StopForBlock(response.Resp, request.URL) && !shadowSkip {
 			navigationRequests := c.Options.Parser.ParseResponse(&responseCopy)
 			enqueue(navigationRequests...)
 		}
 	}
 
-	response.Body = body
+	// The rendered body is classified again before its result is written, so a
+	// sign-in wall flag from the intercepted body must not hide its forms.
+	setRenderedBody(response, body)
 	response.BodyIsUTF8 = true
 	if response.Reader != nil {
 		response.Reader.Url, _ = url.Parse(request.URL)
 		if c.Options.Options.FormExtraction {
-			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+			extractPageForms(response)
 		}
 	}
 
@@ -1574,4 +1607,38 @@ func headerValue(headers []*proto.FetchHeaderEntry, name string) string {
 		}
 	}
 	return ""
+}
+
+// setRenderedBody replaces the intercepted body with the browser's rendered
+// HTML and clears a sign-in wall flag set from the intercepted body. The
+// rendered document is classified again before its result is written.
+func setRenderedBody(response *navigation.Response, body string) {
+	response.Body = body
+	response.SkipForms = false
+}
+
+// extractPageForms adds the forms of the rendered document to response, unless
+// the page plan marked it as a sign-in wall whose form is not written out.
+func extractPageForms(response *navigation.Response) {
+	if response.SkipForms {
+		return
+	}
+	response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+}
+
+// keepPageRequests narrows what a main document hands the crawl. A classified
+// .asmx or .svc answer whose body is an error template leaves only its ?wsdl
+// probe: the probe is built from the URL the response came from, while the
+// links the error template carries are not the site's.
+func keepPageRequests(requests []*navigation.Request, resp *navigation.Response, requestedURL string, wsdlOnly bool) []*navigation.Request {
+	if !wsdlOnly {
+		return requests
+	}
+	// The probe is built from the URL the response came from, which is the URL
+	// after any redirect the client followed, not the URL that was asked for.
+	source := requestedURL
+	if resp != nil && resp.Resp != nil && resp.Resp.Request != nil && resp.Resp.Request.URL != nil {
+		source = resp.Resp.Request.URL.String()
+	}
+	return common.WsdlProbes(requests, source)
 }

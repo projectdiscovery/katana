@@ -41,12 +41,17 @@ type Response struct {
 	Charset string `json:"-"`
 	// BodyIsUTF8 is set when Body is the browser's serialized DOM, which is
 	// UTF-8 under any charset the response header or a meta element declares.
-	BodyIsUTF8         bool           `json:"-"`
-	ContentLength      int64          `json:"content_length,omitempty"`
-	RootHostname       string         `json:"-"`
-	Technologies       []string       `json:"technologies,omitempty"`
-	Raw                string         `json:"raw,omitempty"`
-	Forms              []Form         `json:"forms,omitempty"`
+	BodyIsUTF8    bool     `json:"-"`
+	ContentLength int64    `json:"content_length,omitempty"`
+	RootHostname  string   `json:"-"`
+	Technologies  []string `json:"technologies,omitempty"`
+	Raw           string   `json:"raw,omitempty"`
+	Forms         []Form   `json:"forms,omitempty"`
+	SkipForms     bool     `json:"-"`
+	// DocumentStatus is the status of the document the browser landed on, when
+	// the recorded response is the redirect that led to it. The classifier
+	// reads this one; the reported status stays the redirect's.
+	DocumentStatus     int            `json:"-"`
 	XhrRequests        []Request      `json:"xhr_requests,omitempty"`
 	StoredResponsePath string         `json:"stored_response_path,omitempty"`
 	KnowledgeBase      map[string]any `json:"knowledgebase,omitempty"`

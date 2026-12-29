@@ -134,6 +134,19 @@ func validateOptions(options *types.Options) error {
 		}
 	}
 
+	// -pcl is read by the standard and hybrid engines. The pure headless engine
+	// parses what the browser rendered without classifying it, so the flag
+	// would be accepted and change nothing. Checked here, after -al and -rf,
+	// which switch the pure headless engine on themselves: refusing -hl but
+	// letting -al or -rf through would leave the same flag silently ignored.
+	if options.PageClassify {
+		if options.Headless {
+			return errkit.New("flags -hl (headless), -al (auto-login) and -rf (recorded-flow) run the headless engine, which does not classify responses, so they cannot be combined with -pcl (page-classify)")
+		}
+		if options.ChromeWSUrl != "" {
+			return errkit.New("flags -cwu (chrome-ws-url) and -pcl (page-classify) are mutually exclusive: -cwu forces the pure headless engine, which does not classify responses")
+		}
+	}
 	// Checked after -al and -rf, which enable pure headless mode themselves.
 	if options.MaxScrollSteps > 0 && !options.Headless && options.ChromeWSUrl == "" {
 		return errkit.New("headless (-hl) mode is required if -max-scroll-steps is set")
