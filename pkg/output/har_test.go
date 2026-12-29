@@ -880,3 +880,32 @@ func TestHAREntryAnswersWithTheFirstRequestToThatURL(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, entries[0].Response.Status, "the answer to the first request")
 	require.Equal(t, "/start", entries[0].Response.RedirectURL)
 }
+
+// The seed is recorded as it was typed, and Go escapes it on the request it
+// sends, so the hop is matched on the serialized form: a raw unicode seed
+// still answers with its own redirect rather than with the final page.
+func TestHAREntryMatchesAHopOfARawUnicodeSeed(t *testing.T) {
+	seed := "http://example.com/café"
+	seedURL, err := url.Parse(seed)
+	require.NoError(t, err)
+	finalURL, _ := url.Parse("http://example.com/final")
+	hop := &http.Response{
+		StatusCode: http.StatusFound,
+		Header:     http.Header{"Location": []string{"/final"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: seedURL},
+	}
+	final := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    &http.Request{Method: http.MethodGet, URL: finalURL, Response: hop},
+	}
+	entries := harEntriesOf(t, &Result{
+		Timestamp: time.Now(),
+		Request:   &navigation.Request{URL: seed, Method: http.MethodGet},
+		Response:  &navigation.Response{Resp: final, Body: `{"a":1}`},
+	})
+	require.Len(t, entries, 1)
+	require.Equal(t, seed, entries[0].Request.URL, "the entry keeps the spelling that was recorded")
+	require.Equal(t, http.StatusFound, entries[0].Response.Status, "the seed's own redirect, not the final page")
+	require.Equal(t, "/final", entries[0].Response.RedirectURL)
+}

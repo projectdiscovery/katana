@@ -575,6 +575,21 @@ func (w *harWriter) Close() error {
 	return w.file.Close()
 }
 
+// harSerializedURL returns the URL as Go writes it on a request, which is what
+// the response chain holds. A seed typed with a raw unicode path or an
+// unescaped space is escaped by then, and matching the typed spelling against
+// the escaped one would miss the hop.
+func harSerializedURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return parsed.String()
+}
+
 // harAnsweringResponse returns the response of the redirect chain whose
 // request names url, and whether that response is the final one. The walk goes
 // back from the final response and keeps the earliest match: a chain can come
@@ -604,7 +619,10 @@ func (w *harWriter) entry(result *Result) harEntry {
 	// followed it: the entry names the URL katana asked for, so the answer to
 	// look for is the one whose request names that URL, wherever in the chain
 	// it sits
-	hop, answered := harAnsweringResponse(resp, result.Request.URL)
+	// the seed can be spelled as it was typed while Go serializes the request
+	// it sends, so the hop is matched on the serialized form and the entry
+	// keeps the spelling that was recorded
+	hop, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL))
 	// the Location is written as the server sent it, which is what the rest of
 	// this file does with a header value
 	redirectURL := harRedactURL(hop.Header.Get("Location"))
