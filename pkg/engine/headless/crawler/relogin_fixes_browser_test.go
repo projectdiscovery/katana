@@ -1269,6 +1269,134 @@ func TestSignInRejectionPageWithoutFormStopsSignIn(t *testing.T) {
 	})
 }
 
+// A nil-action sign-in that lands on a form-free 401 page with unchanged
+// session state stops later sign-ins, so the password is sent once.
+func TestSignInNilActionRejectionPageWithoutFormStopsSignIn(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Unauthorized</h1></body></html>`)
+		case r.URL.Path == "/login":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	loggedIn, _, _ := c.loginState()
+	require.True(t, loggedIn, "the session stays counted")
+
+	require.NoError(t, page.Navigate(server.URL+"/login"))
+	require.NoError(t, page.WaitLoad())
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts, "the rejected password is not submitted again")
+}
+
+// A valid same-cookie login with a nil action stays counted as signed in.
+func TestSignInNilActionAcceptsSameCookieLogin(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.PostForm.Get("email") != "alice@example.com" || r.PostForm.Get("password") != "correct horse" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Unauthorized</h1></body></html>`)
+				return
+			}
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Signed in</h1></body></html>`)
+		case r.URL.Path == "/login":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "anonymous", Path: "/"})
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/login")
+	c := reloginFixCrawler(t, classifier, Options{})
+	require.NoError(t, c.signIn(context.Background(), page, nil, server.URL+"/login"))
+
+	loggedIn, _, _ := c.loginState()
+	require.True(t, loggedIn, "a same-cookie login with a nil action stays signed in")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts)
+}
+
+// A session state capture error during a re-login keeps the crawl signed in on
+// its login origin, so the credentials stay on that origin.
+func TestSignInCaptureErrorOnReloginKeepsLoginHost(t *testing.T) {
+	classifier := reloginFixClassifier(t)
+
+	var mu sync.Mutex
+	loginPosts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodPost:
+			mu.Lock()
+			loginPosts++
+			mu.Unlock()
+			_, _ = fmt.Fprint(w, `<!doctype html><html><body><h1>Invalid credentials</h1></body></html>`)
+		case r.URL.Path == "/report":
+			_, _ = fmt.Fprint(w, reloginFixLoginPage)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	page := reloginFixPage(t, server.URL+"/report")
+	c := reloginFixCrawler(t, classifier, Options{})
+	origin := originOfURL(server.URL)
+	c.loggedIn = true
+	c.loginHost = origin
+
+	// an unknown browser context makes CaptureSessionState fail while the page
+	// itself stays usable
+	browserInstance := page.Page.Browser()
+	previousContext := browserInstance.BrowserContextID
+	browserInstance.BrowserContextID = "missing-context"
+	defer func() { browserInstance.BrowserContextID = previousContext }()
+
+	action := &types.Action{Type: types.ActionTypeLoadURL, Input: server.URL + "/report"}
+	require.NoError(t, c.signIn(context.Background(), page, action, server.URL+"/report"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, loginPosts)
+	loggedIn, rejected, host := c.loginState()
+	require.True(t, loggedIn, "a capture error on re-login keeps the session")
+	require.False(t, rejected)
+	require.Equal(t, origin, host, "a capture error on re-login keeps the login host")
+}
+
 // An untyped button before the real submit, such as a show-password toggle,
 // does not take the login click: auto-login clicks the explicit submit control
 // and posts the credentials.

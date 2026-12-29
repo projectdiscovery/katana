@@ -1561,7 +1561,8 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
 		return nil
 	}
-	if wasLoggedIn, _, _ := c.loginState(); wasLoggedIn {
+	wasLoggedIn, _, _ := c.loginState()
+	if wasLoggedIn {
 		c.logger.Info("Session ended, signed in again", slog.String("url", pageURL))
 	} else {
 		c.logger.Info("Auto-login established a session", slog.String("url", pageURL))
@@ -1574,6 +1575,13 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 		target = c.actionTarget(action)
 	}
 	if target == "" || (c.options.ScopeValidator != nil && !c.options.ScopeValidator(target)) {
+		// the page is form-free, so without a session state change a login
+		// that kept its cookie cannot be told from a rejection: keep the
+		// session counted but stop later sign-ins
+		if beforeErr != nil || afterErr != nil || !auth.SessionStateChanged(before, after) {
+			c.markLoginRejected()
+			c.logger.Warn("Auto-login did not establish a session", slog.String("url", pageURL))
+		}
 		return nil
 	}
 	// a protected URL can serve the login form and redirect elsewhere after
@@ -1634,7 +1642,9 @@ func (c *Crawler) signIn(ctx context.Context, page *browser.BrowserPage, action 
 	// the target is the page the login form was on and it still lists the
 	// submitted form: only a session state change proves the login was accepted
 	if beforeErr != nil || afterErr != nil {
-		c.clearLoggedIn()
+		if !wasLoggedIn {
+			c.clearLoggedIn()
+		}
 		c.logger.Warn("Could not verify auto-login session state", slog.String("url", pageURL))
 		return nil
 	}
