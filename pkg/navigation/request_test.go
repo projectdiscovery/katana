@@ -94,6 +94,10 @@ func TestASCIIHostConvertsHostsAnSTD3LookupRefuses(t *testing.T) {
 		// another, so that label is left as the page wrote it
 		"https://例\u200d子.中国/x": "https://例\u200d子.中国/x",
 		"not a url":             "not a url",
+		// a relaxed profile maps these onto URL delimiters, so a character
+		// written inside the host would move the boundary of the authority
+		"https://example.com：8443/x": "https://example.com：8443/x",
+		"https://foo／bar.例子.中国/x":    "https://foo／bar.例子.中国/x",
 	}
 	for raw, want := range cases {
 		require.Equal(t, want, ASCIIHost(raw), "host of %q", raw)

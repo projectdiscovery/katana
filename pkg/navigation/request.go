@@ -119,7 +119,7 @@ func asciiHost(rawURL string) string {
 		return rawURL
 	}
 	ascii, err := hostProfile.ToASCII(host)
-	if err != nil || ascii == "" {
+	if err != nil || ascii == "" || hasHostDelimiter(ascii) {
 		return rawURL
 	}
 	if port := parsed.Port(); port != "" {
@@ -142,6 +142,24 @@ var hostProfile = idna.New(
 	idna.CheckJoiners(true),
 	idna.BidiRule(),
 )
+
+// hasHostDelimiter reports whether host holds a character a host cannot
+// contain. The relaxed profile maps some of them onto the delimiters of a URL:
+// a fullwidth colon becomes the port separator and a fullwidth solidus becomes
+// %2F, so a character written inside the host would move the boundary of the
+// authority. A reference whose mapped host holds one is left as it was written.
+func hasHostDelimiter(host string) bool {
+	for _, r := range host {
+		switch r {
+		case ':', '/', '\\', '?', '#', '@', '[', ']', '%', '<', '>', '"', '\'', ' ', '|', '^':
+			return true
+		}
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 // isASCIIHost reports whether every byte of host is ASCII, which is the form
 // the resolver takes as it is written.
