@@ -47,7 +47,9 @@ func bodyLazyResourceParser(resp *navigation.Response) (navigationRequests []*na
 // indexes ("true", "1"), which are not worth a request: a URL has a path
 // separator, a dot, a query or a scheme, and is not a plain number.
 func looksLikeURLValue(value string) bool {
-	if value == "" || !strings.ContainsAny(value, "/.:?") {
+	// a backslash separates the segments of a reference written on Windows,
+	// which the resolver turns into a path separator
+	if value == "" || !strings.ContainsAny(value, "/\\.:?") {
 		return false
 	}
 	_, err := strconv.ParseFloat(value, 64)
