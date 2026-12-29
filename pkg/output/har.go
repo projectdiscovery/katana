@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 )
 
@@ -504,6 +505,12 @@ type harWriter struct {
 	writer   *bufio.Writer
 	omitBody bool
 	entries  int
+	// reported holds the pages whose body an entry carries, and held the entries
+	// of pages a redirect chain ended on that no entry has carried yet, in the
+	// order they were met: see harFollowedFinal
+	reported map[string]bool
+	held     map[string][]byte
+	heldKeys []string
 }
 
 // newHARWriterFromHandle writes a HAR document through a descriptor the caller
@@ -549,21 +556,92 @@ func (w *harWriter) Write(result *Result) error {
 	if err != nil {
 		return err
 	}
+	// a chain's entry that answers with an earlier hop does not carry the page
+	// the chain ended on, so that page is held until an entry of its own has
+	// written it or the file closes
+	final, pageKey := harFollowedFinal(result)
+	var finalData []byte
+	if final != nil {
+		if finalData, err = json.Marshal(w.entry(final)); err != nil {
+			return err
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if final == nil {
+		if pageKey != "" {
+			if w.reported == nil {
+				w.reported = map[string]bool{}
+			}
+			w.reported[pageKey] = true
+			delete(w.held, pageKey)
+		}
+	} else if _, held := w.held[pageKey]; !held && !w.reported[pageKey] {
+		if w.held == nil {
+			w.held = map[string][]byte{}
+		}
+		w.held[pageKey] = finalData
+		w.heldKeys = append(w.heldKeys, pageKey)
+	}
+	return w.writeEntry(data)
+}
+
+// writeEntry appends one marshalled entry. The caller holds w.mu.
+func (w *harWriter) writeEntry(data []byte) error {
 	if w.entries > 0 {
 		if err := w.writer.WriteByte(','); err != nil {
 			return err
 		}
 	}
 	w.entries++
-	_, err = w.writer.Write(data)
+	_, err := w.writer.Write(data)
 	return err
+}
+
+// harPageKey names the page a response carries: the URL its request asked for,
+// which after a followed redirect is where the chain ended, without a fragment.
+func harPageKey(resp *http.Response) string {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return ""
+	}
+	page := *resp.Request.URL
+	page.Fragment = ""
+	return page.String()
+}
+
+// harFollowedFinal returns the result for the page a redirect chain ended on
+// when the entry of result answers with an earlier hop, and the key of the
+// page the entry of result carries. The final response is the only one whose
+// body was read. When the engine reports the redirect target itself, that
+// entry carries the page. When it does not, as for a target already queued
+// whose own fetch is then a duplicate page, nothing else would.
+func harFollowedFinal(result *Result) (*Result, string) {
+	resp := result.Response.Resp
+	pageKey := harPageKey(resp)
+	if _, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL)); answered || pageKey == "" {
+		return nil, pageKey
+	}
+	return &Result{
+		Timestamp: result.Timestamp,
+		Request:   &navigation.Request{URL: resp.Request.URL.String(), Method: resp.Request.Method},
+		Response:  result.Response,
+	}, pageKey
 }
 
 func (w *harWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	for _, key := range w.heldKeys {
+		data, held := w.held[key]
+		if !held {
+			continue
+		}
+		delete(w.held, key)
+		if err := w.writeEntry(data); err != nil {
+			_ = w.file.Close()
+			return err
+		}
+	}
 	if _, err := w.writer.WriteString("]}}\n"); err != nil {
 		_ = w.file.Close()
 		return err
