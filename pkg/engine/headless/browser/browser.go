@@ -556,8 +556,8 @@ func (b *BrowserPage) WaitPageLoadHeurisitics() error {
 
 		// the page was still moving when the poll ended, so its quiet window
 		// is waited for here
-		_ = chained.WaitIdle(opts.IdleWait)
-		_ = waitNewStable(quiet, opts.DOMStableWait)
+		_ = fallbackIdleWait(chained, opts.IdleWait)
+		_ = fallbackStableWait(quiet, opts.DOMStableWait)
 
 		return nil
 	}
@@ -573,6 +573,16 @@ func (b *BrowserPage) WaitPageLoadHeuristicsFallback() error {
 
 	return nil
 }
+
+// fallbackIdleWait and fallbackStableWait are the two waits a page that never
+// settled goes through, in that order. They are variables so a test can record
+// that they ran and in which order: the two of them together take longer than
+// the quiet page does, so elapsed time alone cannot tell a page that took the
+// fallback from one that took the early return.
+var (
+	fallbackIdleWait   = func(page *rod.Page, d time.Duration) error { return page.WaitIdle(d) }
+	fallbackStableWait = func(page *rod.Page, d time.Duration) error { return waitNewStable(page, d) }
+)
 
 // WaitStable waits until the page is stable for d duration.
 func (p *BrowserPage) WaitNewStable(d time.Duration) error {

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/rod"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +32,21 @@ func TestUnsettledPageTakesTheFallbackWait(t *testing.T) {
 		MaxTimeout:      5 * time.Second,
 	}
 	t.Cleanup(func() { defaultWaitOptions = orig })
+
+	// the fallback waits are recorded rather than inferred from the clock: the
+	// two of them together outlast the early return, so a duration assertion
+	// would still pass with one of them deleted
+	var ran []string
+	origIdle, origStable := fallbackIdleWait, fallbackStableWait
+	fallbackIdleWait = func(page *rod.Page, d time.Duration) error {
+		ran = append(ran, "idle")
+		return origIdle(page, d)
+	}
+	fallbackStableWait = func(page *rod.Page, d time.Duration) error {
+		ran = append(ran, "stable")
+		return origStable(page, d)
+	}
+	t.Cleanup(func() { fallbackIdleWait, fallbackStableWait = origIdle, origStable })
 
 	const noisyPage = `<!doctype html><html><body><div id="log"></div>
 		<script>
@@ -84,6 +100,8 @@ func TestUnsettledPageTakesTheFallbackWait(t *testing.T) {
 	l.PutBrowserToPool(page)
 
 	require.Greater(t, int(mutations.Value.Int()), 10, "the page kept changing through the wait")
+	require.Equal(t, []string{"idle", "stable"}, ran,
+		"a page that never settled must take both fallback waits, in order: the idle window and then the stability window")
 	require.GreaterOrEqual(t, elapsed, defaultWaitOptions.URLPollTimeout+defaultWaitOptions.IdleWait,
 		"a page that never settled must take the fallback wait, not the early return (took %s, quiet page took %s)", elapsed, quietElapsed)
 	require.Less(t, quietElapsed, defaultWaitOptions.URLPollTimeout+defaultWaitOptions.IdleWait,
