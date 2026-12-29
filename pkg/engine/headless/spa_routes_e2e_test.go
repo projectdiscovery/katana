@@ -55,7 +55,7 @@ func TestE2E_Crawl_VisitsSPARouterRoutes(t *testing.T) {
 			MaxBrowsers:      1,
 			MaxDepth:         2,
 			MaxCrawlDuration: 3 * time.Minute,
-			PageMaxTimeout:   15 * time.Second,
+			PageMaxTimeout:   pageWait,
 			NoSandbox:        true,
 			Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 			ScopeValidator:   func(u string) bool { return strings.HasPrefix(u, server.URL) },
