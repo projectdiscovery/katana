@@ -1200,6 +1200,8 @@ Katana can classify discovered endpoints by function (`-te` / `-tag-endpoints`),
 **Supported tags (15):**
 `admin`, `api`, `debug`, `download`, `graphql`, `idor-candidate`, `login`, `oauth`, `password-reset`, `payment`, `redirect-candidate`, `register`, `ssrf-candidate`, `upload`, `webhook`
 
+Form-derived tags (`login`, `register`, `password-reset`, `upload`) are applied to the page hosting the form—even when the form posts to a different `action` URL—so pages containing auth or upload forms are discovered without requiring `-aff`.
+
 - Tag endpoints and emit JSONL with the `tags` field:
 ```shell
 katana -u https://example.com -te -jsonl

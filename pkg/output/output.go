@@ -223,6 +223,9 @@ func New(options Options) (Writer, error) {
 	if !writer.tagEndpoints && requestsTagsOutput(options) {
 		gologger.Warning().Msgf("tags output requested without -tag-endpoints (-te); pass -te (or -mt/-ft) to populate endpoint tags")
 	}
+	if writer.tagEndpoints && hasCustomField("tags") {
+		gologger.Warning().Msgf("custom field \"tags\" shadows built-in endpoint tags in -f/-sf/-ot output; rename the custom field to output endpoint tags")
+	}
 	return writer, nil
 }
 

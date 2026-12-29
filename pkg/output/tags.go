@@ -12,6 +12,7 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/navigation"
+	"github.com/projectdiscovery/katana/pkg/utils"
 	"golang.org/x/net/html"
 )
 
@@ -850,104 +851,6 @@ func pageIsRegisterOrResetPath(u *url.URL) bool {
 	return isRegOrReset
 }
 
-func resolveDocumentBaseURL(resp *navigation.Response, docURL *url.URL) *url.URL {
-	if docURL == nil || resp == nil {
-		return docURL
-	}
-	var baseHref string
-	if resp.Reader != nil {
-		resp.Reader.Find("base[href]").EachWithBreak(func(_ int, s *goquery.Selection) bool {
-			if s.Get(0).Namespace != "" || s.ParentsFiltered("template").Length() > 0 {
-				return true
-			}
-			if href, exists := s.Attr("href"); exists {
-				baseHref = strings.TrimSpace(href)
-				return false
-			}
-			return true
-		})
-	} else if resp.Body != "" {
-		body := resp.Body
-		if len(body) > maxHTMLTagScanBytes {
-			body = body[:maxHTMLTagScanBytes]
-		}
-		if strings.Contains(strings.ToLower(body), "<base") {
-			baseHref = extractFirstBaseHref(body)
-		}
-	}
-	if baseHref == "" {
-		return docURL
-	}
-	resolved, err := docURL.Parse(baseHref)
-	if err != nil || resolved.Hostname() == "" ||
-		(!strings.EqualFold(resolved.Scheme, "http") && !strings.EqualFold(resolved.Scheme, "https")) {
-		return docURL
-	}
-	return resolved
-}
-
-func extractFirstBaseHref(body string) string {
-	z := html.NewTokenizer(strings.NewReader(body))
-	templateDepth := 0
-	foreignDepth := 0
-	for {
-		tt := z.Next()
-		switch tt {
-		case html.ErrorToken:
-			return ""
-		case html.StartTagToken:
-			tn, hasAttr := z.TagName()
-			tag := strings.ToLower(string(tn))
-			switch tag {
-			case "template":
-				templateDepth++
-			case "svg", "math":
-				foreignDepth++
-			case "base":
-				if templateDepth > 0 || foreignDepth > 0 || !hasAttr {
-					continue
-				}
-				for {
-					k, v, more := z.TagAttr()
-					if strings.EqualFold(string(k), "href") {
-						return strings.TrimSpace(string(v))
-					}
-					if !more {
-						break
-					}
-				}
-			}
-		case html.SelfClosingTagToken:
-			tn, hasAttr := z.TagName()
-			if templateDepth > 0 || foreignDepth > 0 || !hasAttr || !strings.EqualFold(string(tn), "base") {
-				continue
-			}
-			for {
-				k, v, more := z.TagAttr()
-				if strings.EqualFold(string(k), "href") {
-					return strings.TrimSpace(string(v))
-				}
-				if !more {
-					break
-				}
-			}
-		case html.EndTagToken:
-			tn, _ := z.TagName()
-			tag := strings.ToLower(string(tn))
-			switch tag {
-			case "template":
-				if templateDepth > 0 {
-					templateDepth--
-				}
-			case "svg", "math":
-				if foreignDepth > 0 {
-					foreignDepth--
-				}
-			}
-		}
-	}
-}
-
 func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
 	// Skip non-HTML responses (e.g. JavaScript, JSON, plain text) before both
 	// Reader and Body scanning so HTML embedded inside script strings is never
@@ -957,7 +860,29 @@ func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipS
 		return
 	}
 
-	baseURL := resolveDocumentBaseURL(resp, docURL)
+	doc := resp.Reader
+	if doc == nil && resp.Body != "" {
+		body := resp.Body
+		if len(body) > maxHTMLTagScanBytes {
+			body = body[:maxHTMLTagScanBytes]
+		}
+		lower := strings.ToLower(body)
+		if strings.Contains(lower, "<form") || strings.Contains(lower, "<input") || strings.Contains(lower, "<base") {
+			if parsedDoc, err := goquery.NewDocumentFromReader(strings.NewReader(body)); err == nil {
+				parsedDoc.Url = docURL
+				doc = parsedDoc
+			}
+		}
+	}
+
+	baseURL := docURL
+	if doc != nil && docURL != nil {
+		docCopy := *doc
+		docCopy.Url = docURL
+		if resolved, _ := utils.FormActionBase(&docCopy); resolved != nil {
+			baseURL = resolved
+		}
+	}
 
 	for _, form := range resp.Forms {
 		if containsLower(form.Enctype, "multipart/form-data") {
@@ -966,25 +891,9 @@ func classifyResponseForms(resp *navigation.Response, docURL *url.URL, pageSkipS
 		classifyFormAction(form.Action, baseURL, add)
 	}
 
-	if resp.Reader != nil {
-		classifyDocumentForms(resp.Reader, docURL, baseURL, pageSkipSelfPostLogin, add)
-		return
+	if doc != nil {
+		classifyDocumentForms(doc, docURL, baseURL, pageSkipSelfPostLogin, add)
 	}
-
-	// Fallback: tokenize HTML body when Reader is unavailable (e.g. headless/hybrid
-	// or synthetic responses) without mutating Response.
-	if resp.Body == "" {
-		return
-	}
-	body := resp.Body
-	if len(body) > maxHTMLTagScanBytes {
-		body = body[:maxHTMLTagScanBytes]
-	}
-	lower := strings.ToLower(body)
-	if !strings.Contains(lower, "<form") && !strings.Contains(lower, "<input") {
-		return
-	}
-	classifyHTMLTokens(body, docURL, baseURL, pageSkipSelfPostLogin, add)
 }
 
 func isSelfPostingAction(action string, docURL, baseURL *url.URL) bool {
@@ -1156,83 +1065,6 @@ func isTableParent(parent *goquery.Selection) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func classifyHTMLTokens(body string, docURL, baseURL *url.URL, pageSkipSelfPostLogin bool, add func(string)) {
-	z := html.NewTokenizer(strings.NewReader(body))
-	inForm := false
-	formAction := ""
-	formActionKind := ""
-	formPwCount := 0
-	for {
-		tt := z.Next()
-		switch tt {
-		case html.ErrorToken:
-			if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
-				add(TagLogin)
-			}
-			return
-		case html.StartTagToken, html.SelfClosingTagToken:
-			tn, hasAttr := z.TagName()
-			tag := strings.ToLower(string(tn))
-			switch tag {
-			case "form":
-				if inForm && isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
-					add(TagLogin)
-				}
-				inForm = true
-				formAction = ""
-				formActionKind = ""
-				formPwCount = 0
-				if hasAttr {
-					for {
-						k, v, more := z.TagAttr()
-						attr := strings.ToLower(string(k))
-						val := string(v)
-						if attr == "enctype" && containsLower(val, "multipart/form-data") {
-							add(TagUpload)
-						} else if attr == "action" {
-							formAction = strings.TrimSpace(val)
-							formActionKind = classifyFormAction(formAction, baseURL, add)
-						}
-						if !more {
-							break
-						}
-					}
-				}
-			case "input":
-				if hasAttr {
-					for {
-						k, v, more := z.TagAttr()
-						if strings.EqualFold(string(k), "type") {
-							switch strings.ToLower(strings.TrimSpace(string(v))) {
-							case "file":
-								add(TagUpload)
-							case "password":
-								if inForm {
-									formPwCount++
-								}
-							}
-						}
-						if !more {
-							break
-						}
-					}
-				}
-			}
-		case html.EndTagToken:
-			tn, _ := z.TagName()
-			if strings.EqualFold(string(tn), "form") && inForm {
-				if isLoginPasswordForm(formPwCount, formAction, formActionKind, docURL, baseURL, pageSkipSelfPostLogin) {
-					add(TagLogin)
-				}
-				inForm = false
-				formAction = ""
-				formActionKind = ""
-				formPwCount = 0
-			}
-		}
 	}
 }
 
