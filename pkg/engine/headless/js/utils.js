@@ -239,22 +239,28 @@
       // a component page keeps its form inside a shadow root, where a document
       // query never finds it
       const allForms = window._queryWithShadowRoots(document, "form, div.form", []);
-      return allForms.map((form) => ({
-        tagName: form.tagName,
-        id: form.getAttribute('id') || '',
-        classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
-        attributes: window.getElementAttributes(form),
-        outerHTML: form.outerHTML,
-        action: formProperty(form, 'action') ? String(formProperty(form, 'action')) : '',
-        method: formProperty(form, 'method'),
-        xpath: window.getXPath(form),
-        cssSelector: window.getCssPath(form),
-        shadowRoot: !!(form.getRootNode && form.getRootNode() !== document),
-        shadowPath: (form.getRootNode && form.getRootNode() !== document) ? window.getShadowPath(form) : '',
-        elements: form.elements ? 
-          Array.from(form.elements).map((el) => _elementDataFromElement(el)) :
-          Array.from(form.querySelectorAll('input, select, textarea, button')).map((el) => _elementDataFromElement(el))
-      }));
+      return allForms.map((form) => {
+        // a form can carry a control named getRootNode, which shadows the
+        // method on the form object and throws when it is called through the
+        // form; the prototype's own answers for every form
+        const root = Node.prototype.getRootNode.call(form);
+        return {
+          tagName: form.tagName,
+          id: form.getAttribute('id') || '',
+          classes: typeof form.className === 'string' ? form.className : Array.from(form.classList).join(' '),
+          attributes: window.getElementAttributes(form),
+          outerHTML: form.outerHTML,
+          action: formProperty(form, 'action') ? String(formProperty(form, 'action')) : '',
+          method: formProperty(form, 'method'),
+          xpath: window.getXPath(form),
+          cssSelector: window.getCssPath(form),
+          shadowRoot: root !== document,
+          shadowPath: root !== document ? window.getShadowPath(form) : '',
+          elements: form.elements ?
+            Array.from(form.elements).map((el) => _elementDataFromElement(el)) :
+            Array.from(form.querySelectorAll('input, select, textarea, button')).map((el) => _elementDataFromElement(el))
+        };
+      });
     };
   
     // Copyright (C) Chrome Authors
