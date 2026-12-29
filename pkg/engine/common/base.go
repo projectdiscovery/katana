@@ -205,7 +205,17 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// discoveries of the same fields still report once.
 			if len(nr.CustomFields) > 0 {
 				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
-					s.Output(nr, nil, ErrMaxDepthReached)
+					// The carrier delivers the fields a page yielded, and it is
+					// enqueued at the child depth, so at the boundary it is
+					// beyond the depth even for a page that was fetched. That
+					// page was reported, and its carrier must not say it was
+					// not: only a carrier for a page the crawl really did not
+					// fetch carries the depth error.
+					if reqUrl != "" && s.Options.UniqueFilter.HasURL(reqUrl) {
+						s.Output(nr, nil, nil)
+					} else {
+						s.Output(nr, nil, ErrMaxDepthReached)
+					}
 				}
 				continue
 			}

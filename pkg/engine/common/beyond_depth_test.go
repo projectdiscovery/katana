@@ -102,8 +102,12 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1})
 	// the parser's custom-fields carrier for that page arrives beyond max depth
 	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c"}}})
-	if len(writer.results) != 1 || writer.results[0].Error != ErrMaxDepthReached.Error() {
-		t.Fatalf("custom-fields carrier beyond max depth was output %d times, want 1 max-depth report", len(writer.results))
+	if len(writer.results) != 1 {
+		t.Fatalf("custom-fields carrier beyond max depth was output %d times, want 1 report", len(writer.results))
+	}
+	// the page itself was fetched, so its carrier must not claim it was not
+	if got := writer.results[0].Error; got != "" {
+		t.Fatalf("carrier for a fetched page carried the error %q, want none", got)
 	}
 	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
 		t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
@@ -112,6 +116,20 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c"}}})
 	if len(writer.results) != 1 {
 		t.Fatalf("identical carrier reported again: %d results", len(writer.results))
+	}
+}
+
+// A carrier for a page the crawl never fetched keeps the depth error: the page
+// is only known through what its parent yielded, and it was not visited.
+func TestBeyondDepthCarrierForAnUnfetchedPageKeepsTheError(t *testing.T) {
+	shared, writer := newTestShared(1)
+	q, _ := queue.New("depth-first")
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/other", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c"}}})
+	if len(writer.results) != 1 || writer.results[0].Error != ErrMaxDepthReached.Error() {
+		t.Fatalf("carrier for an unfetched page was output %d times, want 1 max-depth report", len(writer.results))
+	}
+	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
+		t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
 	}
 }
 
