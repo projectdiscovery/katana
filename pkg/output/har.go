@@ -3,6 +3,7 @@ package output
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/utils"
 )
 
@@ -504,6 +506,10 @@ type harWriter struct {
 	writer   *bufio.Writer
 	omitBody bool
 	entries  int
+	// pages holds the pages an entry has carried, by request and a digest of the
+	// body, so a page a redirect chain ended on is written once: true marks a
+	// page written for a chain, which the engine may still report itself
+	pages map[harPage]bool
 }
 
 // newHARWriterFromHandle writes a HAR document through a descriptor the caller
@@ -549,16 +555,97 @@ func (w *harWriter) Write(result *Result) error {
 	if err != nil {
 		return err
 	}
+	// a chain's entry that answers with an earlier hop does not carry the page
+	// the chain ended on, so that page is written right after it, unless an
+	// entry has carried it
+	final, page := harFollowedFinal(result)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if final == nil {
+		if page.url != "" {
+			// the chain's entry already wrote this page, without the body of the
+			// request the engine reports, so a report with a body is written
+			if forChain := w.pages[page]; forChain && result.Request.Body == "" {
+				w.rememberPage(page, false)
+				return nil
+			}
+			w.rememberPage(page, false)
+		}
+		return w.writeEntry(data)
+	}
+	if err := w.writeEntry(data); err != nil {
+		return err
+	}
+	if _, seen := w.pages[page]; seen {
+		return nil
+	}
+	finalData, err := json.Marshal(w.entry(final))
+	if err != nil {
+		return err
+	}
+	w.rememberPage(page, true)
+	return w.writeEntry(finalData)
+}
+
+// rememberPage records a page an entry carries. The caller holds w.mu.
+func (w *harWriter) rememberPage(page harPage, forChain bool) {
+	if w.pages == nil {
+		w.pages = map[harPage]bool{}
+	}
+	w.pages[page] = forChain
+}
+
+// writeEntry appends one marshalled entry. The caller holds w.mu.
+func (w *harWriter) writeEntry(data []byte) error {
 	if w.entries > 0 {
 		if err := w.writer.WriteByte(','); err != nil {
 			return err
 		}
 	}
 	w.entries++
-	_, err = w.writer.Write(data)
+	_, err := w.writer.Write(data)
 	return err
+}
+
+// harPage names the page a response carries: the request that asked for it,
+// which after a followed redirect is where the chain ended, without a fragment,
+// and a digest of the body that was read.
+type harPage struct {
+	method string
+	url    string
+	digest [sha256.Size]byte
+}
+
+func harPageOf(resp *http.Response, body string) harPage {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return harPage{}
+	}
+	page := *resp.Request.URL
+	page.Fragment = ""
+	method := resp.Request.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	return harPage{method: method, url: page.String(), digest: sha256.Sum256([]byte(body))}
+}
+
+// harFollowedFinal returns the result for the page a redirect chain ended on
+// when the entry of result answers with an earlier hop, and the page the entry
+// of result carries. The final response is the only one whose body was read.
+// When the engine reports the redirect target itself, that entry carries the
+// page. When it does not, as for a target already queued whose own fetch is
+// then a duplicate page, nothing else would.
+func harFollowedFinal(result *Result) (*Result, harPage) {
+	resp := result.Response.Resp
+	page := harPageOf(resp, result.Response.Body)
+	if _, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL)); answered || page.url == "" {
+		return nil, page
+	}
+	return &Result{
+		Timestamp: result.Timestamp,
+		Request:   &navigation.Request{URL: resp.Request.URL.String(), Method: resp.Request.Method},
+		Response:  result.Response,
+	}, page
 }
 
 func (w *harWriter) Close() error {
@@ -575,8 +662,62 @@ func (w *harWriter) Close() error {
 	return w.file.Close()
 }
 
+// harSerializedURL returns the URL as Go writes it on a request, which is what
+// the response chain holds. A seed typed with a raw unicode path or an
+// unescaped space is escaped by then, and matching the typed spelling against
+// the escaped one would miss the hop.
+func harSerializedURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return parsed.String()
+}
+
+// harAnsweringResponse returns the response of the redirect chain whose
+// request names url, and whether that response is the final one. The walk goes
+// back from the final response and keeps the earliest match: a chain can come
+// back to the same URL, as POST /start -> 303 /start -> GET /start -> /final
+// does, and the request the entry names is the first one made. A chain that
+// does not name url at all answers with the final response, which is the only
+// one whose body was read.
+func harAnsweringResponse(resp *http.Response, url string) (*http.Response, bool) {
+	if url == "" {
+		return resp, true
+	}
+	// a chain that ends on url, as GET /start -> 302 /login -> 302 /start does,
+	// answers with the final response: it is the page that was read
+	if resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.String() == url {
+		return resp, true
+	}
+	answer, final := resp, true
+	for r := resp; r != nil; r = r.Request.Response {
+		if r.Request == nil || r.Request.URL == nil {
+			break
+		}
+		if r.Request.URL.String() == url {
+			answer, final = r, r == resp
+		}
+	}
+	return answer, final
+}
+
 func (w *harWriter) entry(result *Result) harEntry {
 	resp := result.Response.Resp
+	// a redirect chain leaves each hop's own answer on the request that
+	// followed it: the entry names the URL katana asked for, so the answer to
+	// look for is the one whose request names that URL, wherever in the chain
+	// it sits
+	// the seed can be spelled as it was typed while Go serializes the request
+	// it sends, so the hop is matched on the serialized form and the entry
+	// keeps the spelling that was recorded
+	hop, answered := harAnsweringResponse(resp, harSerializedURL(result.Request.URL))
+	// the Location is written as the server sent it, which is what the rest of
+	// this file does with a header value
+	redirectURL := harRedactURL(hop.Header.Get("Location"))
 	started := result.Timestamp
 	if started.IsZero() {
 		started = time.Now()
@@ -591,12 +732,30 @@ func (w *harWriter) entry(result *Result) harEntry {
 		HeadersSize: -1,
 		BodySize:    len(result.Request.Body),
 	}
-	if resp.Request != nil {
-		request.Method = resp.Request.Method
-		request.URL = harRedactURL(resp.Request.URL.String())
-		request.Headers = harHeaders(resp.Request.Header)
-		request.QueryString = harQuery(resp.Request.URL.Query())
-	} else if len(result.Request.Headers) > 0 {
+	// the request in the entry is the one the answer belongs to, so its
+	// method and headers are the ones that were sent: a request that follows a
+	// redirect is not the method the redirect's target was parsed with
+	if hop.Request != nil {
+		request.Method = hop.Request.Method
+		request.Headers = harHeaders(hop.Request.Header)
+		if hop.Request.URL != nil {
+			request.URL = harRedactURL(hop.Request.URL.String())
+			request.QueryString = harQuery(hop.Request.URL.Query())
+		}
+	}
+	// the entry names the URL that was requested. A followed redirect leaves
+	// the request on the destination, so reading the URL from it wrote the
+	// redirect's target as the request and lost the hop that was made.
+	if result.Request.URL != "" {
+		request.URL = harRedactURL(result.Request.URL)
+		if request.Method == "" {
+			request.Method = result.Request.Method
+		}
+		if parsed, err := url.Parse(result.Request.URL); err == nil {
+			request.QueryString = harQuery(parsed.Query())
+		}
+	}
+	if hop.Request == nil && len(result.Request.Headers) > 0 {
 		header := http.Header{}
 		for name, value := range result.Request.Headers {
 			header.Set(name, value)
@@ -623,14 +782,22 @@ func (w *harWriter) entry(result *Result) harEntry {
 		}
 	}
 
-	httpVersion := resp.Proto
+	httpVersion := hop.Proto
 	if httpVersion == "" {
 		httpVersion = "HTTP/1.1"
 	}
 	request.HTTPVersion = httpVersion
 
+	// the body that was read is the final answer's. A hop the entry answers
+	// with was never read, so its body is unknown rather than the body of the
+	// page the chain ended on, and -1 is how a HAR says that.
 	body := result.Response.Body
-	content := harContent{Size: len(body), MimeType: resp.Header.Get("Content-Type")}
+	bodySize := len(body)
+	content := harContent{Size: bodySize, MimeType: hop.Header.Get("Content-Type")}
+	if !answered {
+		body, bodySize = "", -1
+		content.Size = -1
+	}
 	if !w.omitBody {
 		if utf8.ValidString(body) {
 			content.Text = body
@@ -644,15 +811,15 @@ func (w *harWriter) entry(result *Result) harEntry {
 		StartedDateTime: started.Format(time.RFC3339Nano),
 		Request:         request,
 		Response: harResponse{
-			Status:      resp.StatusCode,
-			StatusText:  http.StatusText(resp.StatusCode),
+			Status:      hop.StatusCode,
+			StatusText:  http.StatusText(hop.StatusCode),
 			HTTPVersion: httpVersion,
 			Cookies:     []harNameValue{},
-			Headers:     harHeaders(resp.Header),
+			Headers:     harHeaders(hop.Header),
 			Content:     content,
-			RedirectURL: harRedactURL(resp.Header.Get("Location")),
+			RedirectURL: redirectURL,
 			HeadersSize: -1,
-			BodySize:    len(body),
+			BodySize:    bodySize,
 		},
 	}
 }

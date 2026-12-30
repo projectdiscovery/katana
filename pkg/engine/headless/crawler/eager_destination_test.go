@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/adrianbrad/queue"
 	"github.com/projectdiscovery/katana/pkg/engine/headless/browser"
@@ -80,7 +79,7 @@ func TestEagerFormSubmitKeepsDestinationEdgeAndFiltersItsLinks(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 			// one similar-URL key per path: the two listing pages share it,
 			// so only the first one the walk sees is enqueued
 			URLFingerprint: func(rawURL string) string {
@@ -188,7 +187,7 @@ func TestEagerFormSubmitWalksSameUrlDestination(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 		},
 	}
 	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
@@ -298,7 +297,7 @@ func TestEagerFormSubmitWalksRewrittenDocument(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 		},
 	}
 	require.NoError(t, c.crawlGraph.AddPageState(types.PageState{UniqueID: emptyPageHash, URL: "about:blank"}))
@@ -382,7 +381,7 @@ func TestEagerFormSubmitScrollsLazyDestination(t *testing.T) {
 		similarLinks:  make(map[string]struct{}),
 		options: Options{
 			AutomaticFormFill: true,
-			PageMaxTimeout:    10 * time.Second,
+			PageMaxTimeout:    pageWait,
 			MaxScrollSteps:    5,
 		},
 	}
