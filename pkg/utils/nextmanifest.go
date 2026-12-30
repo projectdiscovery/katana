@@ -177,7 +177,8 @@ func nextManifestObjectSource(obj string) string {
 			if c == '}' {
 				return ""
 			}
-			keyStart, keyEnd := i, i
+			keyStart := i
+			var keyEnd int
 			if c == '"' || c == '\'' {
 				end := nextManifestStringEnd(obj, i)
 				keyStart, keyEnd = i+1, end-1
