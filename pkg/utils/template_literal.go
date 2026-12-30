@@ -200,6 +200,11 @@ func skipNonCode(data string, i int) int {
 			if end := strings.Index(data[i+2:], "*/"); end >= 0 {
 				return i + 2 + end + 2
 			}
+			// an unclosed block comment runs to the end of the data, like an
+			// unclosed line comment above. Returning i instead would hand the
+			// bytes back one at a time, and every later "/*" would search the
+			// same tail again, which is quadratic over a page full of them.
+			return len(data)
 		default:
 			if regexAllowedAt(data, i) {
 				return skipRegexLiteral(data, i)
