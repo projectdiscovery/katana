@@ -80,20 +80,17 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 	rewriteEnd := 0
 	for i := 0; i < len(rewriteMatches); {
 		var hasParams map[string]bool
-		rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, rewriteMatches[i][0])
+		var sourceVal string
+		rewriteEnd, hasParams, sourceVal = nextManifestRewriteObject(body, rewriteEnd, rewriteMatches[i][0])
 		end := i + 1
 		for end < len(rewriteMatches) && rewriteMatches[end][0] < rewriteEnd {
 			end++
 		}
 		var sourcePath string
 		var sourceParams map[string]bool
-		for _, match := range rewriteMatches[i:end] {
-			if body[match[2]:match[3]] == "source" {
-				value := nextManifestMatchValue(body, match)
-				sourcePath = nextManifestRewritePath(value)
-				sourceParams = nextManifestRewriteParamSet(sourcePath)
-				break
-			}
+		if sourceVal != "" {
+			sourcePath = nextManifestRewritePath(sourceVal)
+			sourceParams = nextManifestRewriteParamSet(sourcePath)
 		}
 		for _, match := range rewriteMatches[i:end] {
 			key := body[match[2]:match[3]]
@@ -122,9 +119,11 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 }
 
 // nextManifestRewriteObject returns the end of the rewrite object containing
-// pos and the has condition names in that object. searchFrom is just after the
-// previous rewrite object, so each object is scanned once.
-func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[string]bool) {
+// pos, the has condition names in that object, and its top-level source value
+// (ignoring string contents and nested objects such as has conditions).
+// searchFrom is just after the previous rewrite object, so each object is
+// scanned once.
+func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[string]bool, string) {
 	var stack []int
 	i := searchFrom
 	for ; i < pos && i < len(body); i++ {
@@ -140,7 +139,7 @@ func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[strin
 		}
 	}
 	if len(stack) == 0 {
-		return pos, nil
+		return pos, nil, ""
 	}
 	start := stack[len(stack)-1]
 	depth := len(stack)
@@ -154,11 +153,85 @@ func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[strin
 			depth--
 			if depth < len(stack) {
 				end := i + 1
-				return end, nextManifestRewriteHasParams(body[start:end])
+				obj := body[start:end]
+				return end, nextManifestRewriteHasParams(obj), nextManifestObjectSource(obj)
 			}
 		}
 	}
-	return len(body), nextManifestRewriteHasParams(body[start:])
+	obj := body[start:]
+	return len(body), nextManifestRewriteHasParams(obj), nextManifestObjectSource(obj)
+}
+
+// nextManifestObjectSource scans top-level properties of a single rewrite
+// object (starting at '{') and returns its literal "source" string, skipping
+// nested objects, arrays, and string contents.
+func nextManifestObjectSource(obj string) string {
+	depth := 0
+	expectKey := true
+	for i := 1; i < len(obj); i++ {
+		c := obj[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if depth == 0 && expectKey {
+			if c == '}' {
+				return ""
+			}
+			keyStart, keyEnd := i, i
+			if c == '"' || c == '\'' {
+				end := nextManifestStringEnd(obj, i)
+				keyStart, keyEnd = i+1, end-1
+				i = end
+			} else {
+				for i < len(obj) && obj[i] != ':' && obj[i] != ' ' && obj[i] != '\t' && obj[i] != '\r' && obj[i] != '\n' && obj[i] != '}' {
+					i++
+				}
+				keyEnd = i
+			}
+			for i < len(obj) && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' || obj[i] == '\n') {
+				i++
+			}
+			if i >= len(obj) || obj[i] != ':' {
+				expectKey = false
+				continue
+			}
+			key := obj[keyStart:keyEnd]
+			i++
+			for i < len(obj) && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' || obj[i] == '\n') {
+				i++
+			}
+			if key == "source" && i < len(obj) && (obj[i] == '"' || obj[i] == '\'') {
+				end := nextManifestStringEnd(obj, i)
+				if end > i+1 {
+					return obj[i+1 : end-1]
+				}
+				return ""
+			}
+			expectKey = false
+			if i >= len(obj) {
+				return ""
+			}
+			i--
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			i = nextManifestStringEnd(obj, i) - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			} else if c == '}' {
+				return ""
+			}
+		case ',':
+			if depth == 0 {
+				expectKey = true
+			}
+		}
+	}
+	return ""
 }
 
 func nextManifestStringEnd(body string, start int) int {

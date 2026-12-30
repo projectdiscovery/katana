@@ -162,7 +162,7 @@ func TestIsNextBuildManifest(t *testing.T) {
 
 func TestParseNextBuildManifestDestinationBeforeSource(t *testing.T) {
 	// destination before source in the same rewrite object must still see source's params
-	body := `self.__BUILD_MANIFEST={rewrites:{beforeFiles:[{destination:"/users/$id",source:"/u/:id"},{destination:"/search?q=:id",source:"/find/:id"},{destination:"/docs?filter=:literal",source:"/d"},{destination:"/ok",source:"/old"}],afterFiles:[],fallback:[]}};`
+	body := `self.__BUILD_MANIFEST={rewrites:{beforeFiles:[{destination:"/users/$id",source:"/u/:id"},{destination:"/search?q=:id",source:"/find/:id"},{destination:"/docs?filter=:literal",source:"/d"},{destination:"/ok",source:"/old"},{destination:"/give/$5",has:[{type:"query",key:"q",value:"source:'/u/:id'"}],source:"/give"}],afterFiles:[],fallback:[]}};`
 	_, rewrites, _ := ParseNextBuildManifest(body)
-	require.Equal(t, []string{"/docs?filter=:literal", "/d", "/ok", "/old"}, rewrites)
+	require.Equal(t, []string{"/docs?filter=:literal", "/d", "/ok", "/old", "/give/$5", "/give"}, rewrites)
 }
