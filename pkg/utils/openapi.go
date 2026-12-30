@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
@@ -72,6 +73,9 @@ type openAPISpec struct {
 var (
 	pathTemplateRegex   = regexp.MustCompile(`\{([^{}/]+)\}`)
 	serverVariableRegex = regexp.MustCompile(`\{([^{}]+)\}`)
+	// a surrogate, with its other half if there is one, or any other escape, so
+	// that the slash in `\\/` is not taken for an escaped one
+	jsonEscapeRegex = regexp.MustCompile(`\\u[dD][89a-fA-F][0-9a-fA-F]{2}(?:\\u[dD][c-fC-F][0-9a-fA-F]{2})?|\\.`)
 )
 
 // OpenAPIEndpoints returns the GET endpoints that a Swagger 2.0 or OpenAPI 3
@@ -82,7 +86,7 @@ var (
 // them could change data on the target.
 func OpenAPIEndpoints(data []byte) ([]string, bool) {
 	var spec openAPISpec
-	if err := yaml.Unmarshal(data, &spec); err != nil {
+	if err := yaml.Unmarshal(normalizeJSONEscapes(data), &spec); err != nil {
 		return nil, false
 	}
 	if (spec.OpenAPI == "" && spec.Swagger == "") || len(spec.Paths) == 0 {
@@ -108,6 +112,27 @@ func OpenAPIEndpoints(data []byte) ([]string, bool) {
 	}
 	sort.Strings(endpoints)
 	return endpoints, true
+}
+
+// normalizeJSONEscapes replaces the string escapes of a JSON document that the
+// YAML decoder rejects: "\/", which PHP's json_encode writes for every slash,
+// and surrogates such as "\ud83d\ude80". Everything else is left as written.
+func normalizeJSONEscapes(data []byte) []byte {
+	if !json.Valid(data) {
+		return data
+	}
+	return jsonEscapeRegex.ReplaceAllFunc(data, func(escape []byte) []byte {
+		switch {
+		case escape[1] == '/':
+			return []byte("/")
+		case len(escape) > 2:
+			var decoded string
+			if err := json.Unmarshal([]byte(`"`+string(escape)+`"`), &decoded); err == nil {
+				return []byte(decoded)
+			}
+		}
+		return escape
+	})
 }
 
 func (s *openAPISpec) prefix() (string, bool) {

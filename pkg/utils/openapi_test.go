@@ -68,6 +68,26 @@ paths:
 		require.Equal(t, []string{"/releases/1.0", "/reports/2024-01-31", "/stores/0123", "/tags/2.10"}, endpoints)
 	})
 
+	t.Run("json string escapes", func(t *testing.T) {
+		for name, spec := range map[string]string{
+			"escaped slash":  `{"openapi":"3.0.0","servers":[{"url":"\/api"}],"paths":{"\/users":{"get":{}},"\/v\/{version}":{"get":{"parameters":[{"name":"version","in":"path","example":1.0}]}}}}`,
+			"surrogate pair": `{"openapi":"3.0.0","info":{"description":"\ud83d\ude80"},"servers":[{"url":"/api"}],"paths":{"/users":{"get":{}},"/v/{version}":{"get":{"parameters":[{"name":"version","in":"path","example":1.0}]}}}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				endpoints, ok := OpenAPIEndpoints([]byte(spec))
+				require.True(t, ok)
+				require.Equal(t, []string{"/api/users", "/api/v/1.0"}, endpoints)
+			})
+		}
+	})
+
+	t.Run("other json escapes are kept", func(t *testing.T) {
+		spec := `{"openapi":"3.0.0","info":{"description":"\u007f \u0000 \ud83d \\/"},"paths":{"\/v\/{id}":{"get":{"parameters":[{"name":"id","in":"path","example":"\u0085"}]}}}}`
+		endpoints, ok := OpenAPIEndpoints([]byte(spec))
+		require.True(t, ok)
+		require.Equal(t, []string{"/v/%C2%85"}, endpoints)
+	})
+
 	t.Run("absolute and templated servers", func(t *testing.T) {
 		endpoints, ok := OpenAPIEndpoints([]byte(`{"openapi":"3.1.0","servers":[{"url":"https://api.example.com/v2/"}],"paths":{"/ping":{"get":{}}}}`))
 		require.True(t, ok)
