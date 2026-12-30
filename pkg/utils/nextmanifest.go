@@ -73,41 +73,44 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
 	// backreference such as $1 is a pattern in an absolute destination or when
 	// the source capturing it is a pattern, not a literal path such as /give/$5
-	var lastSource string
-	var lastSourceParams map[string]bool
-	var hasParams map[string]bool
-	var rewriteEnd int
 	// page keys resolve under the basePath and rewrites from the origin, so the
 	// same path in both names two URLs
 	seenRewrite := map[string]bool{}
-	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1) {
-		if match[0] >= rewriteEnd {
-			rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, match[0])
-			lastSource = ""
-			lastSourceParams = nil
+	rewriteMatches := nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1)
+	rewriteEnd := 0
+	for i := 0; i < len(rewriteMatches); {
+		var hasParams map[string]bool
+		rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, rewriteMatches[i][0])
+		end := i + 1
+		for end < len(rewriteMatches) && rewriteMatches[end][0] < rewriteEnd {
+			end++
 		}
-		key := body[match[2]:match[3]]
-		value := ""
-		if match[4] >= 0 {
-			value = body[match[4]:match[5]]
-		} else if match[6] >= 0 {
-			value = body[match[6]:match[7]]
+		var sourcePath string
+		var sourceParams map[string]bool
+		for _, match := range rewriteMatches[i:end] {
+			if body[match[2]:match[3]] == "source" {
+				value := nextManifestMatchValue(body, match)
+				sourcePath = nextManifestRewritePath(value)
+				sourceParams = nextManifestRewriteParamSet(sourcePath)
+				break
+			}
 		}
-		path := nextManifestRewritePath(value)
-		if key == "source" {
-			lastSource = path
-			lastSourceParams = nextManifestRewriteParamSet(path)
+		for _, match := range rewriteMatches[i:end] {
+			key := body[match[2]:match[3]]
+			value := nextManifestMatchValue(body, match)
+			path := nextManifestRewritePath(value)
+			if nextManifestRewriteQueryHasParam(value, sourcePath != "", sourceParams, hasParams) {
+				continue
+			}
+			if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(sourcePath, ":(*"))) {
+				continue
+			}
+			if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
+				seenRewrite[value] = true
+				rewrites = append(rewrites, value)
+			}
 		}
-		if nextManifestRewriteQueryHasParam(value, lastSource != "", lastSourceParams, hasParams) {
-			continue
-		}
-		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
-			continue
-		}
-		if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
-			seenRewrite[value] = true
-			rewrites = append(rewrites, value)
-		}
+		i = end
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
 		if asset := match[1]; !seen[asset] {
@@ -256,4 +259,14 @@ func NextBuildManifestRouteBasePath(body, manifestPrefix string) string {
 		}
 	}
 	return manifestPrefix
+}
+
+func nextManifestMatchValue(body string, match []int) string {
+	if match[4] >= 0 {
+		return body[match[4]:match[5]]
+	}
+	if match[6] >= 0 {
+		return body[match[6]:match[7]]
+	}
+	return ""
 }

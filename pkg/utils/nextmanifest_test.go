@@ -159,3 +159,10 @@ func TestIsNextBuildManifest(t *testing.T) {
 	require.False(t, IsNextBuildManifest("/static/_buildManifest.js"))
 	require.False(t, IsNextBuildManifest("/_next/static/x/_ssgManifest.js"))
 }
+
+func TestParseNextBuildManifestDestinationBeforeSource(t *testing.T) {
+	// destination before source in the same rewrite object must still see source's params
+	body := `self.__BUILD_MANIFEST={rewrites:{beforeFiles:[{destination:"/users/$id",source:"/u/:id"},{destination:"/search?q=:id",source:"/find/:id"},{destination:"/docs?filter=:literal",source:"/d"},{destination:"/ok",source:"/old"}],afterFiles:[],fallback:[]}};`
+	_, rewrites, _ := ParseNextBuildManifest(body)
+	require.Equal(t, []string{"/docs?filter=:literal", "/d", "/ok", "/old"}, rewrites)
+}
