@@ -1593,7 +1593,27 @@ func TestFormAssociatedControls(t *testing.T) {
 		navigationRequests := bodyFormTagParser(nil, false)(resp)
 		require.Len(t, navigationRequests, 2)
 		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-ancestor.found?mine=1", navigationRequests[0].URL, "a control whose form attribute names another form or no form must not join its ancestor's data set")
-		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-other.found?theirs=4&other=2", navigationRequests[1].URL, "the control belongs to the form its form attribute names")
+		otherURL, err := url.Parse(navigationRequests[1].URL)
+		require.NoError(t, err)
+		require.Equal(t, "/test/reassoc-other.found", otherURL.Path)
+		require.Equal(t, url.Values{"theirs": {"4"}, "other": {"2"}}, otherURL.Query(), "the control belongs to the form its form attribute names")
+	})
+	t.Run("a duplicated form id associates linked controls with the first form only", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<input type="text" name="ext" value="9" form="dup">
+		<form id="dup" action="/test/dup-first.found" method="GET">
+			<input type="text" name="a" value="1">
+		</form>
+		<form id="dup" action="/test/dup-second.found" method="GET">
+			<input type="text" name="b" value="2">
+		</form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		firstURL, err := url.Parse(navigationRequests[0].URL)
+		require.NoError(t, err)
+		require.Equal(t, "/test/dup-first.found", firstURL.Path)
+		require.Equal(t, url.Values{"a": {"1"}, "ext": {"9"}}, firstURL.Query(), "first form with duplicated id must receive the linked control")
+		require.Equal(t, "https://security-crawl-maze.app/test/dup-second.found?b=2", navigationRequests[1].URL, "second form with duplicated id must not receive the linked control")
 	})
 	t.Run("a control in a nested form is only submitted with the nearest form", func(t *testing.T) {
 		// a form end tag inside an open div lets the next form nest in the first
