@@ -59,6 +59,11 @@ func TestBodyCacheWaiterDoesNotDeadlockWhenLeaderPanics(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	cache := newBodyCache()
+	waiterJoined := make(chan struct{})
+	var joinOnce sync.Once
+	cache.onWait = func() {
+		joinOnce.Do(func() { close(waiterJoined) })
+	}
 	target := srv.URL + "/robots.txt"
 	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
 
@@ -89,8 +94,12 @@ func TestBodyCacheWaiterDoesNotDeadlockWhenLeaderPanics(t *testing.T) {
 		_, err := cache.fetch(waiterCtx, client, &requestHooks{}, &requestLimit{}, target, maxRobotsSize)
 		waiterRes <- err
 	}()
-	// Wait until the waiter is registered behind the leader.
-	time.Sleep(50 * time.Millisecond)
+	// Wait until the waiter observes the leader's inflight slot before panicking.
+	select {
+	case <-waiterJoined:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not join leader inflight slot")
+	}
 	close(release)
 	<-leaderDone
 

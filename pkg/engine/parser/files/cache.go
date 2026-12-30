@@ -58,6 +58,7 @@ func (f *knownFile) size() int {
 // host that throttles the crawl is objecting to.
 type bodyCache struct {
 	mu       sync.Mutex
+	onWait func()
 	entries  map[string]*knownFile
 	kept     int
 	inflight map[string]*inflightFetch
@@ -134,7 +135,11 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 	if c != nil {
 		c.mu.Lock()
 		if running, ok := c.inflight[rawURL]; ok {
+			onWait := c.onWait
 			c.mu.Unlock()
+			if onWait != nil {
+				onWait()
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
