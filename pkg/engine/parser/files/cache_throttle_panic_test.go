@@ -43,8 +43,12 @@ func TestBodyCacheThrottledSeedDoesNotPoisonUnthrottledWaiter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, file)
 
-	// Calling fetch with a throttled context also fails fast without touching the cache entry or server.
-	_, throttledErr := cache.fetch(throttledCtx, client, &requestHooks{}, &requestLimit{}, srv.URL+"/other", maxRobotsSize)
+	// A throttled seed fails fast instead of waiting on another seed's fetch.
+	other := srv.URL + "/other"
+	cache.inflight[other] = &inflightFetch{done: make(chan struct{})}
+	waitCtx, cancel := context.WithTimeout(throttledCtx, time.Second)
+	defer cancel()
+	_, throttledErr := cache.fetch(waitCtx, client, &requestHooks{}, &requestLimit{}, other, maxRobotsSize)
 	require.ErrorIs(t, throttledErr, errKnownFilesThrottled)
 
 	mu.Lock()

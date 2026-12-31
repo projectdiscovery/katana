@@ -58,10 +58,12 @@ func (f *knownFile) size() int {
 // host that throttles the crawl is objecting to.
 type bodyCache struct {
 	mu       sync.Mutex
-	onWait func()
 	entries  map[string]*knownFile
 	kept     int
 	inflight map[string]*inflightFetch
+	// onWait, when set, runs after a fetch joins another seed's inflight
+	// fetch, so a test can order the leader after the waiter
+	onWait func()
 }
 
 // inflightFetch is a fetch another seed is already doing for the same URL. The
