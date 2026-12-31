@@ -92,3 +92,25 @@ func TestDocumentURLReadsTheSlashesOfAReferenceLikeABrowser(t *testing.T) {
 		require.Equal(t, want, resp.DocumentURL(in), "input %q", in)
 	}
 }
+
+// url.Parse leaves the query as written, and a raw space in it breaks the
+// request line
+func TestResolversEscapeTheQueryLikeABrowser(t *testing.T) {
+	base, err := url.Parse("https://example.com/shop/")
+	require.NoError(t, err)
+	resp := Response{Resp: &http.Response{Request: &http.Request{URL: base}}}
+
+	tests := map[string]string{
+		"/find?q=red shoes&p=2":    "https://example.com/find?q=red%20shoes&p=2",
+		"?q=red shoes":             "https://example.com/shop/?q=red%20shoes",
+		`/find?q="red"&r='<b>'`:    "https://example.com/find?q=%22red%22&r='%3Cb%3E'",
+		"/find?q=red%20shoes":      "https://example.com/find?q=red%20shoes",
+		"/find?q=red+shoes&x=50%":  "https://example.com/find?q=red+shoes&x=50%",
+		"/find?a=1|2&b[]=3&c={d}":  "https://example.com/find?a=1|2&b[]=3&c={d}",
+		"mailto:a@b.c?subject=a b": "mailto:a@b.c?subject=a%20b",
+	}
+	for in, want := range tests {
+		require.Equal(t, want, resp.DocumentURL(in), "document reference %q", in)
+		require.Equal(t, want, resp.ScriptURL(in), "script reference %q", in)
+	}
+}

@@ -177,8 +177,15 @@ func ResolveReference(base *url.URL, reference string) string {
 	if resolved.Scheme == "//" {
 		resolved.Scheme = base.Scheme
 	}
+	resolved.RawQuery = queryEscaper.Replace(resolved.RawQuery)
 	return CanonicalURL(resolved.String())
 }
+
+// queryEscaper escapes the printable ASCII characters that are not allowed in
+// a query and that a browser escapes. url.Parse keeps them as written, and a
+// raw space ends the request target, so a server answers it with 400. A browser
+// escapes "'" too, but it is a legal query character and is kept.
+var queryEscaper = strings.NewReplacer(" ", "%20", `"`, "%22", "<", "%3C", ">", "%3E")
 
 // trimExtraSlashes reads three or more leading slashes as the two that name a
 // host: a script written by a tool that joined a root and a path can spell a
