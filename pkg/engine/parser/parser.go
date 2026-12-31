@@ -1000,6 +1000,13 @@ func (set *formDataSet) write(key, value string, replace bool) {
 	if key == "" {
 		return
 	}
+	// record the UTF-8 entry before charset conversion so the destructive gate
+	// can inspect POST bodies across all encodings the same way GET does
+	if replace {
+		set.values.Set(key, value)
+	} else {
+		set.values.Add(key, value)
+	}
 	// a multipart or text/plain body carries the bytes themselves, so the
 	// conversion to the submission charset happens here; a urlencoded data set
 	// is converted once it has been escaped, in encode
@@ -1012,11 +1019,34 @@ func (set *formDataSet) write(key, value string, replace bool) {
 		_ = set.multipart.WriteField(key, value)
 	case set.isTextPlain():
 		set.textPlain = append(set.textPlain, normalizeLineBreaks(key)+"="+normalizeLineBreaks(value))
-	case replace:
-		set.values.Set(key, value)
-	default:
-		set.values.Add(key, value)
 	}
+}
+
+// isDestructive reports whether any entry in the form data set names a
+// destructive action, using the same query rules as GET submissions.
+func (set *formDataSet) isDestructive() bool {
+	if set.values.IsEmpty() {
+		return false
+	}
+	// urlencoded POST bodies go out as set.values.Encode(), so check the exact
+	// wire form (escaping '#' only so url.Parse does not split it as a fragment)
+	if set.multipart == nil && !set.isTextPlain() {
+		return destructive.Target("?" + strings.ReplaceAll(set.values.Encode(), "#", "%23"))
+	}
+	var q strings.Builder
+	set.values.Iterate(func(key string, values []string) bool {
+		ek := url.QueryEscape(key)
+		for _, v := range values {
+			if q.Len() > 0 {
+				q.WriteByte('&')
+			}
+			q.WriteString(ek)
+			q.WriteByte('=')
+			q.WriteString(url.QueryEscape(v))
+		}
+		return true
+	})
+	return destructive.Target("?" + q.String())
 }
 
 // normalizeLineBreaks turns a lone CR or LF into the CRLF a text/plain body
@@ -1282,6 +1312,10 @@ func bodyButtonFormactionTagParser(automaticFormFill bool, d decider.Decider, al
 						req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 					}
 				case http.MethodPost:
+					if !allowDestructive && body.isDestructive() {
+						navigationRequests = append(navigationRequests, newDocumentRequest(src, tag, "formaction", resp))
+						return
+					}
 					bodyString, contentType := body.encode()
 					req.Body = bodyString
 					req.Headers = map[string]string{"Content-Type": contentType}
@@ -1487,6 +1521,9 @@ func parseForms(ctx context.Context, resp *navigation.Response, d decider.Decide
 			}
 			req.URL = navigation.EncodeFormURLInCharset(submitted, body.charset)
 		case "POST":
+			if !allowDestructive && body.isDestructive() {
+				return
+			}
 			bodyString, contentType := body.encode()
 			req.Body = bodyString
 			req.Headers = map[string]string{"Content-Type": contentType}

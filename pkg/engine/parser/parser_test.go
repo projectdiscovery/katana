@@ -2340,3 +2340,128 @@ func TestAGetFormIsGatedOnWhatItSubmits(t *testing.T) {
 	}
 	require.Equal(t, []string{"GET http://example.com/account"}, formaction)
 }
+
+// A POST submission carries its fields in the body, so the destructive gate
+// reads them across all form encodings and before charset conversion, matching
+// GET submissions. A refused formaction still discovers its target as a plain GET.
+func TestAPostFormIsGatedOnItsFields(t *testing.T) {
+	makeResp := func(t *testing.T, page, charset string) *navigation.Response {
+		t.Helper()
+		reader, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+		require.NoError(t, err)
+		return &navigation.Response{
+			Depth:        1,
+			RootHostname: "example.com",
+			Reader:       reader,
+			Charset:      charset,
+			Resp:         &http.Response{Request: &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com", Path: "/"}}},
+		}
+	}
+
+	t.Run("form parser skips destructive POST fields across encodings and keeps benign ones", func(t *testing.T) {
+		page := `<html><body>
+			<form action="/post-hidden" method="POST"><input type="hidden" name="action" value="delete"></form>
+			<form action="/post-button" method="POST"><button type="submit" name="action" value="delete">Go</button></form>
+			<form action="/post-multipart" method="POST" enctype="multipart/form-data"><input type="hidden" name="action" value="delete"></form>
+			<form action="/post-textplain" method="POST" enctype="text/plain"><input type="hidden" name="action" value="delete"></form>
+			<form action="/post-url-amp" method="POST"><input type="text" name="q" value="a&amp;action=delete"></form>
+			<form action="/post-url-plus" method="POST"><input type="hidden" name="action" value="cancel+order"></form>
+			<form action="/post-url-pct" method="POST"><input type="hidden" name="action" value="%64elete"></form>
+			<form action="/post-benign" method="POST"><input type="hidden" name="action" value="update"></form>
+			<form action="/post-url-hash" method="POST"><input type="text" name="q" value="x#action=delete"></form>
+			<form action="/post-url-literal-pct" method="POST"><input type="text" name="q" value="100%"></form>
+			<form action="/post-mp-amp" method="POST" enctype="multipart/form-data"><input type="text" name="q" value="a&amp;action=delete"></form>
+			<form action="/post-txt-amp" method="POST" enctype="text/plain"><input type="text" name="q" value="a&amp;action=delete"></form>
+		</body></html>`
+
+		resp := makeResp(t, page, "")
+		var gated []string
+		for _, nr := range bodyFormTagParser(nil, false)(resp) {
+			gated = append(gated, nr.Method+" "+nr.URL)
+		}
+		require.Equal(t, []string{
+			"POST http://example.com/post-benign",
+			"POST http://example.com/post-url-hash",
+			"POST http://example.com/post-url-literal-pct",
+			"POST http://example.com/post-mp-amp",
+			"POST http://example.com/post-txt-amp",
+		}, gated)
+
+		var allowed []string
+		for _, nr := range bodyFormTagParser(nil, true)(resp) {
+			allowed = append(allowed, nr.Method+" "+nr.URL)
+		}
+		require.Equal(t, []string{
+			"POST http://example.com/post-hidden",
+			"POST http://example.com/post-button",
+			"POST http://example.com/post-multipart",
+			"POST http://example.com/post-textplain",
+			"POST http://example.com/post-url-amp",
+			"POST http://example.com/post-url-plus",
+			"POST http://example.com/post-url-pct",
+			"POST http://example.com/post-benign",
+			"POST http://example.com/post-url-hash",
+			"POST http://example.com/post-url-literal-pct",
+			"POST http://example.com/post-mp-amp",
+			"POST http://example.com/post-txt-amp",
+		}, allowed)
+	})
+
+	t.Run("legacy charset POST forms are gated before charset conversion", func(t *testing.T) {
+		page := `<html><body>
+			<form action="/sjis-url" method="POST"><input type="hidden" name="action" value="削除"></form>
+			<form action="/sjis-mp" method="POST" enctype="multipart/form-data"><input type="hidden" name="action" value="削除"></form>
+			<form action="/sjis-txt" method="POST" enctype="text/plain"><input type="hidden" name="action" value="削除"></form>
+		</body></html>`
+
+		resp := makeResp(t, page, "shift_jis")
+		require.Empty(t, bodyFormTagParser(nil, false)(resp))
+	})
+
+	t.Run("formaction POST falls back to plain GET when fields are destructive", func(t *testing.T) {
+		page := `<html><body>
+			<form method="POST">
+				<input type="hidden" name="action" value="delete">
+				<button type="submit" formaction="/fa-hidden">Go</button>
+				<button type="submit" formaction="/fa-multipart" formenctype="multipart/form-data">Go</button>
+				<button type="submit" formaction="/fa-textplain" formenctype="text/plain">Go</button>
+			</form>
+			<form method="GET">
+				<input type="hidden" name="id" value="1">
+				<button type="submit" formaction="/fa-btn" formmethod="post" name="action" value="delete">Go</button>
+			</form>
+			<form method="POST">
+				<input type="hidden" name="action" value="update">
+				<button type="submit" formaction="/fa-benign">Go</button>
+			</form>
+		</body></html>`
+
+		resp := makeResp(t, page, "")
+		var gated []string
+		for _, nr := range bodyButtonFormactionTagParser(true, nil, false)(resp) {
+			gated = append(gated, nr.Method+" "+nr.URL)
+			if nr.Method == http.MethodGet {
+				require.Empty(t, nr.Body)
+			}
+		}
+		require.Equal(t, []string{
+			"GET http://example.com/fa-hidden",
+			"GET http://example.com/fa-multipart",
+			"GET http://example.com/fa-textplain",
+			"GET http://example.com/fa-btn",
+			"POST http://example.com/fa-benign",
+		}, gated)
+
+		var allowed []string
+		for _, nr := range bodyButtonFormactionTagParser(true, nil, true)(resp) {
+			allowed = append(allowed, nr.Method+" "+nr.URL)
+		}
+		require.Equal(t, []string{
+			"POST http://example.com/fa-hidden",
+			"POST http://example.com/fa-multipart",
+			"POST http://example.com/fa-textplain",
+			"POST http://example.com/fa-btn",
+			"POST http://example.com/fa-benign",
+		}, allowed)
+	})
+}
