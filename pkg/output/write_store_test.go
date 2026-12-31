@@ -62,6 +62,24 @@ func TestWriteStoreFieldsKeepsUnfilteredResults(t *testing.T) {
 	require.Equal(t, "http://example.com/a.png\n", string(data))
 }
 
+func TestWriteFieldsToFileWithoutBlankLines(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.txt")
+	writer, err := New(Options{
+		Fields:             "key",
+		OutputFile:         out,
+		FieldConfig:        writeFieldConfig(t),
+		ExtensionValidator: extensions.NewValidator(nil, nil, true),
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(&Result{Request: &navigation.Request{URL: "http://example.com/a?x=1&y=2"}}))
+	require.NoError(t, writer.Write(&Result{Request: &navigation.Request{URL: "http://example.com/b?z=3"}}))
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.Equal(t, "x\ny\nz\n", string(data))
+}
+
 func storeWriter(t *testing.T) (Writer, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "responses")
