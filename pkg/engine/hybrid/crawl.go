@@ -656,6 +656,13 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		return nil, errkit.Wrap(err, "hybrid: url could not be parsed")
 	}
 
+	docURL := parsed.URL
+	if info, infoErr := sessionPage.Timeout(timeout).Info(); infoErr == nil && info != nil && info.URL != "" {
+		if finalURL, parseErr := url.Parse(info.URL); parseErr == nil && finalURL.Host != "" && (finalURL.Scheme == "http" || finalURL.Scheme == "https") {
+			docURL = finalURL
+		}
+	}
+
 	// Precedence guard: a main document that reached loadingFailed is a
 	// transport failure, no artifact — regardless of whatever the async
 	// response-stage hijack left in `response`. Keyed on the watcher's recorded
@@ -698,16 +705,25 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 
 	response.Body = body
 	response.BodyIsUTF8 = true
-	if response.Reader != nil {
-		response.Reader.Url, _ = url.Parse(request.URL)
-		if c.Options.Options.FormExtraction {
-			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
-		}
-	}
-
 	response.Reader, err = goquery.NewDocumentFromReader(strings.NewReader(response.Body))
 	if err != nil {
 		return nil, errkit.Wrap(err, "hybrid: could not parse html")
+	}
+	response.Reader.Url = docURL
+	if c.Options.Options.FormExtraction {
+		formDoc := response.Reader
+		if domResult != nil && domResult.Root != nil {
+			if shadowHTML, shadowErr := (proto.DOMGetOuterHTML{
+				NodeID:           domResult.Root.NodeID,
+				IncludeShadowDOM: true,
+			}).Call(sessionPage.Timeout(timeout)); shadowErr == nil && shadowHTML.OuterHTML != "" {
+				if parsedDoc, parseErr := goquery.NewDocumentFromReader(strings.NewReader(shadowHTML.OuterHTML)); parseErr == nil {
+					parsedDoc.Url = docURL
+					formDoc = parsedDoc
+				}
+			}
+		}
+		response.Forms = append(response.Forms, utils.ParseFormFields(formDoc)...)
 	}
 
 	response.XhrRequests = xhrRequests
