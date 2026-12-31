@@ -154,7 +154,12 @@ func BuildHttpClient(dialer *fastdialer.Dialer, options *types.Options, redirect
 	}
 
 	// Attempts to overwrite the dial function with the socks proxied version
-	if proxyURL, err := url.Parse(options.Proxy); options.Proxy != "" && err == nil {
+	if options.Proxy != "" {
+		proxyURL, err := url.Parse(options.Proxy)
+		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
+			// url.Parse errors can quote parts of the userinfo, so the cause is not included.
+			return nil, nil, errkit.New("invalid proxy url: expected scheme://[user:pass@]host:port with special characters in credentials percent-encoded")
+		}
 		if ok, err := proxyutil.IsBurp(options.Proxy); err == nil && ok {
 			transport.TLSClientConfig.MaxVersion = tls.VersionTLS12
 		}
