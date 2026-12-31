@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -13,8 +14,9 @@ import (
 // and the endpoints found in a source map's original sources.
 const SourceMapAttribute = "sourcemap"
 
-// The spec also allows the legacy //@ form, and the last comment wins.
-var sourceMappingURLRegex = regexp.MustCompile(`(?m)^[ \t]*//[#@][ \t]*sourceMappingURL=([^\s'"]+)[ \t]*\r?$`)
+// The spec allows line comments (//[#@]), block comments (/*[#@] ... */),
+// and the legacy @ marker; the last comment wins.
+var sourceMappingURLRegex = regexp.MustCompile(`(?m)^[ \t]*(?://[#@][ \t]*sourceMappingURL=([^\s'"]+)[ \t]*|/\*[#@][ \t]*sourceMappingURL=([^\s'"]+?)[ \t]*\*/[ \t]*)\r?$`)
 
 // SourceMapURL returns the source map location a script declares, from the
 // SourceMap (or older X-SourceMap) header or else from its last
@@ -31,7 +33,11 @@ func SourceMapURL(header http.Header, body string) string {
 	if len(matches) == 0 {
 		return ""
 	}
-	return matches[len(matches)-1][1]
+	last := matches[len(matches)-1]
+	if last[1] != "" {
+		return last[1]
+	}
+	return last[2]
 }
 
 // DecodeSourceMapDataURI returns the source map inlined in a data: URI.
@@ -64,12 +70,32 @@ type sourceMap struct {
 	} `json:"sections"`
 }
 
+// StripSourceMapXSSI removes the optional XSSI protection prefix defined by
+// the Source Map specification (")]}'" or ")]}" followed by a line break).
+func StripSourceMapXSSI(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte(")]}'")) {
+		trimmed = trimmed[4:]
+	} else if bytes.HasPrefix(trimmed, []byte(")]}")) {
+		trimmed = trimmed[3:]
+	} else {
+		return data
+	}
+	if bytes.HasPrefix(trimmed, []byte("\r\n")) {
+		return bytes.TrimSpace(trimmed[2:])
+	}
+	if bytes.HasPrefix(trimmed, []byte("\n")) || bytes.HasPrefix(trimmed, []byte("\r")) {
+		return bytes.TrimSpace(trimmed[1:])
+	}
+	return data
+}
+
 // SourceMapContents returns the original sources embedded in a source map,
 // including those of an index map's sections. A map without sourcesContent
 // only lists file names, so it yields nothing.
 func SourceMapContents(data []byte) ([]string, error) {
 	var sm sourceMap
-	if err := json.Unmarshal(data, &sm); err != nil {
+	if err := json.Unmarshal(StripSourceMapXSSI(data), &sm); err != nil {
 		return nil, err
 	}
 	return sm.contents(), nil

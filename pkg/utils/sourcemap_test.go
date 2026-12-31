@@ -16,6 +16,11 @@ func TestSourceMapURL(t *testing.T) {
 	require.Equal(t, "second.map", SourceMapURL(nil, "//# sourceMappingURL=first.map\nvar a=1;\n//# sourceMappingURL=second.map\n"))
 	require.Empty(t, SourceMapURL(nil, `var s="//# sourceMappingURL=in-a-string.map";`))
 	require.Empty(t, SourceMapURL(nil, "var a=1;"))
+	require.Equal(t, "app.js.map", SourceMapURL(nil, "var a=1;\n/*# sourceMappingURL=app.js.map */\n"))
+	require.Equal(t, "app.js.map", SourceMapURL(nil, "var a=1;\n/*# sourceMappingURL=app.js.map*/\n"))
+	require.Equal(t, "old.map", SourceMapURL(nil, "var a=1;\n/*@ sourceMappingURL=old.map */"))
+	require.Equal(t, "second.map", SourceMapURL(nil, "//# sourceMappingURL=first.map\n/*# sourceMappingURL=second.map */\n"))
+	require.Empty(t, SourceMapURL(nil, `var s="/*# sourceMappingURL=in-a-string.map */";`))
 
 	header := http.Header{}
 	header.Set("SourceMap", "/maps/app.map")
@@ -53,6 +58,14 @@ func TestSourceMapContents(t *testing.T) {
 	contents, err = SourceMapContents([]byte(`{"version":3,"sources":["a.ts"],"mappings":"AAAA"}`))
 	require.NoError(t, err)
 	require.Empty(t, contents)
+
+	contents, err = SourceMapContents([]byte(")]}'\n" + `{"version":3,"sources":["a.ts"],"sourcesContent":["fetch('/api/xssi')"]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"fetch('/api/xssi')"}, contents)
+
+	contents, err = SourceMapContents([]byte(")]}\r\n" + `{"version":3,"sources":["a.ts"],"sourcesContent":["fetch('/api/xssi2')"]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"fetch('/api/xssi2')"}, contents)
 
 	_, err = SourceMapContents([]byte(`{"version":3,"sourcesContent":["trunc`))
 	require.Error(t, err)
