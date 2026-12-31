@@ -22,6 +22,13 @@ func TestSourceMapURL(t *testing.T) {
 	require.Equal(t, "second.map", SourceMapURL(nil, "//# sourceMappingURL=first.map\n/*# sourceMappingURL=second.map */\n"))
 	require.Empty(t, SourceMapURL(nil, `var s="/*# sourceMappingURL=in-a-string.map */";`))
 
+	// Directive-like text inside a multiline template literal is not a comment.
+	require.Equal(t, "real.map", SourceMapURL(nil, "//# sourceMappingURL=real.map\nconst sample = `\n/*# sourceMappingURL=example.map */\n`;\n"))
+	require.Equal(t, "real.map", SourceMapURL(nil, "//# sourceMappingURL=real.map\nconst sample = `\n//# sourceMappingURL=example.map\n`;\n"))
+	require.Equal(t, "real.map", SourceMapURL(nil, "const sample = `\n/*# sourceMappingURL=example.map */\n`;\n//# sourceMappingURL=real.map\n"))
+	// A later genuine block-comment directive still wins.
+	require.Equal(t, "later.map", SourceMapURL(nil, "//# sourceMappingURL=real.map\nconst sample = `\n/*# sourceMappingURL=example.map */\n`;\n/*# sourceMappingURL=later.map */\n"))
+
 	header := http.Header{}
 	header.Set("SourceMap", "/maps/app.map")
 	require.Equal(t, "/maps/app.map", SourceMapURL(header, "//# sourceMappingURL=app.js.map"))

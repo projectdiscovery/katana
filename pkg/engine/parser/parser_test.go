@@ -1069,6 +1069,12 @@ func TestSourceMapParsers(t *testing.T) {
 		require.Equal(t, "sourcemap", requests[0].Attribute)
 	})
 
+	t.Run("directive-like text in a template literal is ignored", func(t *testing.T) {
+		body := "//# sourceMappingURL=real.map\nconst sample = `\n/*# sourceMappingURL=example.map */\n`;\n"
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/app.min.js", body, nil))
+		require.Equal(t, []string{"https://example.com/static/real.map"}, urls(requests))
+	})
+
 	t.Run("xssi-prefixed map yields endpoints even without .map extension", func(t *testing.T) {
 		body := ")]}'\n" + `{"version":3,"sources":["src/api.ts"],"sourcesContent":["fetch('/api/v2/xssi-secret')"],"mappings":"AAAA"}`
 		requests := sourceMapParser(jsResp("https://example.com/sourcemaps/bundle", body, nil))
