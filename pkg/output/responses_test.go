@@ -71,7 +71,7 @@ func TestGetResponseHostRejectsTraversalAndUnsafeHosts(t *testing.T) {
 		_, err := getResponseHost(rawURL)
 		require.Error(t, err, "expected error for unsafe host URL %q", rawURL)
 
-		_, fw, err := getResponseFile(storeDir, rawURL, "")
+		_, fw, err := getResponseFile(storeDir, &navigation.Request{URL: rawURL}, "")
 		require.Error(t, err, "getResponseFile must reject unsafe host URL %q", rawURL)
 		require.Nil(t, fw)
 	}
