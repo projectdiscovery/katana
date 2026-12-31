@@ -252,6 +252,10 @@ func FormInputFillSuggestionsWithDecider(ctx context.Context, d decider.Decider,
 func FormSelectFill(inputs []FormSelect) mapsutil.OrderedMap[string, string] {
 	data := mapsutil.NewOrderedMap[string, string]()
 	for _, input := range inputs {
+		// a disabled option, often the "Choose..." prompt, is never submitted
+		input.SelectOptions = slices.DeleteFunc(slices.Clone(input.SelectOptions), func(option SelectOption) bool {
+			return option.Attributes.Has("disabled")
+		})
 		for _, option := range input.SelectOptions {
 			if option.Selected != "" {
 				data.Set(input.Name, option.Value)
@@ -338,7 +342,14 @@ func ConvertGoquerySelectionToFormInput(item *goquery.Selection) FormInput {
 // It extracts the attributes from the goquery.Selection object and populates a SelectOption object with the extracted values.
 func ConvertGoquerySelectionToSelectOption(item *goquery.Selection) SelectOption {
 	attrs := item.Nodes[0].Attr
-	input := SelectOption{Attributes: mapsutil.NewOrderedMap[string, string]()}
+	// an option without a value attribute has its text as value, with ASCII
+	// whitespace stripped and collapsed: a no-break space is submitted
+	input := SelectOption{
+		Value: strings.Join(strings.FieldsFunc(item.Text(), func(r rune) bool {
+			return strings.ContainsRune(asciiWhitespace, r)
+		}), " "),
+		Attributes: mapsutil.NewOrderedMap[string, string](),
+	}
 	for _, attribute := range attrs {
 		switch attribute.Key {
 		case "value":
