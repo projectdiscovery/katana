@@ -207,7 +207,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// must not swallow it; it dedupes on its own key so repeated
 			// discoveries of the same fields still report once.
 			if len(nr.CustomFields) > 0 {
-				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
 					s.Output(nr, nil, ErrMaxDepthReached)
 				}
 				continue

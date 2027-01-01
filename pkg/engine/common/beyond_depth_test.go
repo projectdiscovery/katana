@@ -113,6 +113,11 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	if len(writer.results) != 1 {
 		t.Fatalf("identical carrier reported again: %d results", len(writer.results))
 	}
+	// a carrier for the same URL with distinct custom fields beyond max depth is also reported
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"b@b.c"}}})
+	if len(writer.results) != 2 {
+		t.Fatalf("distinct carrier beyond max depth should also be reported: %d results", len(writer.results))
+	}
 }
 
 func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {
