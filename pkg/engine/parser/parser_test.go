@@ -1161,9 +1161,10 @@ func TestRegexBodyParsers(t *testing.T) {
 	t.Run("regexbody", func(t *testing.T) {
 		output.CustomFieldsMap = make(map[string]output.CustomFieldConfig)
 		resp := &navigation.Response{
-			Resp:  &http.Response{Request: &http.Request{URL: parsed.URL}},
-			Depth: 0,
-			Body:  "some content contact@example.com",
+			Resp:         &http.Response{Request: &http.Request{URL: parsed.URL}},
+			Depth:        0,
+			RootHostname: "security-crawl-maze.app",
+			Body:         "some content contact@example.com",
 		}
 
 		// set required regex
@@ -1177,6 +1178,7 @@ func TestRegexBodyParsers(t *testing.T) {
 		navigationRequests := customFieldRegexParser(resp)
 		var requireFields = map[string][]string{"email": {"contact@example.com"}}
 		require.Equal(t, requireFields, navigationRequests[0].CustomFields, "could not get correct url")
+		require.Equal(t, "security-crawl-maze.app", navigationRequests[0].RootHostname, "could not preserve root hostname")
 	})
 	t.Run("regexheader", func(t *testing.T) {
 		output.CustomFieldsMap = make(map[string]output.CustomFieldConfig)
