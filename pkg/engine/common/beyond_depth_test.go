@@ -118,6 +118,17 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	if len(writer.results) != 2 {
 		t.Fatalf("distinct carrier beyond max depth should also be reported: %d results", len(writer.results))
 	}
+	// same fields in different slice order deduplicate to the same identity
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c", "x@y.z"}}})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"x@y.z", "a@b.c"}}})
+	if len(writer.results) != 3 {
+		t.Fatalf("reordered duplicate custom fields should deduplicate: %d results", len(writer.results))
+	}
+	// beyond-depth error does not suppress the same fields when later emitted in scope
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1, CustomFields: map[string][]string{"email": {"a@b.c"}}})
+	if len(writer.results) != 4 || writer.results[3].Error != "" {
+		t.Fatalf("in-scope carrier after beyond-depth report should still emit: %d results", len(writer.results))
+	}
 }
 
 func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {

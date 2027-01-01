@@ -10,9 +10,11 @@ import (
 	"math"
 	"math/rand/v2"
 	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -207,7 +209,15 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// must not swallow it; it dedupes on its own key so repeated
 			// discoveries of the same fields still report once.
 			if len(nr.CustomFields) > 0 {
-				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
+				if !s.ValidateScope(nr.URL, nr.RootHostname) {
+					if s.Options.Options.DisplayOutScope {
+						if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+							s.Output(nr, nil, ErrOutOfScope)
+						}
+					}
+					continue
+				}
+				if s.Options.UniqueFilter.UniqueURL("fields-depth\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
 					s.Output(nr, nil, ErrMaxDepthReached)
 				}
 				continue
@@ -1524,7 +1534,13 @@ func depthIdentity(nr *navigation.Request, reqUrl string) string {
 // carriers for the same URL with different extracted values do not suppress
 // each other during deduplication.
 func customFieldsIdentity(fields map[string][]string) string {
-	b, err := json.Marshal(fields)
+	normalized := maps.Clone(fields)
+	for k, vals := range normalized {
+		copied := slices.Clone(vals)
+		slices.Sort(copied)
+		normalized[k] = copied
+	}
+	b, err := json.Marshal(normalized)
 	if err != nil {
 		return ""
 	}
