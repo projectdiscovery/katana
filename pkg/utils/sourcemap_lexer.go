@@ -1,6 +1,10 @@
 package utils
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 const (
 	// maxBracketDepth is the number of nested '(' or '{' tracked exactly in
@@ -42,6 +46,13 @@ func (s *bitStack) pop() bool {
 	return (s.bits[s.n/64] & (1 << (s.n % 64))) != 0
 }
 
+func (s *bitStack) peek() bool {
+	if s.n == 0 || s.n > maxBracketDepth {
+		return false
+	}
+	return (s.bits[(s.n-1)/64] & (1 << ((s.n - 1) % 64))) != 0
+}
+
 func (s *bitStack) len() int {
 	return s.n
 }
@@ -69,6 +80,12 @@ type jsLexer struct {
 	// follows the previous significant token in code, tracked as the lexer
 	// goes, so comments between that token and the '/' do not matter.
 	regexAllowed bool
+	// atStmtStart tells whether the next token begins a statement (used to
+	// distinguish labeled blocks such as "label: {}" from object literals).
+	atStmtStart bool
+	// labelCandidate tells whether the previous significant token was an
+	// identifier at a statement boundary, so a following ':' is a label.
+	labelCandidate bool
 	// prevWord is the identifier or keyword that ended at prevWordEnd, when
 	// the previous significant token is a word.
 	prevWord    string
@@ -92,9 +109,9 @@ type jsLexer struct {
 // lexMemo remembers failed forward lookups.
 type lexMemo struct {
 	noBlockClose bool // the script holds no "*/" at all
-	dqLine       int  // line start on which '"' strings do not close, or -1
-	sqLine       int  // line start on which ''' strings do not close, or -1
-	reLine       int  // line start on which regex literals do not close, or -1
+	dqLine       int  // fail limit up to which '"' strings do not close, or -1
+	sqLine       int  // fail limit up to which ''' strings do not close, or -1
+	reLine       int  // fail limit up to which regex literals do not close, or -1
 	tmplFail     int  // positions >= tmplFail start no closed template, or -1
 }
 
@@ -102,6 +119,7 @@ func newJSLexer(body string) *jsLexer {
 	return &jsLexer{
 		body:         body,
 		regexAllowed: true,
+		atStmtStart:  true,
 		prevWordEnd:  -1,
 		memo:         lexMemo{dqLine: -1, sqLine: -1, reLine: -1, tmplFail: -1},
 	}
@@ -109,6 +127,16 @@ func newJSLexer(body string) *jsLexer {
 
 func isSpaceByte(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+func isIdentStartRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.Is(unicode.Nl, r)
+}
+
+func isIdentContinueRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) ||
+		unicode.Is(unicode.Pc, r) || unicode.Is(unicode.Nl, r) ||
+		r == '\u200c' || r == '\u200d'
 }
 
 // lastDirective returns the URL of the last directive in a real comment.
@@ -161,15 +189,19 @@ func (l *jsLexer) lastDirective() string {
 			if ctrl {
 				l.lastSig = 'h'
 			}
+			l.atStmtStart = ctrl
+			l.labelCandidate = false
 		case c == ']':
 			if l.exprDepth > 0 {
 				l.exprDepth--
 			}
 			l.value(c)
 		case c == '{':
-			l.braceObject.push(l.objectBrace())
+			obj := l.objectBrace()
+			l.braceObject.push(obj)
 			l.exprDepth = 0
 			l.operator(c)
+			l.atStmtStart = !obj
 		case c == '}':
 			object := l.braceObject.pop()
 			l.exprDepth = 0
@@ -179,40 +211,45 @@ func (l *jsLexer) lastDirective() string {
 			if object {
 				l.lastSig = 'o'
 			}
+			l.atStmtStart = !object
+			l.labelCandidate = false
+		case c == ':':
+			if l.labelCandidate {
+				// Label colon (or 'default:'): the following statement starts a
+				// block, not an object literal.
+				l.labelCandidate = false
+				l.atStmtStart = true
+				l.regexAllowed = true
+				l.lastSig = ';'
+			} else {
+				l.operator(c)
+			}
 		case c == ';':
 			l.exprDepth = 0
 			l.operator(c)
+			l.atStmtStart = true
 		case c == '+' || c == '-':
 			if i+1 < n && body[i+1] == c {
 				// ++ and -- keep the previous token's role
+				l.atStmtStart = false
+				l.labelCandidate = false
 				i += 2
 				continue
 			}
 			l.operator(c)
+		case c >= '0' && c <= '9':
+			i = l.scanNumber(i)
+			continue
 		case isIdentByte(c):
-			j := i
-			for j < n && isIdentByte(body[j]) {
-				j++
-			}
-			word := body[i:j]
-			if l.lastSig == '.' {
-				// Property access ('.' or '?.'): reserved words are property
-				// names here, never statement or expression keywords.
-				l.regexAllowed = false
-				l.prevWord, l.prevWordEnd = "", -1
-				l.lastSig = 'p'
-			} else {
-				_, keyword := regexKeywords[word]
-				l.regexAllowed = keyword
-				l.prevWord, l.prevWordEnd = word, j
-				l.lastSig = 'w'
-				if c >= '0' && c <= '9' {
-					l.lastSig = 'n'
-				}
-			}
-			i = j
+			i = l.scanIdent(i)
+			continue
+		case c >= 0x80:
+			i = l.scanNonASCII(i)
 			continue
 		case isSpaceByte(c):
+			if (c == '\n' || c == '\r') && l.exprDepth == 0 && !l.braceObject.peek() && !l.regexAllowed {
+				l.atStmtStart = true
+			}
 			i++
 			continue
 		default:
@@ -223,14 +260,155 @@ func (l *jsLexer) lastDirective() string {
 	return last
 }
 
+// scanNumber consumes a numeric literal starting at digit i, including a
+// trailing decimal point (such as "1.") and exponent sign, so a following '/'
+// is recognized as division.
+func (l *jsLexer) scanNumber(i int) int {
+	body := l.body
+	n := len(body)
+	j := i
+	for j < n && isIdentByte(body[j]) {
+		j++
+	}
+	// Decimal fraction or trailing decimal point (e.g. 1. / 2, 1.5, 1.e+3).
+	if j < n && body[j] == '.' {
+		j++
+		for j < n && isIdentByte(body[j]) {
+			j++
+		}
+	}
+	// Exponent sign (e.g. 1e+2, 1.e-3).
+	if j > i && j+1 < n && (body[j] == '+' || body[j] == '-') &&
+		(body[j-1] == 'e' || body[j-1] == 'E') && body[j+1] >= '0' && body[j+1] <= '9' {
+		j++
+		for j < n && isIdentByte(body[j]) {
+			j++
+		}
+	}
+	l.regexAllowed = false
+	l.prevWord, l.prevWordEnd = "", -1
+	l.lastSig = 'n'
+	l.atStmtStart = false
+	l.labelCandidate = false
+	return j
+}
+
+// scanIdent consumes an identifier or keyword starting at ASCII byte i
+// (including any trailing non-ASCII identifier characters).
+func (l *jsLexer) scanIdent(i int) int {
+	body := l.body
+	n := len(body)
+	j := i
+	asciiOnly := true
+	for j < n {
+		b := body[j]
+		if b < 0x80 {
+			if !isIdentByte(b) {
+				break
+			}
+			j++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(body[j:])
+		if !isIdentContinueRune(r) {
+			break
+		}
+		asciiOnly = false
+		j += size
+	}
+	if l.lastSig == '.' {
+		// Property access ('.' or '?.'): reserved words are property names
+		// here, never statement or expression keywords.
+		l.regexAllowed = false
+		l.prevWord, l.prevWordEnd = "", -1
+		l.lastSig = 'p'
+		l.atStmtStart = false
+		l.labelCandidate = false
+		return j
+	}
+	if !asciiOnly {
+		l.regexAllowed = false
+		l.prevWord, l.prevWordEnd = "", -1
+		l.lastSig = 'w'
+		l.labelCandidate = l.atStmtStart
+		l.atStmtStart = false
+		return j
+	}
+	word := body[i:j]
+	_, keyword := regexKeywords[word]
+	l.regexAllowed = keyword
+	l.prevWord, l.prevWordEnd = word, j
+	l.lastSig = 'w'
+	switch word {
+	case "else", "do", "try", "finally":
+		l.atStmtStart = true
+		l.labelCandidate = false
+	default:
+		l.labelCandidate = l.atStmtStart && !keyword
+		l.atStmtStart = false
+	}
+	return j
+}
+
+// scanNonASCII handles a non-ASCII UTF-8 sequence starting at i.
+func (l *jsLexer) scanNonASCII(i int) int {
+	body := l.body
+	n := len(body)
+	r, size := utf8.DecodeRuneInString(body[i:])
+	if unicode.IsSpace(r) || r == '\ufeff' {
+		if (r == '\u2028' || r == '\u2029') && l.exprDepth == 0 && !l.braceObject.peek() && !l.regexAllowed {
+			l.atStmtStart = true
+		}
+		return i + size
+	}
+	if isIdentStartRune(r) {
+		j := i + size
+		for j < n {
+			b := body[j]
+			if b < 0x80 {
+				if !isIdentByte(b) {
+					break
+				}
+				j++
+				continue
+			}
+			nr, nsize := utf8.DecodeRuneInString(body[j:])
+			if !isIdentContinueRune(nr) {
+				break
+			}
+			j += nsize
+		}
+		if l.lastSig == '.' {
+			l.regexAllowed = false
+			l.prevWord, l.prevWordEnd = "", -1
+			l.lastSig = 'p'
+			l.atStmtStart = false
+			l.labelCandidate = false
+			return j
+		}
+		l.regexAllowed = false
+		l.prevWord, l.prevWordEnd = "", -1
+		l.lastSig = 'w'
+		l.labelCandidate = l.atStmtStart
+		l.atStmtStart = false
+		return j
+	}
+	l.operator(0)
+	return i + size
+}
+
 func (l *jsLexer) value(c byte) {
 	l.regexAllowed = false
 	l.lastSig = c
+	l.atStmtStart = false
+	l.labelCandidate = false
 }
 
 func (l *jsLexer) operator(c byte) {
 	l.regexAllowed = true
 	l.lastSig = c
+	l.atStmtStart = false
+	l.labelCandidate = false
 }
 
 func (l *jsLexer) prevWordIs(end int, words ...string) bool {
@@ -284,18 +462,8 @@ func (l *jsLexer) objectBrace() bool {
 	return true
 }
 
-// failLimit returns the index of the newline that ends the line holding i, or
-// len(body) when the line is the last one. A lookup that fails from i also
-// fails from every later start before that limit.
-func (l *jsLexer) failLimit(i int) int {
-	if nl := strings.IndexByte(l.body[i:], '\n'); nl >= 0 {
-		return i + nl
-	}
-	return len(l.body)
-}
-
 // stringEnd returns the index after the string literal that starts at the
-// quote i, or i when it does not close on its line.
+// quote i, or i when it does not close before an unescaped newline or EOF.
 func (l *jsLexer) stringEnd(i int) int {
 	body := l.body
 	q := body[i]
@@ -312,19 +480,19 @@ func (l *jsLexer) stringEnd(i int) int {
 		case q:
 			return j + 1
 		case '\n':
-			l.markStringFail(q, i)
+			l.markStringFail(q, j)
 			return i
 		}
 	}
-	l.markStringFail(q, i)
+	l.markStringFail(q, len(body))
 	return i
 }
 
-func (l *jsLexer) markStringFail(q byte, i int) {
+func (l *jsLexer) markStringFail(q byte, failAt int) {
 	if q == '"' {
-		l.memo.dqLine = l.failLimit(i)
+		l.memo.dqLine = failAt
 	} else {
-		l.memo.sqLine = l.failLimit(i)
+		l.memo.sqLine = failAt
 	}
 }
 
@@ -339,13 +507,15 @@ func (l *jsLexer) regexEnd(i int) int {
 	for j := i + 1; j < len(body); j++ {
 		switch body[j] {
 		case '\\':
-			j++
+			if j+1 < len(body) && body[j+1] != '\n' && body[j+1] != '\r' {
+				j++
+			}
 		case '[':
 			inClass = true
 		case ']':
 			inClass = false
 		case '\n', '\r':
-			l.memo.reLine = l.failLimit(i)
+			l.memo.reLine = j
 			return i
 		case '/':
 			if !inClass {
@@ -357,7 +527,7 @@ func (l *jsLexer) regexEnd(i int) int {
 			}
 		}
 	}
-	l.memo.reLine = l.failLimit(i)
+	l.memo.reLine = len(body)
 	return i
 }
 
@@ -480,6 +650,10 @@ func (l *jsLexer) templateEnd(i int) int {
 				if top == 0 {
 					return j + 1
 				}
+				// The closed nested template is a value in the enclosing
+				// interpolation frame, so a following '/' divides.
+				stack[top-1].regexAllowed = false
+				stack[top-1].lastSig = 0x60
 				j++
 				continue
 			case '$':
@@ -546,21 +720,25 @@ func (l *jsLexer) templateEnd(i int) int {
 // interpFrame is one open template (interp false) or interpolation (interp
 // true) of an iterative template scan.
 type interpFrame struct {
-	interp       bool
-	regexAllowed bool
-	lastSig      byte
-	depth        int
-	prevWord     string
-	prevWordEnd  int
-	exprDepth    int
-	parenBase    int
-	braceBase    int
+	interp         bool
+	regexAllowed   bool
+	atStmtStart    bool
+	labelCandidate bool
+	lastSig        byte
+	depth          int
+	prevWord       string
+	prevWordEnd    int
+	exprDepth      int
+	parenBase      int
+	braceBase      int
 }
 
 // frameLexer loads the token state of an interpolation frame into l, which
 // shares the memo and the bracket stacks.
 func (l *jsLexer) frameLexer(f interpFrame) *jsLexer {
 	l.regexAllowed = f.regexAllowed
+	l.atStmtStart = f.atStmtStart
+	l.labelCandidate = f.labelCandidate
 	l.prevWord = f.prevWord
 	l.prevWordEnd = f.prevWordEnd
 	l.lastSig = f.lastSig
@@ -570,6 +748,8 @@ func (l *jsLexer) frameLexer(f interpFrame) *jsLexer {
 
 func (l *jsLexer) saveFrame(f interpFrame, sub *jsLexer) interpFrame {
 	f.regexAllowed = sub.regexAllowed
+	f.atStmtStart = sub.atStmtStart
+	f.labelCandidate = sub.labelCandidate
 	f.prevWord = sub.prevWord
 	f.prevWordEnd = sub.prevWordEnd
 	f.lastSig = sub.lastSig
@@ -582,7 +762,6 @@ func (l *jsLexer) saveFrame(f interpFrame, sub *jsLexer) interpFrame {
 // caller.
 func (l *jsLexer) stepInterp(i int) (int, bool) {
 	body := l.body
-	n := len(body)
 	c := body[i]
 	switch {
 	case c == '"' || c == 0x27:
@@ -617,23 +796,12 @@ func (l *jsLexer) stepInterp(i int) (int, bool) {
 			l.exprDepth--
 		}
 		l.value(c)
+	case c >= '0' && c <= '9':
+		return l.scanNumber(i), false
 	case isIdentByte(c):
-		j := i
-		for j < n && isIdentByte(body[j]) {
-			j++
-		}
-		word := body[i:j]
-		if l.lastSig == '.' {
-			l.regexAllowed = false
-			l.prevWord, l.prevWordEnd = "", -1
-			l.lastSig = 'p'
-		} else {
-			_, keyword := regexKeywords[word]
-			l.regexAllowed = keyword
-			l.prevWord, l.prevWordEnd = word, j
-			l.lastSig = 'w'
-		}
-		return j, false
+		return l.scanIdent(i), false
+	case c >= 0x80:
+		return l.scanNonASCII(i), false
 	case isSpaceByte(c):
 		return i + 1, false
 	default:

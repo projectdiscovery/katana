@@ -38,6 +38,29 @@ func TestSourceMapURLRegexAfterParenOrComment(t *testing.T) {
 	require.Equal(t, "real.map", SourceMapURL(nil, "const x = o.return/c; var s = \"/\x60\";\n//# sourceMappingURL=real.map\n\x60"))
 }
 
+func TestSourceMapURLNonASCIIIdentifierDivision(t *testing.T) {
+	body := "const π = 1; const x = π / 2; const s = \"/\x60\";\n//# sourceMappingURL=real.map\nconst t = \x60x\x60;"
+	require.Equal(t, "real.map", SourceMapURL(nil, body))
+}
+
+func TestSourceMapURLTrailingDecimalDivision(t *testing.T) {
+	body := "const n = 1. / 2; const s = \"/\x60\";\n//# sourceMappingURL=real.map\nconst t = \x60x\x60;"
+	require.Equal(t, "real.map", SourceMapURL(nil, body))
+	require.Equal(t, "real.map", SourceMapURL(nil, "const n = 1..toString() / 2; const s = \"/\x60\";\n//# sourceMappingURL=real.map\nconst t = \x60x\x60;"))
+}
+
+func TestSourceMapURLLabeledBlockRegex(t *testing.T) {
+	body := "label: {} /[/*]/.test(x);\n//# sourceMappingURL=real.map\n/* end */"
+	require.Equal(t, "real.map", SourceMapURL(nil, body))
+	require.Equal(t, "real.map", SourceMapURL(nil, "const y = 1\nlabel: {} /[/*]/.test(x);\n//# sourceMappingURL=real.map\n/* end */"))
+	require.Equal(t, "real.map", SourceMapURL(nil, "const o = { a: {} }; const z = o / 2; const s = \"/\x60\";\n//# sourceMappingURL=real.map\nconst t = \x60x\x60;"))
+}
+
+func TestSourceMapURLNestedTemplateDivision(t *testing.T) {
+	body := "function f() { const t = \x60${\x60x\x60 / \"/\x60\"}\x60; }\n//# sourceMappingURL=real.map\nconst b = \x60x\x60;"
+	require.Equal(t, "real.map", SourceMapURL(nil, body))
+}
+
 func TestSourceMapURLBoundedMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("allocates large inputs")
@@ -82,6 +105,12 @@ func TestSourceMapURLBoundedMemory(t *testing.T) {
 		{
 			name:     "4 MiB nested parens",
 			body:     strings.Repeat("(", 4<<20) + directive,
+			want:     "real.map",
+			maxBytes: 16 << 10,
+		},
+		{
+			name:     "4 MiB escaped line continuations",
+			body:     strings.Repeat("\\\"\\\n", (4<<20)/4) + directive,
 			want:     "real.map",
 			maxBytes: 16 << 10,
 		},
