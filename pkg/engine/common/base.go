@@ -2,6 +2,8 @@ package common
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -237,7 +239,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		if s.Options.Options.MaxDomainPages > 0 {
+		if s.Options.Options.MaxDomainPages > 0 && len(nr.CustomFields) == 0 {
 			if domain := nr.RootHostname; domain != "" {
 				counter := s.DomainCounter(domain)
 				if counter.Load() >= int64(s.Options.Options.MaxDomainPages) {
@@ -1526,5 +1528,6 @@ func customFieldsIdentity(fields map[string][]string) string {
 	if err != nil {
 		return ""
 	}
-	return string(b)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

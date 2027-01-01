@@ -164,6 +164,21 @@ func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {
 	if q.Len() != 1 || len(writer.results) != 2 {
 		t.Fatalf("carrier with distinct custom fields should emit without re-queueing: q=%d out=%d", q.Len(), len(writer.results))
 	}
+
+	// carrier still emits when the domain counter is already at MaxDomainPages
+	shared.Options.Options.MaxDomainPages = 1
+	shared.DomainCounter("example.com").Store(1)
+	atCap := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"c@b.c"}},
+	}
+	shared.Enqueue(q, atCap)
+	if q.Len() != 1 || len(writer.results) != 3 {
+		t.Fatalf("carrier should emit even when domain counter is at MaxDomainPages: q=%d out=%d", q.Len(), len(writer.results))
+	}
 }
 
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
