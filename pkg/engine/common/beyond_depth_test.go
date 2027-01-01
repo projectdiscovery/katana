@@ -115,6 +115,44 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	}
 }
 
+func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {
+	shared, writer := newTestShared(3)
+	sm, _ := scope.NewManager(nil, nil, "rdn", false)
+	shared.Options.ScopeManager = sm
+	q, _ := queue.New("depth-first")
+
+	// the page itself is queued once within max depth
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1, RootHostname: "example.com"})
+	if q.Len() != 1 {
+		t.Fatalf("expected initial page to be queued once, got %d", q.Len())
+	}
+
+	// custom-fields carrier for the same in-scope page writes to output without re-queueing
+	carrier := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"a@b.c"}},
+	}
+	shared.Enqueue(q, carrier)
+	if q.Len() != 1 {
+		t.Fatalf("custom-fields carrier must not re-queue the page, got queue len %d", q.Len())
+	}
+	if len(writer.results) != 1 || writer.results[0].Error != "" {
+		t.Fatalf("expected 1 non-error output for custom fields, got %d results (err=%v)", len(writer.results), writer.results)
+	}
+	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
+		t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
+	}
+
+	// duplicate carrier is deduplicated under the fields key
+	shared.Enqueue(q, carrier)
+	if q.Len() != 1 || len(writer.results) != 1 {
+		t.Fatalf("duplicate carrier should not re-queue or duplicate output: q=%d out=%d", q.Len(), len(writer.results))
+	}
+}
+
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
 	shared, writer := newTestShared(1)
 	sm, _ := scope.NewManager(nil, nil, "rdn", false)

@@ -261,19 +261,27 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A custom-fields carrier exists only to deliver fields extracted from
+		// a fetched page. Emit it once under its own dedupe key without
+		// re-queueing the page for another fetch.
+		if len(nr.CustomFields) > 0 {
+			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+				s.Output(nr, nil, nil)
+			}
+			continue
+		}
+
 		// A request a resumed seed still has to make is already queued
 		// there: a rediscovery must not queue it again, whatever key the
 		// similarity fingerprint computes for it now. This runs after the
 		// scope branch so an out-of-scope rediscovery is still reported
-		// with -display-out-scope. A custom-fields carrier still goes
-		// through, as it does for a seen URL, so the fields it carries
-		// are reported.
-		if len(nr.CustomFields) == 0 && s.isPending(nr) {
+		// with -display-out-scope.
+		if s.isPending(nr) {
 			continue
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(reqUrl) {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
