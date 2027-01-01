@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -265,7 +266,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// a fetched page. Emit it once under its own dedupe key without
 		// re-queueing the page for another fetch.
 		if len(nr.CustomFields) > 0 {
-			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
 				s.Output(nr, nil, nil)
 			}
 			continue
@@ -1515,4 +1516,15 @@ func depthIdentity(nr *navigation.Request, reqUrl string) string {
 		return reqUrl
 	}
 	return nr.Method + "\x00" + nr.URL + "\x00" + nr.Body
+}
+
+// customFieldsIdentity produces a canonical string for a custom-fields map so
+// carriers for the same URL with different extracted values do not suppress
+// each other during deduplication.
+func customFieldsIdentity(fields map[string][]string) string {
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }

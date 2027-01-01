@@ -151,6 +151,19 @@ func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {
 	if q.Len() != 1 || len(writer.results) != 1 {
 		t.Fatalf("duplicate carrier should not re-queue or duplicate output: q=%d out=%d", q.Len(), len(writer.results))
 	}
+
+	// carrier for the same URL with new extracted values is still emitted
+	updated := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"b@b.c"}},
+	}
+	shared.Enqueue(q, updated)
+	if q.Len() != 1 || len(writer.results) != 2 {
+		t.Fatalf("carrier with distinct custom fields should emit without re-queueing: q=%d out=%d", q.Len(), len(writer.results))
+	}
 }
 
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {
