@@ -328,6 +328,9 @@ func parseReader(reader io.Reader) (*sitemapStruct, error) {
 func decodeSitemap(reader io.Reader) (*sitemapStruct, error) {
 	sitemap := &sitemapStruct{}
 	decoder := xml.NewDecoder(reader)
+	// a raw "&" is not valid XML, but sites write it in a loc such as ?a=1&b=2
+	// or in a title: a strict decoder stops there and loses the entries after it
+	decoder.Strict = false
 	// sitemaps declared as ISO-8859-1, windows-1252 and similar would
 	// otherwise fail with "Decoder.CharsetReader is nil"
 	decoder.CharsetReader = charset.NewReaderLabel

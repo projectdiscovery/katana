@@ -390,6 +390,37 @@ func TestSitemapXmlParseReaderKeepsEntriesBeforeTheCut(t *testing.T) {
 	require.Error(t, err, "nothing to keep is still an error")
 }
 
+// A raw "&" is not valid XML, but it must not end the sitemap: the entry that
+// holds it and the ones after it are kept.
+func TestSitemapXmlParseReaderKeepsEntriesAfterARawAmpersand(t *testing.T) {
+	want := []parsedURL{
+		{Loc: "https://example.com/berlin"},
+		{Loc: "https://example.com/shop?city=paris&page=2"},
+		{Loc: "https://example.com/rome"},
+	}
+	tests := []struct {
+		name string
+		loc  string
+		more string
+	}{
+		{name: "escaped", loc: "https://example.com/shop?city=paris&amp;page=2"},
+		{name: "raw in the loc", loc: "https://example.com/shop?city=paris&page=2"},
+		{name: "raw in a title", loc: "https://example.com/shop?city=paris&amp;page=2", more: "<news:title>Q&A: Paris & Rome</news:title>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := "<loc>" + tt.loc + "</loc>" + tt.more
+			sitemap, err := parseReader(strings.NewReader("<urlset><url><loc>https://example.com/berlin</loc></url><url>" + entry + "</url><url><loc>https://example.com/rome</loc></url></urlset>"))
+			require.NoError(t, err)
+			require.Equal(t, want, sitemap.URLs)
+
+			index, err := parseReader(strings.NewReader("<sitemapindex><sitemap>" + entry + "</sitemap><sitemap><loc>https://example.com/rome</loc></sitemap></sitemapindex>"))
+			require.NoError(t, err)
+			require.Equal(t, want[1:], index.Sitemap)
+		})
+	}
+}
+
 func TestSitemapReferencesDifferingOnlyByFragmentAreFetchedOnce(t *testing.T) {
 	var childHits atomic.Int64
 	var ts *httptest.Server
