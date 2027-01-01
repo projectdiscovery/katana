@@ -32,7 +32,12 @@ func SourceMapURL(header http.Header, body string) string {
 			}
 		}
 	}
-	return newJSScan(body).lastDirective()
+	// Without the directive text anywhere in the script there is nothing to
+	// find, so the scan is skipped.
+	if !strings.Contains(body, "sourceMappingURL=") {
+		return ""
+	}
+	return newJSLexer(body).lastDirective()
 }
 
 // DecodeSourceMapDataURI returns the source map inlined in a data: URI.
