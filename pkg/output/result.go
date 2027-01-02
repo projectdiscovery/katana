@@ -11,6 +11,7 @@ type Result struct {
 	Timestamp time.Time            `json:"timestamp,omitempty"`
 	Request   *navigation.Request  `json:"request,omitempty"`
 	Response  *navigation.Response `json:"response,omitempty"`
+	Tags      []string             `json:"tags,omitempty"`
 	Error     string               `json:"error,omitempty"`
 }
 

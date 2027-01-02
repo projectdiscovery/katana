@@ -31,4 +31,7 @@ type Options struct {
 	OutputFilterCondition string
 	ExcludeOutputFields   []string
 	FilterPageType        []string
+	TagEndpoints          bool
+	MatchTags             []string
+	FilterTags            []string
 }

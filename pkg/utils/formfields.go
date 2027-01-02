@@ -11,12 +11,12 @@ import (
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
-// formActionBase returns the URL a form's relative action resolves against:
+// FormActionBase returns the URL a form's relative action resolves against:
 // the first <base href> in the document, outside <template> contents, when it
 // holds an absolute http(s) URL, else the document URL. The boolean reports
 // whether a <base href> was used. Mirrors how the response parsers resolve
 // references against the document base.
-func formActionBase(document *goquery.Document) (*url.URL, bool) {
+func FormActionBase(document *goquery.Document) (*url.URL, bool) {
 	if document.Url == nil {
 		return nil, false
 	}
@@ -151,7 +151,7 @@ func ParseFormFields(document *goquery.Document) []navigation.Form {
 			if actionUrl.IsAbs() || strings.HasPrefix(action, "//") || strings.HasPrefix(action, "\\") {
 				// keep absolute urls as is
 				_ = action
-			} else if base, hasBase := formActionBase(document); base != nil {
+			} else if base, hasBase := FormActionBase(document); base != nil {
 				// concatenate relative urls with base url
 				// clone base url
 				cloned, err := urlutil.ParseURL(base.String(), true)

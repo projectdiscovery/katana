@@ -6,10 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/projectdiscovery/katana/pkg/engine/common"
+	"github.com/projectdiscovery/katana/pkg/navigation"
 	"github.com/projectdiscovery/katana/pkg/output"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/katana/pkg/utils/filters"
@@ -547,4 +550,58 @@ func TestEventSourceVisitDoesNotOutliveTimeout(t *testing.T) {
 	case <-time.After(limit):
 		t.Fatalf("event stream held the visit open for %s", time.Since(start))
 	}
+}
+
+func TestFinalizeHybridResponse(t *testing.T) {
+	networkHTML := `<html><body><form action="/net-submit" method="post"><input name="a"></form></body></html>`
+	renderedHTML := `<html><body><form action="/dom-submit" method="post"><input type="password" name="pw"></form></body></html>`
+
+	t.Run("tag endpoints disabled keeps network forms and skips target info", func(t *testing.T) {
+		netReader, err := goquery.NewDocumentFromReader(strings.NewReader(networkHTML))
+		require.NoError(t, err)
+		resp := &navigation.Response{Reader: netReader}
+
+		resolvedCalled := false
+		err = finalizeHybridResponse(resp, renderedHTML, "https://example.com/portal", true, false, func() string {
+			resolvedCalled = true
+			return "https://example.com/register"
+		})
+		require.NoError(t, err)
+		require.False(t, resolvedCalled, "Target.getTargetInfo callback must not run without TagEndpoints")
+		require.Len(t, resp.Forms, 1)
+		require.Equal(t, "https://example.com/net-submit", resp.Forms[0].Action)
+		require.NotNil(t, resp.Reader)
+		require.Nil(t, resp.Reader.Url)
+		require.Equal(t, renderedHTML, resp.Body)
+	})
+
+	t.Run("tag endpoints enabled sets final URL on rendered reader without changing network form extraction", func(t *testing.T) {
+		netReader, err := goquery.NewDocumentFromReader(strings.NewReader(networkHTML))
+		require.NoError(t, err)
+		resp := &navigation.Response{Reader: netReader}
+
+		resolvedCalls := 0
+		err = finalizeHybridResponse(resp, renderedHTML, "https://example.com/portal", true, true, func() string {
+			resolvedCalls++
+			return "https://example.com/register"
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, resolvedCalls)
+		require.Len(t, resp.Forms, 1)
+		require.Equal(t, "https://example.com/net-submit", resp.Forms[0].Action)
+		require.NotNil(t, resp.Reader)
+		require.NotNil(t, resp.Reader.Url)
+		require.Equal(t, "https://example.com/register", resp.Reader.Url.String())
+	})
+
+	t.Run("tag endpoints enabled falls back to request URL when target info is empty", func(t *testing.T) {
+		resp := &navigation.Response{}
+		err := finalizeHybridResponse(resp, renderedHTML, "https://example.com/portal", false, true, func() string {
+			return ""
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp.Reader)
+		require.NotNil(t, resp.Reader.Url)
+		require.Equal(t, "https://example.com/portal", resp.Reader.Url.String())
+	})
 }

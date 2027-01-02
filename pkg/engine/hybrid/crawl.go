@@ -696,18 +696,24 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 		}
 	}
 
-	response.Body = body
-	response.BodyIsUTF8 = true
-	if response.Reader != nil {
-		response.Reader.Url, _ = url.Parse(request.URL)
-		if c.Options.Options.FormExtraction {
-			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+	resolveFinalURL := func() string {
+		infoCtx, infoCancel := context.WithTimeout(s.Ctx, timeout)
+		info, infoErr := proto.TargetGetTargetInfo{TargetID: page.TargetID}.Call(s.Browser.Context(infoCtx))
+		infoCancel()
+		if infoErr == nil && info != nil && info.TargetInfo != nil {
+			return info.TargetInfo.URL
 		}
+		return ""
 	}
-
-	response.Reader, err = goquery.NewDocumentFromReader(strings.NewReader(response.Body))
-	if err != nil {
-		return nil, errkit.Wrap(err, "hybrid: could not parse html")
+	if err := finalizeHybridResponse(
+		response,
+		body,
+		request.URL,
+		c.Options.Options.FormExtraction,
+		c.Options.Options.TagEndpoints,
+		resolveFinalURL,
+	); err != nil {
+		return nil, err
 	}
 
 	response.XhrRequests = xhrRequests
@@ -750,6 +756,38 @@ func (c *Crawler) navigateRequest(s *common.CrawlSession, request *navigation.Re
 	}
 
 	return response, nil
+}
+
+func finalizeHybridResponse(
+	response *navigation.Response,
+	body, requestURL string,
+	formExtraction, tagEndpoints bool,
+	resolveFinalURL func() string,
+) error {
+	response.Body = body
+	response.BodyIsUTF8 = true
+	if response.Reader != nil {
+		response.Reader.Url, _ = url.Parse(requestURL)
+		if formExtraction {
+			response.Forms = append(response.Forms, utils.ParseFormFields(response.Reader)...)
+		}
+	}
+
+	reader, err := goquery.NewDocumentFromReader(strings.NewReader(response.Body))
+	if err != nil {
+		return errkit.Wrap(err, "hybrid: could not parse html")
+	}
+	if tagEndpoints {
+		finalDocURL := requestURL
+		if resolveFinalURL != nil {
+			if resolved := resolveFinalURL(); resolved != "" {
+				finalDocURL = resolved
+			}
+		}
+		reader.Url, _ = url.Parse(finalDocURL)
+	}
+	response.Reader = reader
+	return nil
 }
 
 func (c *Crawler) shareCookies(s *common.CrawlSession) func() {

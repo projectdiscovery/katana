@@ -33,7 +33,8 @@ const (
 )
 
 var (
-	decolorizerRegex = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
+	decolorizerRegex  = regexp.MustCompile(`\x1B\[[0-9;]*[a-zA-Z]`)
+	dslTagsIdentRegex = regexp.MustCompile(`\btags\b`)
 )
 
 // Writer is an interface which writes output to somewhere for katana events.
@@ -72,12 +73,24 @@ type StandardWriter struct {
 	outputFilterCondition string
 	excludeOutputFields   []string
 	filterPageType        []string
+	tagEndpoints          bool
+	matchTags             []string
+	filterTags            []string
 	// Result counting for completion stats
 	resultCount int64
 }
 
 // New returns a new output writer instance
 func New(options Options) (Writer, error) {
+	matchTags, err := ValidateEndpointTags(options.MatchTags)
+	if err != nil {
+		return nil, errkit.Wrap(err, "output: invalid match-tag")
+	}
+	filterTags, err := ValidateEndpointTags(options.FilterTags)
+	if err != nil {
+		return nil, errkit.Wrap(err, "output: invalid filter-tag")
+	}
+
 	writer := &StandardWriter{
 		fields:                options.Fields,
 		json:                  options.JSON,
@@ -97,6 +110,9 @@ func New(options Options) (Writer, error) {
 		outputFilterCondition: options.OutputFilterCondition,
 		excludeOutputFields:   options.ExcludeOutputFields,
 		filterPageType:        options.FilterPageType,
+		tagEndpoints:          options.TagEndpoints || len(matchTags) > 0 || len(filterTags) > 0,
+		matchTags:             matchTags,
+		filterTags:            filterTags,
 	}
 
 	if writer.storeFieldDir == "" {
@@ -110,7 +126,7 @@ func New(options Options) (Writer, error) {
 			return nil, err
 		}
 	}
-	err := parseCustomFieldName(options.FieldConfig)
+	err = parseCustomFieldName(options.FieldConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +220,73 @@ func New(options Options) (Writer, error) {
 			return nil, errkit.Wrap(err, "output: could not create output format template")
 		}
 	}
+	if !writer.tagEndpoints && requestsTagsOutput(options) {
+		gologger.Warning().Msgf("tags output requested without -tag-endpoints (-te); pass -te (or -mt/-ft) to populate endpoint tags")
+	}
+	if writer.tagEndpoints && hasCustomField("tags") {
+		gologger.Warning().Msgf("custom field \"tags\" shadows built-in endpoint tags in -f/-sf/-ot output; rename the custom field to output endpoint tags")
+	}
 	return writer, nil
+}
+
+func requestsTagsOutput(options Options) bool {
+	if !hasCustomField("tags") && (hasCSVField(options.Fields, "tags") || hasCSVField(options.StoreFields, "tags")) {
+		return true
+	}
+	if strings.Contains(options.OutputTemplate, "{{tags}}") {
+		return true
+	}
+	return dslReferencesTags(options.OutputMatchCondition) || dslReferencesTags(options.OutputFilterCondition)
+}
+
+func dslReferencesTags(expr string) bool {
+	if expr == "" {
+		return false
+	}
+	return dslTagsIdentRegex.MatchString(stripDSLStringLiterals(expr))
+}
+
+// stripDSLStringLiterals removes single-, double-, and backtick-quoted string
+// literals from a DSL expression so identifiers inside quoted values (such as
+// contains(body, "tags")) do not trigger the missing -te warning.
+func stripDSLStringLiterals(expr string) string {
+	var b strings.Builder
+	b.Grow(len(expr))
+	var quote byte
+	escaped := false
+	for i := 0; i < len(expr); i++ {
+		c := expr[i]
+		if quote != 0 {
+			if quote != '`' && escaped {
+				escaped = false
+				continue
+			}
+			if quote != '`' && c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func hasCSVField(csv, target string) bool {
+	for _, part := range strings.Split(csv, ",") {
+		if strings.TrimSpace(part) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Write writes the result to file and/or screen.
@@ -222,11 +304,21 @@ func (w *StandardWriter) Write(result *Result) error {
 		return errors.New("result does not match extension filter")
 	}
 
+	if w.tagEndpoints && len(result.Tags) == 0 {
+		result.Tags = ClassifyEndpointTags(result)
+	}
+
 	if !w.matchOutput(result) {
 		return errors.New("result does not match output")
 	}
 	if w.filterOutput(result) {
 		return errors.New("result is filtered out")
+	}
+	if len(w.matchTags) > 0 && !hasAnyTag(result.Tags, w.matchTags) {
+		return errors.New("result does not match endpoint tags")
+	}
+	if len(w.filterTags) > 0 && hasAnyTag(result.Tags, w.filterTags) {
+		return errors.New("result filtered by endpoint tags")
 	}
 	if len(w.filterPageType) > 0 && result.Response != nil && result.Response.KnowledgeBase != nil {
 		if pageType, ok := result.Response.KnowledgeBase["PageType"].(string); ok {
@@ -597,7 +689,7 @@ func (w *StandardWriter) matchOutput(event *Result) bool {
 	}
 
 	if w.outputMatchCondition != "" {
-		return evalDslExpr(event, w.outputMatchCondition)
+		return evalDslExprWithTags(event, w.outputMatchCondition, w.tagEndpoints)
 	}
 
 	return false
@@ -616,17 +708,27 @@ func (w *StandardWriter) filterOutput(event *Result) bool {
 	}
 
 	if w.outputFilterCondition != "" {
-		return evalDslExpr(event, w.outputFilterCondition)
+		return evalDslExprWithTags(event, w.outputFilterCondition, w.tagEndpoints)
 	}
 
 	return false
 }
 
 func evalDslExpr(result *Result, dslExpr string) bool {
+	return evalDslExprWithTags(result, dslExpr, false)
+}
+
+func evalDslExprWithTags(result *Result, dslExpr string, tagEndpoints bool) bool {
 	resultMap, err := resultToMap(*result)
 	if err != nil {
 		gologger.Warning().Msgf("Could not map result: %s\n", err)
 		return false
+	}
+	// Expose an empty tags slice only when endpoint tagging is active so negated
+	// DSL conditions like !contains(tags, "login") evaluate on untagged results
+	// without shadowing a response header named Tags when -te is off.
+	if tagEndpoints && len(result.Tags) == 0 {
+		resultMap["tags"] = []string{}
 	}
 
 	res, err := dsl.EvalExpr(dslExpr, resultMap)
