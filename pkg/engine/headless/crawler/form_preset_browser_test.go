@@ -147,15 +147,13 @@ func TestAutoLoginReplacesPresetUsername(t *testing.T) {
 	loading := page.Timeout(20 * time.Second)
 	require.NoError(t, loading.Navigate(srv.URL+"/"))
 	require.NoError(t, loading.WaitLoad())
-	html, err := page.HTML()
-	require.NoError(t, err)
 
 	c := &Crawler{logger: slog.Default(), options: Options{
 		DitClassifier: classifier,
 		AuthUsername:  "user@example.com",
 		AuthPassword:  "s3cret",
 	}}
-	require.True(t, c.tryAutoLogin(page, html), "the login form was not detected or submitted")
+	require.NoError(t, c.signIn(context.Background(), page, nil, srv.URL+"/"))
 
 	select {
 	case values := <-posted:
