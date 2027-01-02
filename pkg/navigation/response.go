@@ -41,9 +41,12 @@ type Response struct {
 	Charset string `json:"-"`
 	// BodyIsUTF8 is set when Body is the browser's serialized DOM, which is
 	// UTF-8 under any charset the response header or a meta element declares.
-	BodyIsUTF8         bool           `json:"-"`
-	ContentLength      int64          `json:"content_length,omitempty"`
-	RootHostname       string         `json:"-"`
+	BodyIsUTF8    bool   `json:"-"`
+	ContentLength int64  `json:"content_length,omitempty"`
+	RootHostname  string `json:"-"`
+	// FinalHost is the host that answered when Resp is empty, as on a throttled
+	// page whose body was dropped after a redirect.
+	FinalHost          string         `json:"-"`
 	Technologies       []string       `json:"technologies,omitempty"`
 	Raw                string         `json:"raw,omitempty"`
 	Forms              []Form         `json:"forms,omitempty"`

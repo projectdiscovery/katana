@@ -274,12 +274,25 @@ func retryAfterBackoff(min, max time.Duration, attemptNum int, resp *http.Respon
 }
 
 // ResponseRetryAfter returns the wait a throttled response asked for, capped at
-// retryAfterCap.
+// retryAfterCap. A throttled page the content filters dropped, or whose body
+// could not be read, carries no Resp, only its flattened headers, and the wait
+// is read from those.
 func ResponseRetryAfter(resp *navigation.Response) time.Duration {
-	if resp == nil || resp.Resp == nil {
+	if resp == nil {
 		return 0
 	}
-	return RetryAfterWait(resp.Resp.Header)
+	if resp.Resp != nil {
+		return RetryAfterWait(resp.Resp.Header)
+	}
+	for name, value := range resp.Headers {
+		if strings.EqualFold(name, "Retry-After") {
+			// FlattenHeaders joins repeated values with a semicolon, and the
+			// first value is the one the response's own header map yields.
+			first, _, _ := strings.Cut(value, ";")
+			return RetryAfterWait(http.Header{"Retry-After": {first}})
+		}
+	}
+	return 0
 }
 
 // RetryAfterWait returns the wait a response's Retry-After asks for, or zero

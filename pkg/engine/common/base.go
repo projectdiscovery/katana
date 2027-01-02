@@ -718,6 +718,9 @@ func RequestHost(rawURL, fallback string) string {
 // any redirects), falling back to fallback when unavailable.
 func ResponseHost(resp *navigation.Response, fallback string) string {
 	if resp != nil {
+		if resp.FinalHost != "" {
+			return strings.ToLower(resp.FinalHost)
+		}
 		if host := strings.ToLower(RespondingHost(resp.Resp, "")); host != "" {
 			return host
 		}
