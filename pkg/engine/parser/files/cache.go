@@ -61,6 +61,9 @@ type bodyCache struct {
 	entries  map[string]*knownFile
 	kept     int
 	inflight map[string]*inflightFetch
+	// onWait, when set, runs after a fetch joins another seed's inflight
+	// fetch, so a test can order the leader after the waiter
+	onWait func()
 }
 
 // inflightFetch is a fetch another seed is already doing for the same URL. The
@@ -125,12 +128,20 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 	if file, ok := c.get(rawURL); ok {
 		return file, nil
 	}
+	// A seed already throttled must not claim or wait on the shared inflight slot.
+	if throttledRun(ctx) {
+		return nil, errKnownFilesThrottled
+	}
 	// one seed fetches a file the others are waiting for, rather than every
 	// seed of the origin asking the host for the same robots.txt
 	if c != nil {
 		c.mu.Lock()
 		if running, ok := c.inflight[rawURL]; ok {
+			onWait := c.onWait
 			c.mu.Unlock()
+			if onWait != nil {
+				onWait()
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -140,8 +151,9 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 				// caller's answer, so it asks for the file itself. A timeout or
 				// error from the host is shared with the waiters
 				canceled := running.leaderCtxEnded && ctx.Err() == nil
+				leaderThrottled := errors.Is(running.err, errKnownFilesThrottled) && !throttledRun(ctx)
 				tooShort := running.file != nil && running.file.truncated && running.file.limit < sizeLimit
-				if canceled || tooShort {
+				if canceled || leaderThrottled || tooShort {
 					// the finished fetch is not this caller's answer, and the
 					// entry is only this caller's to clear: the seed that ran it
 					// has already removed its own
@@ -158,10 +170,15 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 		running := &inflightFetch{done: make(chan struct{})}
 		c.inflight[rawURL] = running
 		c.mu.Unlock()
+		completed := false
 		defer func() {
 			c.mu.Lock()
 			if c.inflight[rawURL] == running {
 				delete(c.inflight, rawURL)
+			}
+			if !completed {
+				running.leaderCtxEnded = true
+				close(running.done)
 			}
 			c.mu.Unlock()
 		}()
@@ -170,6 +187,7 @@ func (c *bodyCache) fetch(ctx context.Context, client *retryablehttp.Client, hoo
 		c.mu.Lock()
 		running.file, running.err = file, err
 		running.leaderCtxEnded = leaderCtxEnded
+		completed = true
 		close(running.done)
 		c.mu.Unlock()
 		return file, err
