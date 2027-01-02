@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/katana/pkg/types"
 	"github.com/projectdiscovery/retryablehttp-go"
+	httputil "github.com/projectdiscovery/utils/http"
 	"github.com/stretchr/testify/require"
 )
 
@@ -383,4 +385,319 @@ func TestRedirectDoesNotRestoreCredentialsTheChainLost(t *testing.T) {
 	require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
 	require.Empty(t, req.Header.Get("Authorization"), "a credential the chain lost was put back")
 	require.Empty(t, req.Header.Get("Cookie"), "a cookie the chain lost was put back")
+}
+
+func TestRedirectDropsCredentialsOnHTTPSDowngrade(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client.HTTPClient.CheckRedirect)
+
+	makeReq := func(raw string) *http.Request {
+		r := &http.Request{
+			URL:    mustParseURL(t, raw),
+			Header: http.Header{},
+			Response: &http.Response{Header: http.Header{
+				"Location": []string{raw},
+			}},
+		}
+		r.Header.Set("Authorization", "Bearer secret")
+		r.Header.Set("Cookie", "session=1")
+		r.Header.Set("Proxy-Authorization", "Basic c2VjcmV0")
+		return r
+	}
+
+	t.Run("same-host https to http strips credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+		req := makeReq("http://example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	})
+
+	t.Run("subdomain https to http strips credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "https://example.com/start")}}
+		req := makeReq("http://www.example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+	})
+
+	t.Run("downgrade after upgrade hop strips credentials", func(t *testing.T) {
+		via := []*http.Request{
+			{URL: mustParseURL(t, "http://example.com/start")},
+			{URL: mustParseURL(t, "https://example.com/mid")},
+		}
+		req := makeReq("http://example.com/end")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+	})
+
+	t.Run("four-hop http-https-http-http strips credentials", func(t *testing.T) {
+		via := []*http.Request{
+			{URL: mustParseURL(t, "http://example.com/start")},
+			{URL: mustParseURL(t, "https://example.com/mid")},
+			{URL: mustParseURL(t, "http://example.com/plain1")},
+		}
+		req := makeReq("http://example.com/plain2")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	})
+
+	t.Run("downgraded hop suppresses jar cookies without clearing jar", func(t *testing.T) {
+		jar, err := httputil.NewCookieJar()
+		require.NoError(t, err)
+		httpsURL := mustParseURL(t, "https://example.com/start")
+		jar.SetCookies(httpsURL, []*http.Cookie{{Name: "session", Value: "from-jar"}})
+
+		var sentCookie string
+		tr := newCookieTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sentCookie = r.Header.Get("Cookie")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}), jar)
+
+		// Explicit cookie plus same-name jar cookie on a downgraded HTTP hop: neither must be sent.
+		via := []*http.Request{{URL: httpsURL}}
+		req := makeReq("http://example.com/landing")
+		req.Header.Set("Cookie", "session=from-header")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Empty(t, sentCookie, "jar cookie must not be injected on downgraded HTTP hop")
+
+		// Subsequent HTTPS request still receives the cookie from the untouched jar.
+		httpsReq, err := http.NewRequest(http.MethodGet, "https://example.com/next", nil)
+		require.NoError(t, err)
+		resp, err = tr.RoundTrip(httpsReq)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, "session=from-jar", sentCookie)
+	})
+
+	t.Run("https-http-fragment-only strips credentials and suppresses jar", func(t *testing.T) {
+		jar, err := httputil.NewCookieJar()
+		require.NoError(t, err)
+		httpsURL := mustParseURL(t, "https://example.com/start")
+		jar.SetCookies(httpsURL, []*http.Cookie{{Name: "session", Value: "from-jar"}})
+
+		var sentCookie string
+		tr := newCookieTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sentCookie = r.Header.Get("Cookie")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
+		}), jar)
+
+		via := []*http.Request{
+			{URL: httpsURL},
+			{URL: mustParseURL(t, "http://example.com/plain")},
+		}
+		req := &http.Request{
+			URL:    mustParseURL(t, "http://example.com/plain#again"),
+			Header: http.Header{},
+			Response: &http.Response{Header: http.Header{
+				"Location": []string{"#again"},
+			}},
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Cookie", "session=from-header")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Empty(t, req.Header.Get("Authorization"))
+		require.Empty(t, req.Header.Get("Cookie"))
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Empty(t, sentCookie)
+	})
+
+	t.Run("http to https upgrade keeps credentials", func(t *testing.T) {
+		via := []*http.Request{{URL: mustParseURL(t, "http://example.com/start")}}
+		req := makeReq("https://example.com/landing")
+		require.NoError(t, client.HTTPClient.CheckRedirect(req, via))
+		require.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
+		require.Equal(t, "session=1", req.Header.Get("Cookie"))
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestRedirectChainStripsCredentialsOnHTTPSDowngrade(t *testing.T) {
+	runChain := func(t *testing.T, hostHeaders []string, reqHeaders map[string]string) (httpsHdr, httpHdr http.Header) {
+		t.Helper()
+		var httpHit atomic.Bool
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpHdr = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpsHdr = r.Header.Clone()
+			http.Redirect(w, r, plain.URL+"/landing", http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{
+			Timeout:     5,
+			HostHeaders: hostHeaders,
+		}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodGet, tlsSrv.URL+"/start", nil)
+		require.NoError(t, err)
+		for k, v := range reqHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.True(t, httpHit.Load(), "expected client to follow redirect to plain HTTP server")
+		return httpsHdr, httpHdr
+	}
+
+	t.Run("request_level", func(t *testing.T) {
+		httpsHdr, httpHdr := runChain(t, nil, map[string]string{
+			"Authorization": "Bearer req-secret",
+			"Cookie":        "req_sess=1",
+		})
+		require.Equal(t, "Bearer req-secret", httpsHdr.Get("Authorization"))
+		require.Equal(t, "req_sess=1", httpsHdr.Get("Cookie"))
+		require.Empty(t, httpHdr.Get("Authorization"), "Authorization leaked on HTTPS-to-HTTP downgrade")
+		require.Empty(t, httpHdr.Get("Cookie"), "Cookie leaked on HTTPS-to-HTTP downgrade")
+	})
+
+	t.Run("host_headers", func(t *testing.T) {
+		httpsHdr, httpHdr := runChain(t, []string{
+			"127.0.0.1=Authorization: Bearer host-secret",
+			"127.0.0.1=Cookie: host_sess=1",
+			"127.0.0.1=X-Tenant: acme",
+		}, nil)
+		require.Equal(t, "Bearer host-secret", httpsHdr.Get("Authorization"))
+		require.Equal(t, "host_sess=1", httpsHdr.Get("Cookie"))
+		require.Equal(t, "acme", httpsHdr.Get("X-Tenant"))
+		require.Empty(t, httpHdr.Get("Authorization"), "host-header Authorization leaked on HTTPS-to-HTTP downgrade")
+		require.Empty(t, httpHdr.Get("Cookie"), "host-header Cookie leaked on HTTPS-to-HTTP downgrade")
+		require.Equal(t, "acme", httpHdr.Get("X-Tenant"), "non-credential host header should still be sent")
+	})
+}
+
+func TestRedirectDowngradeBlocksBodyAndLocationUserinfo(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		name := http.StatusText(code)
+		t.Run(strings.ReplaceAll(strings.ToLower(name), " ", "_")+"_body_refused", func(t *testing.T) {
+			var httpHit atomic.Bool
+			var leakedBody string
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpHit.Store(true)
+				b, _ := io.ReadAll(r.Body)
+				leakedBody = string(b)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer plain.Close()
+
+			tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, plain.URL+"/landing", code)
+			}))
+			defer tlsSrv.Close()
+
+			dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+			require.NoError(t, err)
+			client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+			require.NoError(t, err)
+
+			req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodPost, tlsSrv.URL+"/login", strings.NewReader("user=a&password=hunter2"))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer req-secret")
+
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, code, resp.StatusCode)
+			require.False(t, httpHit.Load(), "downgraded %d leaked body %q to plain HTTP", code, leakedBody)
+		})
+	}
+
+	t.Run("302_post_converted_to_get_follows_without_creds", func(t *testing.T) {
+		var httpHit atomic.Bool
+		var httpMethod, httpAuth, httpBody string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpMethod = r.Method
+			httpAuth = r.Header.Get("Authorization")
+			b, _ := io.ReadAll(r.Body)
+			httpBody = string(b)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plain.URL+"/landing", http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodPost, tlsSrv.URL+"/login", strings.NewReader("user=a&password=hunter2"))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer req-secret")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.True(t, httpHit.Load())
+		require.Equal(t, http.MethodGet, httpMethod)
+		require.Empty(t, httpAuth)
+		require.Empty(t, httpBody)
+	})
+
+	t.Run("location_userinfo_stripped", func(t *testing.T) {
+		var httpHit atomic.Bool
+		var httpAuth string
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit.Store(true)
+			httpAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer plain.Close()
+
+		u, err := url.Parse(plain.URL + "/landing")
+		require.NoError(t, err)
+		u.User = url.UserPassword("locuser", "locpass")
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, u.String(), http.StatusFound)
+		}))
+		defer tlsSrv.Close()
+
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		client, _, err := BuildHttpClient(dialer, &types.Options{Timeout: 5}, nil, nil, nil)
+		require.NoError(t, err)
+
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), http.MethodGet, tlsSrv.URL+"/start", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer req-secret")
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.True(t, httpHit.Load())
+		require.Empty(t, httpAuth, "Location userinfo leaked Authorization over plain HTTP")
+	})
 }
