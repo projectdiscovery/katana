@@ -1053,8 +1053,31 @@ func (set *formDataSet) encode() (string, string) {
 func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	formFields := []interface{}{}
 	seen := map[*html.Node]bool{}
+	// of several forms with the same id, a form attribute names the first one.
+	// This is resolved once, as a lookup per control would be quadratic.
+	id := form.AttrOr("id", "")
+	named := false
+	if id != "" {
+		doc.Find("form").EachWithBreak(func(_ int, f *goquery.Selection) bool {
+			if f.AttrOr("id", "") != id {
+				return true
+			}
+			named = f.Nodes[0] == form.Nodes[0]
+			return false
+		})
+	}
 	add := func(item *goquery.Selection) {
 		if len(item.Nodes) == 0 || seen[item.Nodes[0]] || fromNoscriptOfOtherForm(item) {
+			return
+		}
+		// a control with a form attribute belongs to the form it names, not to
+		// the form it sits in; an empty or unmatched value leaves it with no
+		// form owner at all
+		if fid, ok := item.Attr("form"); ok {
+			if !named || fid != id {
+				return
+			}
+		} else if !item.Closest("form").IsSelection(form) {
 			return
 		}
 		// submit/button/image/reset controls are only successful when
@@ -1071,7 +1094,7 @@ func collectFormControls(doc, form *goquery.Selection) []interface{} {
 	form.Find("input, select, textarea").Each(func(index int, item *goquery.Selection) {
 		add(item)
 	})
-	if id, ok := form.Attr("id"); ok && id != "" {
+	if named {
 		doc.Find("input[form], select[form], textarea[form]").Each(func(index int, item *goquery.Selection) {
 			if fid, _ := item.Attr("form"); fid == id {
 				add(item)

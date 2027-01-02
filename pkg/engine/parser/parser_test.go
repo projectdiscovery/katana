@@ -1664,6 +1664,56 @@ func TestFormAssociatedControls(t *testing.T) {
 		require.Len(t, navigationRequests, 1)
 		require.Equal(t, "https://security-crawl-maze.app/test/assoc-form.found?ext=9", navigationRequests[0].URL, "could not get correct url")
 	})
+	t.Run("a descendant control reassociated by form is not submitted with its ancestor", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form id="f3" action="/test/reassoc-ancestor.found" method="GET">
+			<input type="text" name="mine" value="1">
+			<input type="text" name="other" value="2" form="f4">
+			<input type="text" name="orphan" value="3" form="">
+		</form>
+		<form id="f4" action="/test/reassoc-other.found" method="GET">
+			<input type="text" name="theirs" value="4">
+		</form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		require.Equal(t, "https://security-crawl-maze.app/test/reassoc-ancestor.found?mine=1", navigationRequests[0].URL, "a control whose form attribute names another form or no form must not join its ancestor's data set")
+		otherURL, err := url.Parse(navigationRequests[1].URL)
+		require.NoError(t, err)
+		require.Equal(t, "/test/reassoc-other.found", otherURL.Path)
+		require.Equal(t, url.Values{"theirs": {"4"}, "other": {"2"}}, otherURL.Query(), "the control belongs to the form its form attribute names")
+	})
+	t.Run("a duplicated form id associates linked controls with the first form only", func(t *testing.T) {
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<input type="text" name="ext" value="9" form="dup">
+		<form id="dup" action="/test/dup-first.found" method="GET">
+			<input type="text" name="a" value="1">
+		</form>
+		<form id="dup" action="/test/dup-second.found" method="GET">
+			<input type="text" name="b" value="2">
+		</form>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		firstURL, err := url.Parse(navigationRequests[0].URL)
+		require.NoError(t, err)
+		require.Equal(t, "/test/dup-first.found", firstURL.Path)
+		require.Equal(t, url.Values{"a": {"1"}, "ext": {"9"}}, firstURL.Query(), "first form with duplicated id must receive the linked control")
+		require.Equal(t, "https://security-crawl-maze.app/test/dup-second.found?b=2", navigationRequests[1].URL, "second form with duplicated id must not receive the linked control")
+	})
+	t.Run("a control in a nested form is only submitted with the nearest form", func(t *testing.T) {
+		// a form end tag inside an open div lets the next form nest in the first
+		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<form id="f5" action="/test/outer.found" method="GET">
+			<input type="text" name="outer" value="1">
+			<div></form>
+			<form id="f6" action="/test/inner.found" method="GET">
+				<input type="text" name="inner" value="2">
+			</form></div>`))
+		resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+		require.Equal(t, 1, documentReader.Find("form form").Length())
+		navigationRequests := bodyFormTagParser(nil, false)(resp)
+		require.Len(t, navigationRequests, 2)
+		require.Equal(t, "https://security-crawl-maze.app/test/outer.found?outer=1", navigationRequests[0].URL)
+		require.Equal(t, "https://security-crawl-maze.app/test/inner.found?inner=2", navigationRequests[1].URL)
+	})
 }
 
 func TestFormSubmitterRules(t *testing.T) {
