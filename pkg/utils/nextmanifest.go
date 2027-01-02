@@ -73,41 +73,41 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 	// a rewrite path with :param, (group) or * is a pattern, not a URL; a
 	// backreference such as $1 is a pattern in an absolute destination or when
 	// the source capturing it is a pattern, not a literal path such as /give/$5
-	var lastSource string
-	var lastSourceParams map[string]bool
-	var hasParams map[string]bool
-	var rewriteEnd int
 	// page keys resolve under the basePath and rewrites from the origin, so the
 	// same path in both names two URLs
 	seenRewrite := map[string]bool{}
-	for _, match := range nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1) {
-		if match[0] >= rewriteEnd {
-			rewriteEnd, hasParams = nextManifestRewriteObject(body, rewriteEnd, match[0])
-			lastSource = ""
-			lastSourceParams = nil
+	rewriteMatches := nextManifestRewriteRegex.FindAllStringSubmatchIndex(body, -1)
+	rewriteEnd := 0
+	for i := 0; i < len(rewriteMatches); {
+		var hasParams map[string]bool
+		var sourceVal string
+		rewriteEnd, hasParams, sourceVal = nextManifestRewriteObject(body, rewriteEnd, rewriteMatches[i][0])
+		end := i + 1
+		for end < len(rewriteMatches) && rewriteMatches[end][0] < rewriteEnd {
+			end++
 		}
-		key := body[match[2]:match[3]]
-		value := ""
-		if match[4] >= 0 {
-			value = body[match[4]:match[5]]
-		} else if match[6] >= 0 {
-			value = body[match[6]:match[7]]
+		var sourcePath string
+		var sourceParams map[string]bool
+		if sourceVal != "" {
+			sourcePath = nextManifestRewritePath(sourceVal)
+			sourceParams = nextManifestRewriteParamSet(sourcePath)
 		}
-		path := nextManifestRewritePath(value)
-		if key == "source" {
-			lastSource = path
-			lastSourceParams = nextManifestRewriteParamSet(path)
+		for _, match := range rewriteMatches[i:end] {
+			key := body[match[2]:match[3]]
+			value := nextManifestMatchValue(body, match)
+			path := nextManifestRewritePath(value)
+			if nextManifestRewriteQueryHasParam(value, sourcePath != "", sourceParams, hasParams) {
+				continue
+			}
+			if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(sourcePath, ":(*"))) {
+				continue
+			}
+			if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
+				seenRewrite[value] = true
+				rewrites = append(rewrites, value)
+			}
 		}
-		if nextManifestRewriteQueryHasParam(value, lastSource != "", lastSourceParams, hasParams) {
-			continue
-		}
-		if strings.Contains(path, "$") && (strings.Contains(value, "://") || (key == "destination" && strings.ContainsAny(lastSource, ":(*"))) {
-			continue
-		}
-		if !strings.ContainsAny(path, ":(*") && !seenRewrite[value] && !strings.Contains(value, "[") {
-			seenRewrite[value] = true
-			rewrites = append(rewrites, value)
-		}
+		i = end
 	}
 	for _, match := range nextManifestAssetRegex.FindAllStringSubmatch(body, -1) {
 		if asset := match[1]; !seen[asset] {
@@ -119,9 +119,11 @@ func ParseNextBuildManifest(body string) (routes, rewrites, assets []string) {
 }
 
 // nextManifestRewriteObject returns the end of the rewrite object containing
-// pos and the has condition names in that object. searchFrom is just after the
-// previous rewrite object, so each object is scanned once.
-func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[string]bool) {
+// pos, the has condition names in that object, and its top-level source value
+// (ignoring string contents and nested objects such as has conditions).
+// searchFrom is just after the previous rewrite object, so each object is
+// scanned once.
+func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[string]bool, string) {
 	var stack []int
 	i := searchFrom
 	for ; i < pos && i < len(body); i++ {
@@ -137,7 +139,7 @@ func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[strin
 		}
 	}
 	if len(stack) == 0 {
-		return pos, nil
+		return pos, nil, ""
 	}
 	start := stack[len(stack)-1]
 	depth := len(stack)
@@ -151,11 +153,86 @@ func nextManifestRewriteObject(body string, searchFrom, pos int) (int, map[strin
 			depth--
 			if depth < len(stack) {
 				end := i + 1
-				return end, nextManifestRewriteHasParams(body[start:end])
+				obj := body[start:end]
+				return end, nextManifestRewriteHasParams(obj), nextManifestObjectSource(obj)
 			}
 		}
 	}
-	return len(body), nextManifestRewriteHasParams(body[start:])
+	obj := body[start:]
+	return len(body), nextManifestRewriteHasParams(obj), nextManifestObjectSource(obj)
+}
+
+// nextManifestObjectSource scans top-level properties of a single rewrite
+// object (starting at '{') and returns its literal "source" string, skipping
+// nested objects, arrays, and string contents.
+func nextManifestObjectSource(obj string) string {
+	depth := 0
+	expectKey := true
+	for i := 1; i < len(obj); i++ {
+		c := obj[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if depth == 0 && expectKey {
+			if c == '}' {
+				return ""
+			}
+			keyStart := i
+			var keyEnd int
+			if c == '"' || c == '\'' {
+				end := nextManifestStringEnd(obj, i)
+				keyStart, keyEnd = i+1, end-1
+				i = end
+			} else {
+				for i < len(obj) && obj[i] != ':' && obj[i] != ' ' && obj[i] != '\t' && obj[i] != '\r' && obj[i] != '\n' && obj[i] != '}' {
+					i++
+				}
+				keyEnd = i
+			}
+			for i < len(obj) && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' || obj[i] == '\n') {
+				i++
+			}
+			if i >= len(obj) || obj[i] != ':' {
+				expectKey = false
+				continue
+			}
+			key := obj[keyStart:keyEnd]
+			i++
+			for i < len(obj) && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' || obj[i] == '\n') {
+				i++
+			}
+			if key == "source" && i < len(obj) && (obj[i] == '"' || obj[i] == '\'') {
+				end := nextManifestStringEnd(obj, i)
+				if end > i+1 {
+					return obj[i+1 : end-1]
+				}
+				return ""
+			}
+			expectKey = false
+			if i >= len(obj) {
+				return ""
+			}
+			i--
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			i = nextManifestStringEnd(obj, i) - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			} else if c == '}' {
+				return ""
+			}
+		case ',':
+			if depth == 0 {
+				expectKey = true
+			}
+		}
+	}
+	return ""
 }
 
 func nextManifestStringEnd(body string, start int) int {
@@ -256,4 +333,14 @@ func NextBuildManifestRouteBasePath(body, manifestPrefix string) string {
 		}
 	}
 	return manifestPrefix
+}
+
+func nextManifestMatchValue(body string, match []int) string {
+	if match[4] >= 0 {
+		return body[match[4]:match[5]]
+	}
+	if match[6] >= 0 {
+		return body[match[6]:match[7]]
+	}
+	return ""
 }
