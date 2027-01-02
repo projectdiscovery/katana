@@ -2104,6 +2104,7 @@ func customFieldRegexParser(resp *navigation.Response) (navigationRequests []*na
 		navigationRequests = append(navigationRequests, &navigation.Request{
 			Method:       "GET",
 			URL:          resp.Resp.Request.URL.String(),
+			RootHostname: resp.RootHostname,
 			Depth:        resp.Depth,
 			CustomFields: customField,
 		})

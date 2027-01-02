@@ -113,6 +113,88 @@ func TestBeyondDepthStillDeliversCustomFields(t *testing.T) {
 	if len(writer.results) != 1 {
 		t.Fatalf("identical carrier reported again: %d results", len(writer.results))
 	}
+	// a carrier for the same URL with distinct custom fields beyond max depth is also reported
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"b@b.c"}}})
+	if len(writer.results) != 2 {
+		t.Fatalf("distinct carrier beyond max depth should also be reported: %d results", len(writer.results))
+	}
+	// same fields in different slice order deduplicate to the same identity
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"a@b.c", "x@y.z"}}})
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 2, CustomFields: map[string][]string{"email": {"x@y.z", "a@b.c"}}})
+	if len(writer.results) != 3 {
+		t.Fatalf("reordered duplicate custom fields should deduplicate: %d results", len(writer.results))
+	}
+	// beyond-depth error does not suppress the same fields when later emitted in scope
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1, CustomFields: map[string][]string{"email": {"a@b.c"}}})
+	if len(writer.results) != 4 || writer.results[3].Error != "" {
+		t.Fatalf("in-scope carrier after beyond-depth report should still emit: %d results", len(writer.results))
+	}
+}
+
+func TestInScopeCustomFieldsEmittedOnceWithoutRequeueing(t *testing.T) {
+	shared, writer := newTestShared(3)
+	sm, _ := scope.NewManager(nil, nil, "rdn", false)
+	shared.Options.ScopeManager = sm
+	q, _ := queue.New("depth-first")
+
+	// the page itself is queued once within max depth
+	shared.Enqueue(q, &navigation.Request{Method: http.MethodGet, URL: "https://example.com/form", Depth: 1, RootHostname: "example.com"})
+	if q.Len() != 1 {
+		t.Fatalf("expected initial page to be queued once, got %d", q.Len())
+	}
+
+	// custom-fields carrier for the same in-scope page writes to output without re-queueing
+	carrier := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"a@b.c"}},
+	}
+	shared.Enqueue(q, carrier)
+	if q.Len() != 1 {
+		t.Fatalf("custom-fields carrier must not re-queue the page, got queue len %d", q.Len())
+	}
+	if len(writer.results) != 1 || writer.results[0].Error != "" {
+		t.Fatalf("expected 1 non-error output for custom fields, got %d results (err=%v)", len(writer.results), writer.results)
+	}
+	if got := writer.results[0].Request.CustomFields["email"]; len(got) != 1 || got[0] != "a@b.c" {
+		t.Fatalf("custom fields not delivered to output: %v", writer.results[0].Request.CustomFields)
+	}
+
+	// duplicate carrier is deduplicated under the fields key
+	shared.Enqueue(q, carrier)
+	if q.Len() != 1 || len(writer.results) != 1 {
+		t.Fatalf("duplicate carrier should not re-queue or duplicate output: q=%d out=%d", q.Len(), len(writer.results))
+	}
+
+	// carrier for the same URL with new extracted values is still emitted
+	updated := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"b@b.c"}},
+	}
+	shared.Enqueue(q, updated)
+	if q.Len() != 1 || len(writer.results) != 2 {
+		t.Fatalf("carrier with distinct custom fields should emit without re-queueing: q=%d out=%d", q.Len(), len(writer.results))
+	}
+
+	// carrier still emits when the domain counter is already at MaxDomainPages
+	shared.Options.Options.MaxDomainPages = 1
+	shared.DomainCounter("example.com").Store(1)
+	atCap := &navigation.Request{
+		Method:       http.MethodGet,
+		URL:          "https://example.com/form",
+		Depth:        1,
+		RootHostname: "example.com",
+		CustomFields: map[string][]string{"email": {"c@b.c"}},
+	}
+	shared.Enqueue(q, atCap)
+	if q.Len() != 1 || len(writer.results) != 3 {
+		t.Fatalf("carrier should emit even when domain counter is at MaxDomainPages: q=%d out=%d", q.Len(), len(writer.results))
+	}
 }
 
 func TestOutOfScopeDiscoveryDoesNotSuppressLaterEligibleReport(t *testing.T) {

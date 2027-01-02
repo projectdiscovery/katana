@@ -2,14 +2,19 @@ package common
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"math/rand/v2"
 	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,7 +209,15 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			// must not swallow it; it dedupes on its own key so repeated
 			// discoveries of the same fields still report once.
 			if len(nr.CustomFields) > 0 {
-				if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl)) {
+				if !s.ValidateScope(nr.URL, nr.RootHostname) {
+					if s.Options.Options.DisplayOutScope {
+						if s.Options.UniqueFilter.UniqueURL("oos\x00" + depthIdentity(nr, reqUrl)) {
+							s.Output(nr, nil, ErrOutOfScope)
+						}
+					}
+					continue
+				}
+				if s.Options.UniqueFilter.UniqueURL("fields-depth\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
 					s.Output(nr, nil, ErrMaxDepthReached)
 				}
 				continue
@@ -236,7 +249,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
-		if s.Options.Options.MaxDomainPages > 0 {
+		if s.Options.Options.MaxDomainPages > 0 && len(nr.CustomFields) == 0 {
 			if domain := nr.RootHostname; domain != "" {
 				counter := s.DomainCounter(domain)
 				if counter.Load() >= int64(s.Options.Options.MaxDomainPages) {
@@ -261,19 +274,27 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 			continue
 		}
 
+		// A custom-fields carrier exists only to deliver fields extracted from
+		// a fetched page. Emit it once under its own dedupe key without
+		// re-queueing the page for another fetch.
+		if len(nr.CustomFields) > 0 {
+			if s.Options.UniqueFilter.UniqueURL("fields\x00" + depthIdentity(nr, reqUrl) + "\x00" + customFieldsIdentity(nr.CustomFields)) {
+				s.Output(nr, nil, nil)
+			}
+			continue
+		}
+
 		// A request a resumed seed still has to make is already queued
 		// there: a rediscovery must not queue it again, whatever key the
 		// similarity fingerprint computes for it now. This runs after the
 		// scope branch so an out-of-scope rediscovery is still reported
-		// with -display-out-scope. A custom-fields carrier still goes
-		// through, as it does for a seen URL, so the fields it carries
-		// are reported.
-		if len(nr.CustomFields) == 0 && s.isPending(nr) {
+		// with -display-out-scope.
+		if s.isPending(nr) {
 			continue
 		}
 
 		// Ignore blank URL items and only work on unique items
-		if !s.Options.UniqueFilter.UniqueURL(reqUrl) && len(nr.CustomFields) == 0 {
+		if !s.Options.UniqueFilter.UniqueURL(reqUrl) {
 			continue
 		}
 		s.markVisited(queue, reqUrl)
@@ -1507,4 +1528,22 @@ func depthIdentity(nr *navigation.Request, reqUrl string) string {
 		return reqUrl
 	}
 	return nr.Method + "\x00" + nr.URL + "\x00" + nr.Body
+}
+
+// customFieldsIdentity produces a canonical string for a custom-fields map so
+// carriers for the same URL with different extracted values do not suppress
+// each other during deduplication.
+func customFieldsIdentity(fields map[string][]string) string {
+	normalized := maps.Clone(fields)
+	for k, vals := range normalized {
+		copied := slices.Clone(vals)
+		slices.Sort(copied)
+		normalized[k] = copied
+	}
+	b, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
