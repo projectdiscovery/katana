@@ -703,3 +703,23 @@ func formAttrs(kv ...string) mapsutil.OrderedMap[string, string] {
 	}
 	return m
 }
+
+func TestFormSelectOptionWithoutValueUsesItsText(t *testing.T) {
+	for name, tc := range map[string]struct{ options, want string }{
+		"first":           {`<option>10</option><option>25</option>`, "10"},
+		"selected":        {`<option>10</option><option selected>25</option>`, "25"},
+		"whitespace":      {"<option> Dark\n  red </option>", "Dark red"},
+		"no-break space":  {`<option>10&nbsp;000 km</option>`, "10\u00a0000 km"},
+		"disabled prompt": {`<option disabled selected>Choose a size</option><option>10</option>`, "10"},
+		"empty value":     {`<option value="">Any</option><option value="1">One</option>`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<select name="s">` + tc.options + `</select>`))
+			require.NoError(t, err)
+			data := FormFillSuggestions([]interface{}{ConvertGoquerySelectionToFormField(doc.Find("select"))})
+			got, ok := data.Get("s")
+			require.True(t, ok)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
