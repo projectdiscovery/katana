@@ -154,6 +154,9 @@ func prepare(command string) ([]string, error) {
 			headers = append(headers, line)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
 	return headers, nil
 }
 
