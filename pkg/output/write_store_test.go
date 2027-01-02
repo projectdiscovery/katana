@@ -225,3 +225,26 @@ func TestWriteStoreFieldsSkipsResultsWhoseTemplateRendersNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://example.com/page?a=1\n", string(data))
 }
+
+// a form without an action is posted to the URL of its own page
+func TestStoreResponseKeepsThePageAFormIsPostedTo(t *testing.T) {
+	writer, _ := storeWriter(t)
+	store := func(method, body, raw string) string {
+		result := redirectedResult("http://example.com/login", "")
+		result.Request.Method, result.Request.Body = method, body
+		result.Response.Raw = raw
+		require.NoError(t, writer.Write(result))
+		return result.Response.StoredResponsePath
+	}
+	page := store(http.MethodGet, "", "login form")
+	answer := store(http.MethodPost, "user=a", "wrong password")
+
+	require.Equal(t, getResponseHash("http://example.com/login")+".txt", filepath.Base(page), "a stored GET keeps its file name")
+	require.NotEqual(t, page, answer)
+	data, err := os.ReadFile(page)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "login form")
+	data, err = os.ReadFile(answer)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "wrong password")
+}

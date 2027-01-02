@@ -305,14 +305,14 @@ func (w *StandardWriter) Write(result *Result) error {
 
 // storeResult writes the raw request and response of result to the store
 // directory and records the file in the index. The file is named after the
-// requested URL, the one the index lists, so that the entry points at the file
-// even when the response came from a redirect target.
+// request, not the response, so that the entry points at the file even when the
+// response came from a redirect target.
 func (w *StandardWriter) storeResult(result *Result) error {
 	data, err := w.formatResult(result)
 	if err != nil {
 		return errkit.Wrap(err, "output: could not store response")
 	}
-	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request.URL, resultAgent(result))
+	fileName, fileWriter, err := getResponseFile(w.storeResponseDir, result.Request, resultAgent(result))
 	if err == nil {
 		err = fileWriter.Write(data)
 		if closeErr := fileWriter.Close(); err == nil {
