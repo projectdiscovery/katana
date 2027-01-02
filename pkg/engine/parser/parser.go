@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"mime"
@@ -1903,13 +1904,13 @@ func sourceMapParser(resp *navigation.Response) (navigationRequests []*navigatio
 	if resp.Resp == nil {
 		return
 	}
-	body := strings.TrimSpace(resp.Body)
+	body := utils.StripSourceMapXSSI([]byte(strings.TrimSpace(resp.Body)))
 	// A map named by a SourceMap header may be served without a .map path.
-	looksLikeMap := strings.HasPrefix(body, "{") && strings.Contains(body, `"sourcesContent"`)
+	looksLikeMap := bytes.HasPrefix(body, []byte("{")) && bytes.Contains(body, []byte(`"sourcesContent"`))
 	if !looksLikeMap && !strings.HasSuffix(strings.ToLower(resp.Resp.Request.URL.Path), ".map") {
 		return
 	}
-	return sourceMapEndpoints([]byte(body), resp)
+	return sourceMapEndpoints(body, resp)
 }
 
 // sourceMapEndpoints tags the endpoints "sourcemap" with a "regex" attribute,

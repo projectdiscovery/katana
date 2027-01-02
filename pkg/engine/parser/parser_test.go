@@ -1063,6 +1063,25 @@ func TestSourceMapParsers(t *testing.T) {
 		}
 	})
 
+	t.Run("block comment sourceMappingURL in script", func(t *testing.T) {
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/app.min.js", "!function(){}();\n/*# sourceMappingURL=app.min.js.map */\n", nil))
+		require.Equal(t, []string{"https://example.com/static/app.min.js.map"}, urls(requests))
+		require.Equal(t, "sourcemap", requests[0].Attribute)
+	})
+
+	t.Run("directive-like text in a template literal is ignored", func(t *testing.T) {
+		body := "//# sourceMappingURL=real.map\nconst sample = `\n/*# sourceMappingURL=example.map */\n`;\n"
+		requests := scriptJSFileSourceMapParser(jsResp("https://example.com/static/app.min.js", body, nil))
+		require.Equal(t, []string{"https://example.com/static/real.map"}, urls(requests))
+	})
+
+	t.Run("xssi-prefixed map yields endpoints even without .map extension", func(t *testing.T) {
+		body := ")]}'\n" + `{"version":3,"sources":["src/api.ts"],"sourcesContent":["fetch('/api/v2/xssi-secret')"],"mappings":"AAAA"}`
+		requests := sourceMapParser(jsResp("https://example.com/sourcemaps/bundle", body, nil))
+		require.Equal(t, []string{"https://example.com/api/v2/xssi-secret"}, urls(requests))
+		require.Equal(t, "sourcemap", requests[0].Tag)
+	})
+
 	t.Run("other json and broken maps yield nothing", func(t *testing.T) {
 		require.Empty(t, sourceMapParser(jsResp("https://example.com/api/data", `{"items":["/not/a/map"]}`, nil)))
 		require.Empty(t, sourceMapParser(jsResp("https://example.com/app.js.map", `{"version":3,"sourcesContent":["fetch('/api/cut`, nil)))
