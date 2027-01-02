@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -294,6 +295,12 @@ func (w *StandardWriter) Write(result *Result) error {
 	if w.outputFile != nil {
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
+			// -field ends each value with a newline and the file writer adds its
+			// own, as the logger does after dropping this one. A newline that
+			// ends a template is the user's own.
+			if w.outputTemplate == nil {
+				data = bytes.TrimSuffix(data, []byte("\n"))
+			}
 		}
 		if err := w.outputFile.Write(data); err != nil {
 			return errkit.Wrap(err, "output: could not write to output")
