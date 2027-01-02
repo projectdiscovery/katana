@@ -68,6 +68,8 @@ type StandardWriter struct {
 	filterRegex           []*regexp.Regexp
 	extensionValidator    *extensions.Validator
 	outputTemplate        *fasttemplate.Template
+	templateTagMutex      sync.Mutex
+	warnedTemplateTags    map[string]struct{}
 	outputMatchCondition  string
 	outputFilterCondition string
 	excludeOutputFields   []string
